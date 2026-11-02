@@ -6,7 +6,7 @@ namespace Clip;
 public sealed class HistoryRow(HistoryItem item)
 {
     public HistoryItem Item {get;}=item;
-    public string Title=>Item.Title;
+    public string Title=>(Item.Favorite?"★  ":"")+Item.Title;
     public string Detail=>Item.Detail;
     public string TimeLabel=>Item.TimeLabel;
     public Visibility ImageVisibility=>Item.Kind=="image"?Visibility.Visible:Visibility.Collapsed;

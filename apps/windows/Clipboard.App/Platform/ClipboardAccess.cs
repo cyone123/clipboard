@@ -10,6 +10,7 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
     private readonly string token = Guid.NewGuid().ToString("N");
     private uint ownSequence;
     private long ownWrittenAt;
+    internal int MaxImageBytes {get;set;}=ImageStore.MaxBytes;
     internal static uint Sequence => GetClipboardSequenceNumber();
     public ClipboardPayload? Read()
     {
@@ -21,7 +22,7 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
             if (seq == ownSequence && Environment.TickCount64-ownWrittenAt < 5000 && stamp is not null && Encoding.Unicode.GetString(stamp).TrimEnd('\0') == token) return null;
             foreach (var name in new[]{"PNG","image/png","JFIF","JPEG","image/jpeg","WebP","image/webp"})
             {
-                var image = ReadBytes(RegisterClipboardFormat(name),25*1024*1024);
+                var image = ReadBytes(RegisterClipboardFormat(name),MaxImageBytes);
                 if (image is not null) return new ClipboardPayload(seq,null,image,name);
             }
             var dib=ReadBytes(17,160*1024*1024) ?? ReadBytes(8,160*1024*1024);

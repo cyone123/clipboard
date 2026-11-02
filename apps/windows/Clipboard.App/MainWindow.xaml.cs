@@ -18,6 +18,8 @@ public sealed partial class MainWindow : Window
     private bool ready;
     private bool dialogOpen;
     private bool pasting;
+    private SettingsWindow? settingsWindow;
+    internal bool CapturePaused=>service.Paused;
 
     public MainWindow()
     {
@@ -31,18 +33,19 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd);
         service = new HistoryService(clipboard, new HistoryRepository());
-        var savedHotkey=service.Repository.GetSetting("hotkey");
-        if (savedHotkey is {Length:1}) host.Rebind(3,(uint)savedHotkey[0]);
+        host.Rebind(3,(uint)service.Settings.Hotkey[0]);
+        ApplyAppearance();UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
         service.Changed += async () => { if (AppWindow.IsVisible) await RefreshAsync(); };
-        service.Status += ShowStatus;
+        service.Status += text=>DispatcherQueue.TryEnqueue(()=>ShowStatus(text));
         RestoreBounds();
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
         ready = true;
         _ = RefreshAsync();
         if (!host.HotkeyRegistered) ShowStatus("Ctrl+Alt+V 已被占用，请在设置中更换快捷键。");
     }
-    private HistoryItem? Selected => (HistoryList.SelectedItem as HistoryRow)?.Item;
+    private HistoryItem? Selected => HistoryList.SelectedItems.Count==1?(HistoryList.SelectedItems[0] as HistoryRow)?.Item:null;
+    private HistoryItem[] SelectedItems=>HistoryList.SelectedItems.Cast<HistoryRow>().Select(r=>r.Item).ToArray();
     private async Task RefreshAsync()
     {
         if (!ready) return;
@@ -59,10 +62,11 @@ public sealed partial class MainWindow : Window
                 return results;
             });
             if (version != searchVersion) return;
-            var selectedId = Selected?.Id;
+            var selectedIds=SelectedItems.Select(i=>i.Id).ToHashSet();
             var rows=items.Select(i=>new HistoryRow(i)).ToArray();
             HistoryList.ItemsSource = rows;
-            HistoryList.SelectedItem = rows.FirstOrDefault(i => i.Item.Id == selectedId) ?? rows.FirstOrDefault();
+            foreach(var row in rows.Where(r=>selectedIds.Contains(r.Item.Id)))HistoryList.SelectedItems.Add(row);
+            if(HistoryList.SelectedItems.Count==0 && rows.Length>0)HistoryList.SelectedItem=rows[0];
             EmptyState.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyTitle.Text = query.Length > 0 ? "没有找到匹配内容" : favorites ? "把常用内容收藏在这里" : "你的剪贴板，有了记忆";
         }
@@ -118,6 +122,8 @@ public sealed partial class MainWindow : Window
     {
         if (PasteButton is null) return;
         PasteButton.IsEnabled = CopyButton.IsEnabled = PreviewButton.IsEnabled = Selected is not null;
+        FavoriteButton.IsEnabled=DeleteButton.IsEnabled=HistoryList.SelectedItems.Count>0;
+        FavoriteIcon.Glyph=SelectedItems.Length>0 && SelectedItems.All(i=>i.Favorite)?"\uE735":"\uE734";
     }
     private void History_ItemClick(object sender, ItemClickEventArgs e) { HistoryList.SelectedItem=e.ClickedItem; }
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -185,34 +191,54 @@ public sealed partial class MainWindow : Window
         catch(Exception ex){Diagnostics.Log("preview",ex);ShowStatus("内容预览失败，原记录已保留。");}
         finally { dialogOpen=false; }
     }
-    private void Pause_Click(object sender, RoutedEventArgs e)
+    private void Pause_Click(object sender, RoutedEventArgs e)=>ToggleCapture();
+    internal async void ToggleCapture()
     {
-        service.Paused=!service.Paused;
+        try{await service.SaveSettingsAsync(service.Settings with {Paused=!service.Paused});UpdateCaptureStatus();}
+        catch(Exception ex){Diagnostics.Log("pause",ex);ShowStatus("暂停状态保存失败，请重试。");}
+    }
+    private void UpdateCaptureStatus()
+    {
         PauseIcon.Glyph=service.Paused?"\uE768":"\uE769";
         StatusText.Text=service.Paused?"○ 捕获已暂停 · 仍可查看历史":"● 本地保存 · 正在捕获";
     }
     private void ShowStatus(string text) { Notice.Message=text;Notice.IsOpen=true; }
-    internal async void Settings_Click(object sender, RoutedEventArgs e)
+    private void ApplyAppearance()
     {
-        if (dialogOpen) return;dialogOpen=true;
+        var settings=service.Settings;
+        Root.RequestedTheme=settings.Theme=="Dark"?ElementTheme.Dark:settings.Theme=="Light"?ElementTheme.Light:ElementTheme.Default;
+        var effects=settings.VisualEffects && !new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        SystemBackdrop=effects?new DesktopAcrylicBackdrop():null;
+        Root.Background=effects?null:Application.Current.Resources["ApplicationPageBackgroundThemeBrush"] as Brush;
+    }
+    internal void Settings_Click(object sender, RoutedEventArgs e)
+    {
+        if(settingsWindow is not null){settingsWindow.Activate();return;}
+        settingsWindow=new SettingsWindow(service,async settings=>
+        {
+            var oldKey=service.Settings.Hotkey;
+            if(!host.Rebind(3,(uint)settings.Hotkey[0]))throw new HotkeyConflictException();
+            try{await service.SaveSettingsAsync(settings);}catch{host.Rebind(3,(uint)oldKey[0]);throw;}
+            ApplyAppearance();UpdateCaptureStatus();
+        });
+        settingsWindow.Closed+=(_,_)=>settingsWindow=null;settingsWindow.Activate();
+    }
+    private async void Favorite_Click(object sender, RoutedEventArgs e)
+    {
+        var items=SelectedItems;if(items.Length==0)return;
+        try{await service.MutateAsync(r=>r.SetFavorite(items.Select(i=>i.Id),!items.All(i=>i.Favorite)));}
+        catch(Exception ex){Diagnostics.Log("favorite",ex);ShowStatus("收藏更新失败，请重试。");}
+    }
+    private async void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        var items=SelectedItems;if(items.Length==0 || dialogOpen)return;dialogOpen=true;
         try
         {
-            var key = new ComboBox { Header="快捷键：Ctrl + Alt +", SelectedIndex=0, ItemsSource=new[]{"V","H","B","C","X","Z"},MinWidth=280 };
-            var error = new TextBlock {TextWrapping=TextWrapping.Wrap};
-            var panel = new StackPanel {Spacing=16};panel.Children.Add(key);panel.Children.Add(error);
-            var dialog = new ContentDialog { XamlRoot=Root.XamlRoot,Title="快捷键设置",Content=panel,PrimaryButtonText="保存",CloseButtonText="取消" };
-            dialog.PrimaryButtonClick += (_, args) =>
-            {
-                var letter=key.SelectedItem?.ToString() ?? "V";
-                if (!host.Rebind(3,(uint)letter[0])) {args.Cancel=true;error.Text="快捷键已被占用，请选择其他按键。";return;}
-                service.Repository.SetSetting("hotkey",letter);
-            };
-            var saved=service.Repository.GetSetting("hotkey");if(saved is not null)key.SelectedItem=saved;
-            await dialog.ShowAsync();
+            var dialog=new ContentDialog {XamlRoot=Root.XamlRoot,Title=$"删除 {items.Length} 条历史？",Content="所选内容（包括收藏）将从本机历史中删除，无法撤销。",PrimaryButtonText="删除",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close};
+            if(await dialog.ShowAsync()==ContentDialogResult.Primary)await service.MutateAsync(r=>r.Delete(items.Select(i=>i.Id)));
         }
-        finally {dialogOpen=false;}
+        catch(Exception ex){Diagnostics.Log("delete",ex);ShowStatus("删除失败，请重试。");}
+        finally{dialogOpen=false;}
     }
-    private void Favorite_Click(object sender, RoutedEventArgs e) { }
-    private void Delete_Click(object sender, RoutedEventArgs e) { }
     internal void Quit() { SaveBounds();host.Dispose();Application.Current.Exit(); }
 }

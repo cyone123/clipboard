@@ -29,3 +29,19 @@ bool rejected=false;try{ImageStore.ValidateDimensions(100000,100000);}catch(Inva
 Check(rejected,"pixel limit rejects oversized dimensions");
 rejected=false;try{await images.ImportAsync(new byte[]{0,1,2},"PNG");}catch{rejected=true;}
 Check(rejected,"invalid encoded image rejected");
+repository.SetFavorite(new[]{a.Id},true);
+repository.EnforceLimits(1,1024);
+Check(repository.Search().Any(i=>i.Id==a.Id && i.Favorite) && repository.Search().Count(i=>!i.Favorite)==1,"capacity eviction preserves favorites");
+var revived=repository.UpsertText("B",null);
+Check(revived.Text=="B","evicted text can be recaptured with its body");
+repository.Delete(new[]{a.Id});
+var newA=repository.UpsertText("A",null);
+Check(newA.Id!=a.Id && newA.CopyCount==1,"explicit delete starts a new lifecycle on recapture");
+var preferences=new AppSettings();
+Check(preferences.Excludes("keepassxc",null) && !preferences.Excludes("notepad",null),"process exclusions ignore extension and case");
+Check((preferences with {Exclusions=@"C:\Private\vault.exe"}).Excludes("vault",@"c:\private\VAULT.EXE"),"path exclusion matches full path ignoring case");
+Check(preferences.Excludes(null,null),"unknown source fails closed with privacy rules");
+repository.SetSetting("preferences",preferences.Serialize());
+Check(AppSettings.Load(repository.GetSetting("preferences")).HistoryLimit==5000,"preferences persist");
+repository.Delete();
+Check(repository.Search().Count==0 && repository.LiveBlobHashes().Count==0,"clear removes all live history and references");

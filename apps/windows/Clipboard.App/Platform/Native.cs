@@ -13,6 +13,8 @@ internal sealed class Native : IDisposable
     internal nint Target;
     internal event Action? ClipboardChanged;
     internal bool HotkeyRegistered { get; private set; }
+    private int hotkeyId=1;
+    private uint boundModifiers=3,boundKey=0x56;
     internal static readonly uint ActivateMessage = RegisterWindowMessage("Clip.Desktop.Activate");
 
     internal Native(MainWindow window)
@@ -33,8 +35,10 @@ internal sealed class Native : IDisposable
     internal bool RestoreTarget() => Target != 0 && IsWindow(Target) && SetForegroundWindow(Target);
     internal bool Rebind(uint modifiers, uint key)
     {
-        UnregisterHotKey(Hwnd, 1);
-        return HotkeyRegistered = RegisterHotKey(Hwnd, 1, modifiers | 0x4000, key);
+        if(HotkeyRegistered && modifiers==boundModifiers && key==boundKey)return true;
+        var next=hotkeyId==1?2:1;
+        if(!RegisterHotKey(Hwnd,next,modifiers|0x4000,key))return false;
+        UnregisterHotKey(Hwnd,hotkeyId);hotkeyId=next;boundModifiers=modifiers;boundKey=key;HotkeyRegistered=true;return true;
     }
     private nint Procedure(nint hwnd, uint message, nuint wparam, nint lparam)
     {
@@ -48,16 +52,31 @@ internal sealed class Native : IDisposable
                 RememberTarget();
                 var menu = CreatePopupMenu();
                 AppendMenu(menu, 0, 1, "打开历史"); AppendMenu(menu, 0, 2, "设置"); AppendMenu(menu, 0, 3, "退出 Clip");
+                AppendMenu(menu,0,4,window.CapturePaused?"恢复捕获":"暂停捕获");
                 GetCursorPos(out var point); SetForegroundWindow(Hwnd);
                 var choice = TrackPopupMenu(menu, 0x100, point.X, point.Y, 0, Hwnd, 0);
                 DestroyMenu(menu);
                 if (choice == 1) { window.ShowPanel(); }
                 if (choice == 2) { window.ShowPanel(); window.Settings_Click(this, new RoutedEventArgs()); }
                 if (choice == 3) window.Quit();
+                if (choice == 4) window.ToggleCapture();
             }
         }
         return CallWindowProc(previous, hwnd, message, wparam, lparam);
     }
+    internal static (string? Name,string? Path) ClipboardSource()
+    {
+        var owner=GetClipboardOwner();if(owner==0)owner=GetForegroundWindow();
+        GetWindowThreadProcessId(owner,out var pid);
+        try
+        {
+            using var process=System.Diagnostics.Process.GetProcessById((int)pid);
+            string? path=null;try{path=process.MainModule?.FileName;}catch{ }
+            return(process.ProcessName,path);
+        }
+        catch{return(null,null);}
+    }
+    [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
     internal static async Task<bool> RequestPasteAsync(nint target)
     {
         for (var i=0;i<30;i++)
@@ -83,7 +102,7 @@ internal sealed class Native : IDisposable
     [DllImport("user32.dll")] private static extern uint SendInput(uint count,Input[] inputs,int size);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd,out uint pid);
-    public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); UnregisterHotKey(Hwnd, 1); SetWindowLongPtr(Hwnd, -4, previous); }
+    public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); UnregisterHotKey(Hwnd, 1); UnregisterHotKey(Hwnd,2); SetWindowLongPtr(Hwnd, -4, previous); }
 
     private delegate nint WndProc(nint hwnd, uint msg, nuint wparam, nint lparam);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct NotifyIcon

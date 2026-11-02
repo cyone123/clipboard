@@ -24,7 +24,7 @@ internal sealed class ImageStore : IBlobStore
         if(name.Replace(".png","").Length!=64 || name.Replace(".png","").Any(c=>!Uri.IsHexDigit(c)))throw new InvalidDataException();
         return Path.Combine(root,folder,name);
     }
-    internal async Task<ImportedImage> ImportAsync(byte[] input,string format)
+    internal async Task<ImportedImage> ImportAsync(byte[] input,string format,int maxBytes=MaxBytes)
     {
         var normalized=format is "DIB" or "CF_BITMAP";
         byte[] bytes=input;
@@ -33,7 +33,7 @@ internal sealed class ImageStore : IBlobStore
             using var bitmap=DibCodec.Decode(input);
             bytes=await EncodeAsync(bitmap,BitmapEncoder.PngEncoderId);
         }
-        if(bytes.Length>MaxBytes)throw new InvalidDataException("Image exceeds byte limit");
+        if(bytes.Length>maxBytes)throw new InvalidDataException("Image exceeds byte limit");
         using var stream=await ToStreamAsync(bytes);
         var decoder=await BitmapDecoder.CreateAsync(stream);
         var mime=decoder.DecoderInformation.CodecId==BitmapDecoder.PngDecoderId?"image/png":decoder.DecoderInformation.CodecId==BitmapDecoder.JpegDecoderId?"image/jpeg":null;
@@ -65,7 +65,7 @@ internal sealed class ImageStore : IBlobStore
     internal async Task<(byte[] Png,byte[] Dib)> PrepareClipboardAsync(HistoryItem item)
     {
         var bytes=await File.ReadAllBytesAsync(OriginalPath(item.BlobId!));
-        if(bytes.Length>MaxBytes || HistoryRepository.Hash(bytes)!=item.BlobId)throw new InvalidDataException("Blob checksum mismatch");
+        if(bytes.Length>100*1024*1024 || HistoryRepository.Hash(bytes)!=item.BlobId)throw new InvalidDataException("Blob checksum mismatch");
         using var stream=await ToStreamAsync(bytes);var decoder=await BitmapDecoder.CreateAsync(stream);
         ValidateDimensions(decoder.OrientedPixelWidth,decoder.OrientedPixelHeight);
         using var bitmap=await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Straight,new BitmapTransform(),ExifOrientationMode.RespectExifOrientation,ColorManagementMode.ColorManageToSRgb);

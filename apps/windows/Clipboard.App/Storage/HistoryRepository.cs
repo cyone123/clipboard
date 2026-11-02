@@ -16,6 +16,8 @@ internal sealed class HistoryRepository : IHistoryRepository
         connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "history.db"), Pooling = true }.ToString();
         using var db = Open();
         using var command = db.CreateCommand();
+        command.CommandText="PRAGMA user_version";
+        if(Convert.ToInt32(command.ExecuteScalar())>2)throw new InvalidOperationException("Database created by a newer application");
         command.CommandText = """
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -49,7 +51,7 @@ internal sealed class HistoryRepository : IHistoryRepository
             cmd.CommandText = """
                 INSERT INTO items(id,content_id,kind,text,blob_id,mime,width,height,bytes,origin_format,representation,first_at,last_at,copy_count)
                 VALUES($id,$content,$kind,$text,$blob,$mime,$w,$h,$bytes,$format,$repr,$now,$now,1)
-                ON CONFLICT(content_id) WHERE state != 'deleted' DO UPDATE SET last_at=$now,copy_count=copy_count+1,state='active',
+                ON CONFLICT(content_id) WHERE state != 'deleted' DO UPDATE SET last_at=$now,copy_count=copy_count+1,state='active',text=excluded.text,
                   blob_id=excluded.blob_id,mime=excluded.mime,width=excluded.width,height=excluded.height,bytes=excluded.bytes
                 RETURNING *;
                 """;
@@ -101,6 +103,55 @@ internal sealed class HistoryRepository : IHistoryRepository
         {
             using var db=Open();using var cmd=db.CreateCommand();cmd.CommandText="SELECT DISTINCT blob_id FROM items WHERE state='active' AND blob_id IS NOT NULL";
             using var r=cmd.ExecuteReader();var hashes=new HashSet<string>(StringComparer.Ordinal);while(r.Read())hashes.Add(r.GetString(0));return hashes;
+        }
+    }
+    internal void SetFavorite(IEnumerable<string> ids,bool value)
+    {
+        lock(gate)
+        {
+            using var db=Open();using var tx=db.BeginTransaction();
+            foreach(var id in ids){using var cmd=db.CreateCommand();cmd.Transaction=tx;cmd.CommandText="UPDATE items SET favorite=$value WHERE id=$id AND state='active'";cmd.Parameters.AddWithValue("$value",value?1:0);cmd.Parameters.AddWithValue("$id",id);cmd.ExecuteNonQuery();}
+            tx.Commit();
+        }
+    }
+    internal void Delete(IEnumerable<string>? ids=null)
+    {
+        lock(gate)
+        {
+            using var db=Open();using var tx=db.BeginTransaction();
+            foreach(var id in ids?.Distinct() ?? new string?[]{null})
+            {
+                using var cmd=db.CreateCommand();cmd.Transaction=tx;
+                cmd.CommandText="UPDATE items SET state='deleted',deleted_at=$now,text=NULL WHERE state!='deleted' AND ($id IS NULL OR id=$id)";
+                cmd.Parameters.AddWithValue("$id",(object?)id??DBNull.Value);cmd.Parameters.AddWithValue("$now",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());cmd.ExecuteNonQuery();
+            }
+            using var captures=db.CreateCommand();captures.Transaction=tx;captures.CommandText="DELETE FROM captures WHERE item_id IN(SELECT id FROM items WHERE state='deleted')";captures.ExecuteNonQuery();tx.Commit();
+        }
+    }
+    internal bool EnforceLimits(int countLimit,long imageByteLimit)
+    {
+        lock(gate)
+        {
+            using var db=Open();using var tx=db.BeginTransaction();using var query=db.CreateCommand();query.Transaction=tx;
+            query.CommandText="SELECT id,kind,bytes,favorite FROM items WHERE state='active' ORDER BY last_at ASC,id ASC";
+            var rows=new List<(string Id,bool Image,long Bytes,bool Favorite)>();
+            using(var r=query.ExecuteReader())while(r.Read())rows.Add((r.GetString(0),r.GetString(1)=="image",r.GetInt64(2),r.GetBoolean(3)));
+            var count=rows.Count(r=>!r.Favorite);var imageBytes=rows.Where(r=>r.Image).Sum(r=>r.Bytes);var changed=false;
+            foreach(var row in rows.Where(r=>!r.Favorite))
+            {
+                if(count<=countLimit && (!row.Image || imageBytes<=imageByteLimit))continue;
+                using var cmd=db.CreateCommand();cmd.Transaction=tx;cmd.CommandText="UPDATE items SET state='evicted',text=NULL WHERE id=$id";cmd.Parameters.AddWithValue("$id",row.Id);cmd.ExecuteNonQuery();
+                count--;if(row.Image)imageBytes-=row.Bytes;changed=true;
+            }
+            tx.Commit();return changed;
+        }
+    }
+    internal (long Total,long Favorites,long ImageBytes,long FavoriteImageBytes) Statistics()
+    {
+        lock(gate)
+        {
+            using var db=Open();using var cmd=db.CreateCommand();cmd.CommandText="SELECT count(*),coalesce(sum(favorite),0),coalesce(sum(bytes),0),coalesce(sum(CASE WHEN favorite=1 THEN bytes ELSE 0 END),0) FROM items WHERE state='active'";
+            using var r=cmd.ExecuteReader();r.Read();return(r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),r.GetInt64(3));
         }
     }
     internal void SetSetting(string key, string value)

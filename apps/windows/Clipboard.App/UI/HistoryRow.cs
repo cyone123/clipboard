@@ -3,9 +3,9 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Clip;
 
-public sealed class HistoryRow(HistoryItem item)
+public sealed class HistoryRow(HistorySummary item)
 {
-    public HistoryItem Item { get; } = item;
+    public HistorySummary Item { get; } = item;
     public string Title => (Item.Favorite ? "★  " : "") + Item.Title;
     public string FavoriteActionText => Item.Favorite ? "取消收藏" : "收藏";
     public string Detail => Item.Detail + $" · 复制 {Item.CopyCount} 次";

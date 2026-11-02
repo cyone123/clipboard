@@ -15,6 +15,9 @@ public sealed partial class MainWindow : Window
     private readonly ClipboardAccess clipboard;
     private readonly HistoryService service;
     private int searchVersion;
+    private const int PageSize = 100;
+    private const int MaxResidentRows = 300;
+    private int nextOffset;
     private bool favorites;
     private bool ready;
     private bool dialogOpen;
@@ -69,8 +72,8 @@ public sealed partial class MainWindow : Window
         _ = RefreshAsync();
         if (!configuredHotkeyAvailable) ShowStatus($"Ctrl+Alt+{service.Settings.Hotkey} 已被占用。" + (host.HotkeyRegistered ? $"暂用 Ctrl+Alt+{host.CurrentHotkeyLetter}，可在设置中更换。" : "请在设置中更换快捷键。"));
     }
-    private HistoryItem? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
-    private HistoryItem[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
+    private HistorySummary? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
+    private HistorySummary[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
     private async Task RefreshAsync(bool append = false)
     {
         if (!ready || panelHidden || quitting) return;
@@ -78,13 +81,13 @@ public sealed partial class MainWindow : Window
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
         var onlyFavorites = favorites;
-        var offset = append ? rows.Count : 0;
+        var offset = append ? nextOffset : 0;
         LoadMoreButton.IsEnabled = false;
         try
         {
             var items = await Task.Run(async () =>
             {
-                var results = service.Repository.Search(query, kind, onlyFavorites, 100, offset);
+                var results = service.Repository.SearchSummaries(query, kind, onlyFavorites, PageSize, offset);
                 foreach (var image in results.Where(i => i.BlobId is not null))
                     try { await service.Images.EnsureThumbnailAsync(image.BlobId!); } catch (Exception ex) { Diagnostics.Log("thumbnail", ex); }
                 return results;
@@ -94,9 +97,18 @@ public sealed partial class MainWindow : Window
             if (!append) rows.Clear();
             var existing = rows.Select(r => r.Item.Id).ToHashSet();
             foreach (var item in items) if (existing.Add(item.Id)) rows.Add(new HistoryRow(item));
+            nextOffset = offset + items.Count;
+            var selectionRemoved = false;
+            while (rows.Count > MaxResidentRows)
+            {
+                selectionRemoved |= HistoryList.SelectedItems.Contains(rows[0]);
+                rows.RemoveAt(0);
+            }
+            if (selectionRemoved) ShowStatus("已加载更早的历史，部分先前选择已移出当前列表。");
+            RecentButton.Visibility = nextOffset > rows.Count ? Visibility.Visible : Visibility.Collapsed;
             if (!append) foreach (var row in rows.Where(r => selectedIds.Contains(r.Item.Id))) HistoryList.SelectedItems.Add(row);
             if (HistoryList.SelectedItems.Count == 0 && rows.Count > 0) HistoryList.SelectedItem = rows[0];
-            LoadMoreButton.Visibility = items.Count == 100 ? Visibility.Visible : Visibility.Collapsed;
+            LoadMoreButton.Visibility = items.Count == PageSize ? Visibility.Visible : Visibility.Collapsed;
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyTitle.Text = query.Length > 0 ? "没有找到匹配内容" : favorites ? "把常用内容收藏在这里" : "你的剪贴板，有了记忆";
         }
@@ -104,6 +116,7 @@ public sealed partial class MainWindow : Window
         finally { if (version == searchVersion) LoadMoreButton.IsEnabled = true; }
     }
     private async void LoadMore_Click(object sender, RoutedEventArgs e) => await RefreshAsync(true);
+    private async void Recent_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
     internal void ShowPanel()
     {
         host.RememberTarget();
@@ -130,6 +143,8 @@ public sealed partial class MainWindow : Window
         ++searchVersion;
         HistoryList.SelectedItems.Clear();
         rows.Clear();
+        nextOffset = 0;
+        RecentButton.Visibility = Visibility.Collapsed;
         LoadMoreButton.Visibility = Visibility.Collapsed;
     }
     private void SaveBounds()
@@ -180,7 +195,7 @@ public sealed partial class MainWindow : Window
             if (current is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase or MenuFlyoutItem) return;
             current = VisualTreeHelper.GetParent(current);
         }
-        if ((sender as FrameworkElement)?.Tag is HistoryItem item) { e.Handled = true; await PasteAsync(item); }
+        if ((sender as FrameworkElement)?.Tag is HistorySummary item) { e.Handled = true; await PasteAsync(item); }
     }
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -211,14 +226,14 @@ public sealed partial class MainWindow : Window
         while (current is not null) { if (current == ancestor) return true; current = VisualTreeHelper.GetParent(current); }
         return false;
     }
-    private async Task PasteAsync(HistoryItem? item = null)
+    private async Task PasteAsync(HistorySummary? item = null)
     {
         item ??= Selected;
         if (item is null || pasting || dialogOpen) return;
         pasting = true;
         try
         {
-            await WriteAsync(item);
+            if (!await WriteAsync(item)) return;
             HidePanel();
             if (!host.RestoreTarget()) { ShowPanel(); ShowStatus("内容已复制；无法恢复目标窗口，请手动 Ctrl+V 粘贴。"); return; }
             await Task.Delay(80);
@@ -228,26 +243,41 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Diagnostics.Log("paste", ex); ShowStatus("写入剪贴板失败，请稍后重试。"); }
         finally { pasting = false; }
     }
-    private async Task WriteAsync(HistoryItem item)
+    private async Task<HistoryItem?> LoadItemAsync(string id)
     {
+        var item = await Task.Run(() => service.Repository.GetActive(id));
+        if (item is null)
+        {
+            ShowStatus("这条历史已被删除或清理，请重新选择。");
+            await RefreshAsync();
+        }
+        return item;
+    }
+    private async Task<bool> WriteAsync(HistorySummary summary)
+    {
+        var item = await LoadItemAsync(summary.Id);
+        if (item is null) return false;
         if (item.Kind == "image")
         {
             var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
             clipboard.WriteImage(data.Png, data.Dib);
         }
         else clipboard.WriteText(item.Text ?? "");
+        return true;
     }
     private async void RowCopy_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not HistoryItem item) return;
-        try { await WriteAsync(item); ShowStatus("已复制到系统剪贴板。"); } catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
+        if ((sender as FrameworkElement)?.Tag is not HistorySummary item) return;
+        try { if (await WriteAsync(item)) ShowStatus("已复制到系统剪贴板。"); } catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
     }
     private async void RowPreview_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not HistoryItem item || dialogOpen) return;
+        if ((sender as FrameworkElement)?.Tag is not HistorySummary summary || dialogOpen) return;
         dialogOpen = true;
         try
         {
+            var item = await LoadItemAsync(summary.Id);
+            if (item is null) return;
             FrameworkElement preview;
             if (item.Kind == "image")
             {
@@ -299,11 +329,11 @@ public sealed partial class MainWindow : Window
     }
     private async void RowFavorite_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not HistoryItem item) return;
+        if ((sender as FrameworkElement)?.Tag is not HistorySummary item) return;
         await FavoriteAsync(new[] { item });
     }
     private async void FavoriteSelection_Click(object sender, RoutedEventArgs e) => await FavoriteAsync(SelectedItems);
-    private async Task FavoriteAsync(HistoryItem[] items)
+    private async Task FavoriteAsync(HistorySummary[] items)
     {
         if (items.Length == 0) return;
         try { await service.MutateAsync(r => r.SetFavorite(items.Select(i => i.Id), !items.All(i => i.Favorite))); }
@@ -311,10 +341,10 @@ public sealed partial class MainWindow : Window
     }
     private async void RowDelete_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is HistoryItem item) await DeleteAsync(new[] { item });
+        if ((sender as FrameworkElement)?.Tag is HistorySummary item) await DeleteAsync(new[] { item });
     }
     private async void DeleteSelection_Click(object sender, RoutedEventArgs e) => await DeleteAsync(SelectedItems);
-    private async Task DeleteAsync(HistoryItem[] items)
+    private async Task DeleteAsync(HistorySummary[] items)
     {
         if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
         try

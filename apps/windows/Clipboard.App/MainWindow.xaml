@@ -24,7 +24,10 @@
     <InfoBar x:Name="Notice" Grid.Row="3" IsOpen="False" Severity="Informational" IsClosable="True"/>
     <Grid Grid.Row="4">
       <ListView x:Name="HistoryList" SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
-        <ListView.Footer><Button x:Name="LoadMoreButton" Content="加载更早的历史" Click="LoadMore_Click" HorizontalAlignment="Center" Margin="0,8" Visibility="Collapsed"/></ListView.Footer>
+        <ListView.Footer><StackPanel HorizontalAlignment="Center" Spacing="8" Margin="0,8">
+          <Button x:Name="LoadMoreButton" Content="加载更早的历史" Click="LoadMore_Click" HorizontalAlignment="Center" Visibility="Collapsed"/>
+          <Button x:Name="RecentButton" Content="返回最近历史" Click="Recent_Click" HorizontalAlignment="Center" Visibility="Collapsed"/>
+        </StackPanel></ListView.Footer>
         <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/><Setter Property="CornerRadius" Value="10"/></Style></ListView.ItemContainerStyle>
         <ListView.ItemTemplate><DataTemplate x:DataType="local:HistoryRow">
           <Border Tag="{x:Bind Item}" Tapped="History_Tapped" Padding="14" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">

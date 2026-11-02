@@ -50,5 +50,23 @@ var first = repository.Search(limit: 100);
 var second = repository.Search(limit: 100, offset: 100);
 var third = repository.Search(limit: 100, offset: 200);
 Check(first.Count == 100 && second.Count == 100 && third.Count == 5 && !first.Select(i => i.Id).Intersect(second.Select(i => i.Id)).Any(), "history pagination reaches older records without overlap");
+var longBody = new string('长', 10000) + "only-at-the-end";
+var longItem = repository.UpsertText(longBody, null);
+var summary = repository.SearchSummaries("only-at-the-end").Single();
+Check(summary.Id == longItem.Id && summary.Summary.Length == 200 && summary.TextLength == longBody.Length,
+    "summary projection is bounded while search matches the complete body");
+Check(repository.GetActive(summary.Id)?.Text == longBody, "on-demand body retains complete clipboard text");
+repository.SetFavorite(new[] { summary.Id }, true);
+Check(repository.SearchSummaries("only-at-the-end", "text", true).Single().Favorite
+    && repository.SearchSummaries("only-at-the-end", "image").Count == 0, "summary filters preserve favorites and kind");
+var summaryFirst = repository.SearchSummaries(limit: 100);
+var summarySecond = repository.SearchSummaries(limit: 100, offset: 100);
+Check(summaryFirst.Count == 100 && summarySecond.Count == 100
+    && !summaryFirst.Select(i => i.Id).Intersect(summarySecond.Select(i => i.Id)).Any(), "summary pagination has no overlap");
+repository.Delete(new[] { summary.Id });
+Check(repository.GetActive(summary.Id) is null, "deleted summary cannot retrieve a stale body");
+var evictedItem = repository.UpsertText("evict-on-demand", null);
+repository.EnforceLimits(0, 0);
+Check(repository.GetActive(evictedItem.Id) is null, "evicted summary cannot retrieve a stale body");
 images.CollectOrphans(new HashSet<string>());
 Check(!File.Exists(images.OriginalPath(imported.Hash)) && !File.Exists(images.ThumbnailPath(imported.Hash)), "orphan collection reclaims originals and derived caches");

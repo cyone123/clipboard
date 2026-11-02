@@ -29,6 +29,22 @@ bool rejected = false; try { ImageStore.ValidateDimensions(100000, 100000); } ca
 Check(rejected, "pixel limit rejects oversized dimensions");
 rejected = false; try { await images.ImportAsync(new byte[] { 0, 1, 2 }, "PNG"); } catch { rejected = true; }
 Check(rejected, "invalid encoded image rejected");
+var previewItem = repository.Upsert("image:" + imported.Hash, "image", null, imported.Hash, imported.Mime,
+    imported.Width, imported.Height, imported.Bytes, imported.Format, imported.Representation, null);
+using (var preview = await images.LoadPreviewAsync(previewItem, 1, 1))
+    Check(preview.PixelWidth == 1 && preview.PixelHeight == 1
+        && preview.BitmapAlphaMode == Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+        "preview decodes to display bounds with renderable alpha");
+using (var preview = await images.LoadPreviewAsync(previewItem, 100, 100))
+{
+    var previewPixels = new byte[8]; preview.CopyToBuffer(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(previewPixels));
+    Check(preview.PixelWidth == 2 && preview.PixelHeight == 1 && previewPixels[3] == 128 && previewPixels[7] == 255,
+        "preview does not upscale and retains alpha");
+}
+Check(!Directory.EnumerateFiles(Path.Combine(directory, "compatible")).Any()
+    && original.SequenceEqual(await File.ReadAllBytesAsync(images.OriginalPath(imported.Hash))),
+    "preview leaves originals intact and creates no clipboard compatibility files");
+repository.Delete(new[] { previewItem.Id });
 repository.SetFavorite(new[] { a.Id }, true);
 repository.EnforceLimits(1, 1024);
 Check(repository.Search().Any(i => i.Id == a.Id && i.Favorite) && repository.Search().Count(i => !i.Favorite) == 1, "capacity eviction preserves favorites");

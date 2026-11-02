@@ -274,6 +274,8 @@ public sealed partial class MainWindow : Window
     {
         if ((sender as FrameworkElement)?.Tag is not HistorySummary summary || dialogOpen) return;
         dialogOpen = true;
+        Image? previewImage = null;
+        ContentDialog? dialog = null;
         try
         {
             var item = await LoadItemAsync(summary.Id);
@@ -281,18 +283,27 @@ public sealed partial class MainWindow : Window
             FrameworkElement preview;
             if (item.Kind == "image")
             {
-                var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
-                var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-                using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
-                await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data.Png)); stream.Seek(0); await bitmap.SetSourceAsync(stream);
-                preview = new Image { Source = bitmap, MaxHeight = 380, Stretch = Stretch.Uniform };
+                var width = Math.Clamp(Root.ActualWidth - 96, 280, 640);
+                var scale = Root.XamlRoot.RasterizationScale;
+                using var decoded = await Task.Run(() => service.Images.LoadPreviewAsync(item,
+                    (int)Math.Clamp(Math.Ceiling(width * scale), 1, 4096),
+                    (int)Math.Clamp(Math.Ceiling(380 * scale), 1, 4096)));
+                var source = new Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource();
+                await source.SetBitmapAsync(decoded);
+                previewImage = new Image { Source = source, MaxWidth = width, MaxHeight = 380, Stretch = Stretch.Uniform };
+                preview = previewImage;
             }
             else preview = new TextBox { Text = item.Text ?? item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxHeight = 380, MinWidth = 280 };
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = item.Kind == "image" ? item.Detail : "内容预览", Content = new ScrollViewer { Content = preview }, CloseButtonText = "关闭" };
+            dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = item.Kind == "image" ? item.Detail : "内容预览", Content = new ScrollViewer { Content = preview }, CloseButtonText = "关闭" };
             await dialog.ShowAsync();
         }
         catch (Exception ex) { Diagnostics.Log("preview", ex); ShowStatus("内容预览失败，原记录已保留。"); }
-        finally { dialogOpen = false; }
+        finally
+        {
+            if (previewImage is not null) previewImage.Source = null;
+            if (dialog is not null) dialog.Content = null;
+            dialogOpen = false;
+        }
     }
     private void Pause_Click(object sender, RoutedEventArgs e) => ToggleCapture();
     internal async void ToggleCapture()

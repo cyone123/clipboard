@@ -85,6 +85,27 @@ internal sealed class ImageStore : IBlobStore
         }
         return (png, DibCodec.Encode(bitmap));
     }
+    internal async Task<SoftwareBitmap> LoadPreviewAsync(HistoryItem item, int maxWidth, int maxHeight)
+    {
+        if (maxWidth < 1 || maxHeight < 1 || maxWidth > 4096 || maxHeight > 4096)
+            throw new ArgumentOutOfRangeException(nameof(maxWidth));
+        // Hash directly from disk without retaining another full encoded copy in memory.
+        using var file = File.OpenRead(OriginalPath(item.BlobId!));
+        if (file.Length > 100L * 1024 * 1024 || Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(file))
+            .ToLowerInvariant() != item.BlobId) throw new InvalidDataException("Blob checksum mismatch");
+        file.Position = 0;
+        using var stream = file.AsRandomAccessStream();
+        var decoder = await BitmapDecoder.CreateAsync(stream);
+        ValidateDimensions(decoder.OrientedPixelWidth, decoder.OrientedPixelHeight);
+        var scale = Math.Min(1d, Math.Min((double)maxWidth / decoder.OrientedPixelWidth, (double)maxHeight / decoder.OrientedPixelHeight));
+        var transform = new BitmapTransform
+        {
+            ScaledWidth = Math.Max(1, (uint)(decoder.PixelWidth * scale)),
+            ScaledHeight = Math.Max(1, (uint)(decoder.PixelHeight * scale))
+        };
+        return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+            transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb);
+    }
     internal async Task AtomicWriteAsync(string destination, byte[] bytes)
     {
         if (File.Exists(destination))

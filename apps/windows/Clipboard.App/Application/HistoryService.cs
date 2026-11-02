@@ -10,7 +10,8 @@ internal sealed class HistoryService
     private readonly Task recovery;
     private readonly SemaphoreSlim serial = new(1, 1);
     private uint lastProcessed;
-    internal AppSettings Settings {get;private set;}
+    private bool stopping;
+    internal AppSettings Settings { get; private set; }
     internal bool Paused => Settings.Paused;
     internal event Action? Changed;
     internal event Action<string>? Status;
@@ -18,74 +19,75 @@ internal sealed class HistoryService
     internal HistoryService(ClipboardAccess clipboard, HistoryRepository repository)
     {
         this.clipboard = clipboard; Repository = repository;
-        Settings=AppSettings.Load(Repository.GetSetting("preferences"));
-        clipboard.MaxImageBytes=Settings.SingleImageMiB*1024*1024;
-        recovery=Task.Run(()=> {try {Images.CollectOrphans(Repository.LiveBlobHashes());}catch(Exception ex){Diagnostics.Log("blob-recovery",ex);} });
+        Settings = AppSettings.Load(Repository.GetSetting("preferences"));
+        clipboard.MaxImageBytes = Settings.SingleImageMiB * 1024 * 1024;
+        recovery = Task.Run(() => { try { Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024); Images.CollectOrphans(Repository.LiveBlobHashes()); } catch (Exception ex) { Diagnostics.Log("blob-recovery", ex); } });
     }
 
     internal async Task CaptureAsync()
     {
         // Read promptly on the owning UI thread. Processing is serialized off the UI thread.
-        if (Paused) { lastProcessed = ClipboardAccess.Sequence; return; }
-        var source=Native.ClipboardSource();
-        if(Settings.Excludes(source.Name,source.Path)){lastProcessed=ClipboardAccess.Sequence;return;}
+        if (stopping || Paused || App.IsSmokeTest) { lastProcessed = ClipboardAccess.Sequence; return; }
         ClipboardPayload? payload = null;
         for (var attempt = 0; attempt < 5; attempt++)
         {
             try { payload = clipboard.Read(); break; }
             catch (Win32Exception) { if (attempt == 4) { Status?.Invoke("剪贴板暂时不可读取，已跳过本次捕获。"); return; } await Task.Delay(25 * (attempt + 1)); }
-            catch(Exception ex){Diagnostics.Log("clipboard-read",ex);Status?.Invoke("当前剪贴板格式不可读取，已跳过。");return;}
+            catch (Exception ex) { Diagnostics.Log("clipboard-read", ex); Status?.Invoke("当前剪贴板格式不可读取，已跳过。"); return; }
         }
-        if (payload is null || payload.Sequence == lastProcessed || (string.IsNullOrEmpty(payload.Text) && payload.Image is null)) return;
+        if (stopping || payload is null || payload.Sequence == lastProcessed || (string.IsNullOrEmpty(payload.Text) && payload.Image is null)) return;
+        var source = (Name: payload.SourceName, Path: payload.SourcePath);
         lastProcessed = payload.Sequence;
+        if (Settings.Excludes(source.Name, source.Path)) return;
         await serial.WaitAsync();
         try
         {
             await recovery;
             await Task.Run(async () =>
             {
-                if(Paused || Settings.Excludes(source.Name,source.Path))return;
-                if(payload.Image is not null)
+                if (Paused || Settings.Excludes(source.Name, source.Path)) return;
+                if (payload.Image is not null)
                 {
-                    var drive=new DriveInfo(Path.GetPathRoot(HistoryRepository.DataDirectory)!);
-                    if(drive.AvailableFreeSpace<Math.Max(payload.Image.Length*3L,100L*1024*1024))throw new IOException("Low storage");
-                    var image=await Images.ImportAsync(payload.Image,payload.Format!,Settings.SingleImageMiB*1024*1024);
-                    Repository.Upsert("image:"+image.Hash,"image",null,image.Hash,image.Mime,image.Width,image.Height,image.Bytes,image.Format,image.Representation,source.Name);
+                    var drive = new DriveInfo(Path.GetPathRoot(HistoryRepository.DataDirectory)!);
+                    if (drive.AvailableFreeSpace < Math.Max(payload.Image.Length * 3L, 100L * 1024 * 1024)) throw new IOException("Low storage");
+                    var image = await Images.ImportAsync(payload.Image, payload.Format!, Settings.SingleImageMiB * 1024 * 1024);
+                    Repository.Upsert("image:" + image.Hash, "image", null, image.Hash, image.Mime, image.Width, image.Height, image.Bytes, image.Format, image.Representation, source.Name);
                 }
-                else Repository.UpsertText(payload.Text!,source.Name);
+                else Repository.UpsertText(payload.Text!, source.Name);
                 EnforceLimits();
             });
             Changed?.Invoke();
         }
-        catch(InvalidDataException ex){Diagnostics.Log("image-validation",ex);Status?.Invoke("图片格式不受支持、已损坏或超过安全上限，未保存。");}
+        catch (InvalidDataException ex) { Diagnostics.Log("image-validation", ex); Status?.Invoke("图片格式不受支持、已损坏或超过安全上限，未保存。"); }
         catch (Exception ex) { Diagnostics.Log("capture", ex); Status?.Invoke("历史保存失败，请检查磁盘空间。"); }
         finally { serial.Release(); }
     }
     private void EnforceLimits()
     {
-        if(Repository.EnforceLimits(Settings.HistoryLimit,Settings.ImageBudgetMiB*1024L*1024))Images.CollectOrphans(Repository.LiveBlobHashes());
-        if(Repository.Statistics().ImageBytes>Settings.ImageBudgetMiB*1024L*1024)Status?.Invoke("收藏图片已超过容量上限；请手动管理收藏，自动清理不会删除收藏。");
+        if (Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024)) Images.CollectOrphans(Repository.LiveBlobHashes());
+        if (Repository.Statistics().ImageBytes > Settings.ImageBudgetMiB * 1024L * 1024) Status?.Invoke("收藏图片已超过容量上限；请手动管理收藏，自动清理不会删除收藏。");
     }
     internal async Task SaveSettingsAsync(AppSettings settings)
     {
         await serial.WaitAsync();
         try
         {
-            await recovery;var validated=settings.Validate();
-            await Task.Run(()=>Repository.SetSetting("preferences",validated.Serialize()));
-            Settings=validated;clipboard.MaxImageBytes=Settings.SingleImageMiB*1024*1024;
+            await recovery; var validated = settings.Validate();
+            await Task.Run(() => Repository.SetSetting("preferences", validated.Serialize()));
+            Settings = validated; clipboard.MaxImageBytes = Settings.SingleImageMiB * 1024 * 1024;
             await Task.Run(EnforceLimits);
         }
-        finally {serial.Release();}
+        finally { serial.Release(); }
         Changed?.Invoke();
     }
     internal async Task MutateAsync(Action<HistoryRepository> change)
     {
         await serial.WaitAsync();
-        try{await recovery;await Task.Run(()=>{change(Repository);EnforceLimits();Images.CollectOrphans(Repository.LiveBlobHashes());});}
-        finally{serial.Release();}
+        try { await recovery; await Task.Run(() => { change(Repository); EnforceLimits(); Images.CollectOrphans(Repository.LiveBlobHashes()); }); }
+        finally { serial.Release(); }
         Changed?.Invoke();
     }
+    internal async Task DrainAsync() { stopping = true; await serial.WaitAsync(); serial.Release(); await recovery; }
 }
 
 internal static class Diagnostics

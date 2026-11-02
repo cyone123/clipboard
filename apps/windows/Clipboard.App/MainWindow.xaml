@@ -24,6 +24,7 @@
     <InfoBar x:Name="Notice" Grid.Row="3" IsOpen="False" Severity="Informational" IsClosable="True"/>
     <Grid Grid.Row="4">
       <ListView x:Name="HistoryList" SelectionMode="Extended" SelectionChanged="History_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（Ctrl 或 Shift 多选）">
+        <ListView.Footer><Button x:Name="LoadMoreButton" Content="加载更早的历史" Click="LoadMore_Click" HorizontalAlignment="Center" Margin="0,8" Visibility="Collapsed"/></ListView.Footer>
         <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/><Setter Property="CornerRadius" Value="10"/></Style></ListView.ItemContainerStyle>
         <ListView.ItemTemplate><DataTemplate x:DataType="local:HistoryRow">
           <Border Padding="14" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -31,7 +32,7 @@
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <TextBlock Text="{x:Bind Title}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontSize="14"/>
               <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock Text="{x:Bind Detail}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <TextBlock Text="{x:Bind Detail}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Detail}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
               </Grid>
               <Border Grid.Row="2" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120"><Image Source="{x:Bind Thumbnail}" Stretch="Uniform" MaxHeight="120" AutomationProperties.Name="图片缩略图"/></Border>

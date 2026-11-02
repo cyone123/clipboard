@@ -4,14 +4,39 @@ namespace Clip;
 
 public partial class App : Application
 {
+    internal static bool IsSmokeTest => Environment.GetCommandLineArgs().Contains("--smoke-test");
     private Mutex? instance;
     private MainWindow? window;
-    public App() => InitializeComponent();
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    public App()
     {
-        instance = new Mutex(true, "Local\\Clip.Desktop.P1", out var created);
-        if (!created) { Native.SignalExisting(); Exit(); return; }
-        window = new MainWindow();
-        window.Activate();
+        InitializeComponent();
+        if (IsSmokeTest)
+        {
+            DebugSettings.IsXamlResourceReferenceTracingEnabled = true;
+            DebugSettings.XamlResourceReferenceFailed += (_, e) => File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "smoke-resource-errors.txt"), e.Message + Environment.NewLine);
+        }
+    }
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        try
+        {
+            instance = new Mutex(true, IsSmokeTest ? $"Local\\Clip.Smoke.{Environment.ProcessId}" : "Local\\Clip.Desktop.P1", out var created);
+            if (!created) { Native.SignalExisting(); Exit(); return; }
+            window = new MainWindow();
+            if (IsSmokeTest)
+            {
+                await window.SmokeCheckAsync();
+                await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), "{\"passed\":true,\"checks\":[\"WinUI shell\",\"settings XAML\",\"theme resources\",\"native listener\",\"SQLite\"]}");
+                window.Quit();
+            }
+            else window.Activate();
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("startup", ex);
+            if (IsSmokeTest) await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), System.Text.Json.JsonSerializer.Serialize(new { passed = false, error = ex.ToString() }));
+            else Native.ShowStartupError();
+            Exit();
+        }
     }
 }

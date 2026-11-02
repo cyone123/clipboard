@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Windowing;
 using Windows.Graphics;
 using Windows.System;
+using System.Collections.ObjectModel;
 
 namespace Clip;
 
@@ -19,7 +20,10 @@ public sealed partial class MainWindow : Window
     private bool dialogOpen;
     private bool pasting;
     private SettingsWindow? settingsWindow;
-    internal bool CapturePaused=>service.Paused;
+    private readonly ObservableCollection<HistoryRow> rows = new();
+    private readonly Windows.UI.ViewManagement.AccessibilitySettings accessibility = new();
+    private bool quitting;
+    internal bool CapturePaused => service?.Paused ?? false;
 
     public MainWindow()
     {
@@ -29,49 +33,62 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleRegion);
         SystemBackdrop = new DesktopAcrylicBackdrop();
         AppWindow.Resize(new SizeInt32(480, 680));
+        AppWindow.IsShownInSwitchers = false;
+        if (AppWindow.Presenter is OverlappedPresenter presenter) { presenter.IsMinimizable = false; presenter.IsMaximizable = false; }
         host = new Native(this);
+        AppWindow.Resize(new SizeInt32((int)(480 * host.Scale), (int)(680 * host.Scale)));
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd);
         service = new HistoryService(clipboard, new HistoryRepository());
-        host.Rebind(3,(uint)service.Settings.Hotkey[0]);
-        ApplyAppearance();UpdateCaptureStatus();
+        var configuredHotkeyAvailable = host.Rebind(3, (uint)service.Settings.Hotkey[0]);
+        ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
         service.Changed += async () => { if (AppWindow.IsVisible) await RefreshAsync(); };
-        service.Status += text=>DispatcherQueue.TryEnqueue(()=>ShowStatus(text));
+        service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
+        host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
+        Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };
+        HistoryList.ItemsSource = rows;
         RestoreBounds();
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
         ready = true;
         _ = RefreshAsync();
-        if (!host.HotkeyRegistered) ShowStatus("Ctrl+Alt+V 已被占用，请在设置中更换快捷键。");
+        if (!configuredHotkeyAvailable) ShowStatus($"Ctrl+Alt+{service.Settings.Hotkey} 已被占用。" + (host.HotkeyRegistered ? $"暂用 Ctrl+Alt+{host.CurrentHotkeyLetter}，可在设置中更换。" : "请在设置中更换快捷键。"));
     }
-    private HistoryItem? Selected => HistoryList.SelectedItems.Count==1?(HistoryList.SelectedItems[0] as HistoryRow)?.Item:null;
-    private HistoryItem[] SelectedItems=>HistoryList.SelectedItems.Cast<HistoryRow>().Select(r=>r.Item).ToArray();
-    private async Task RefreshAsync()
+    private HistoryItem? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
+    private HistoryItem[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
+    private async Task RefreshAsync(bool append = false)
     {
         if (!ready) return;
         var version = ++searchVersion;
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        var onlyFavorites = favorites;
+        var offset = append ? rows.Count : 0;
+        LoadMoreButton.IsEnabled = false;
         try
         {
             var items = await Task.Run(async () =>
             {
-                var results=service.Repository.Search(query,kind,favorites);
-                foreach(var image in results.Where(i=>i.BlobId is not null))
-                    try{await service.Images.EnsureThumbnailAsync(image.BlobId!);}catch(Exception ex){Diagnostics.Log("thumbnail",ex);}
+                var results = service.Repository.Search(query, kind, onlyFavorites, 100, offset);
+                foreach (var image in results.Where(i => i.BlobId is not null))
+                    try { await service.Images.EnsureThumbnailAsync(image.BlobId!); } catch (Exception ex) { Diagnostics.Log("thumbnail", ex); }
                 return results;
             });
             if (version != searchVersion) return;
-            var selectedIds=SelectedItems.Select(i=>i.Id).ToHashSet();
-            var rows=items.Select(i=>new HistoryRow(i)).ToArray();
-            HistoryList.ItemsSource = rows;
-            foreach(var row in rows.Where(r=>selectedIds.Contains(r.Item.Id)))HistoryList.SelectedItems.Add(row);
-            if(HistoryList.SelectedItems.Count==0 && rows.Length>0)HistoryList.SelectedItem=rows[0];
-            EmptyState.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var selectedIds = SelectedItems.Select(i => i.Id).ToHashSet();
+            if (!append) rows.Clear();
+            var existing = rows.Select(r => r.Item.Id).ToHashSet();
+            foreach (var item in items) if (existing.Add(item.Id)) rows.Add(new HistoryRow(item));
+            if (!append) foreach (var row in rows.Where(r => selectedIds.Contains(r.Item.Id))) HistoryList.SelectedItems.Add(row);
+            if (HistoryList.SelectedItems.Count == 0 && rows.Count > 0) HistoryList.SelectedItem = rows[0];
+            LoadMoreButton.Visibility = items.Count == 100 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyTitle.Text = query.Length > 0 ? "没有找到匹配内容" : favorites ? "把常用内容收藏在这里" : "你的剪贴板，有了记忆";
         }
         catch (Exception ex) { Diagnostics.Log("search", ex); ShowStatus("读取历史失败，请重试。"); }
+        finally { if (version == searchVersion) LoadMoreButton.IsEnabled = true; }
     }
+    private async void LoadMore_Click(object sender, RoutedEventArgs e) => await RefreshAsync(true);
     internal void ShowPanel()
     {
         host.RememberTarget();
@@ -85,20 +102,21 @@ public sealed partial class MainWindow : Window
     private void SaveBounds()
     {
         var p = AppWindow.Position; var s = AppWindow.Size;
-        service.Repository.SetSetting("bounds", $"{p.X},{p.Y},{s.Width},{s.Height}");
+        try { service.Repository.SetSetting("bounds", $"{p.X},{p.Y},{s.Width},{s.Height}"); }
+        catch (Exception ex) { Diagnostics.Log("save-bounds", ex); }
     }
     private void RestoreBounds()
     {
         var values = service.Repository.GetSetting("bounds")?.Split(',');
-        if (values?.Length == 4 && values.All(v => int.TryParse(v,out _)))
+        if (values?.Length == 4 && values.All(v => int.TryParse(v, out _)))
         {
             var n = values.Select(int.Parse).ToArray();
-            AppWindow.MoveAndResize(new RectInt32(n[0],n[1],Math.Clamp(n[2],440,900),Math.Clamp(n[3],480,1100)));
+            AppWindow.MoveAndResize(new RectInt32(n[0], n[1], Math.Clamp(n[2], 440, 900), Math.Clamp(n[3], 480, 1100)));
         }
         else
         {
             var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-            AppWindow.Move(new PointInt32(area.X+(area.Width-AppWindow.Size.Width)/2,area.Y+(area.Height-AppWindow.Size.Height)/2));
+            AppWindow.Move(new PointInt32(area.X + (area.Width - AppWindow.Size.Width) / 2, area.Y + (area.Height - AppWindow.Size.Height) / 2));
         }
         ClampBounds();
     }
@@ -106,8 +124,8 @@ public sealed partial class MainWindow : Window
     {
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
         var s = AppWindow.Size; var p = AppWindow.Position;
-        var w = Math.Min(s.Width,area.Width); var h = Math.Min(s.Height,area.Height);
-        AppWindow.MoveAndResize(new RectInt32(Math.Clamp(p.X,area.X,area.X+area.Width-w),Math.Clamp(p.Y,area.Y,area.Y+area.Height-h),w,h));
+        var w = Math.Min(s.Width, area.Width); var h = Math.Min(s.Height, area.Height);
+        AppWindow.MoveAndResize(new RectInt32(Math.Clamp(p.X, area.X, area.X + area.Width - w), Math.Clamp(p.Y, area.Y, area.Y + area.Height - h), w, h));
     }
     private async void Search_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
@@ -116,129 +134,150 @@ public sealed partial class MainWindow : Window
         if (version == searchVersion) await RefreshAsync();
     }
     private async void Filter_Changed(object sender, SelectionChangedEventArgs e) { if (ready) await RefreshAsync(); }
-    private async void HistoryTab_Click(object sender, RoutedEventArgs e) { favorites=false; HistoryTab.IsChecked=true;FavoritesTab.IsChecked=false;await RefreshAsync(); }
-    private async void FavoritesTab_Click(object sender, RoutedEventArgs e) { favorites=true;HistoryTab.IsChecked=false;FavoritesTab.IsChecked=true;await RefreshAsync(); }
+    private async void HistoryTab_Click(object sender, RoutedEventArgs e) { favorites = false; HistoryTab.IsChecked = true; FavoritesTab.IsChecked = false; await RefreshAsync(); }
+    private async void FavoritesTab_Click(object sender, RoutedEventArgs e) { favorites = true; HistoryTab.IsChecked = false; FavoritesTab.IsChecked = true; await RefreshAsync(); }
     private void History_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (PasteButton is null) return;
         PasteButton.IsEnabled = CopyButton.IsEnabled = PreviewButton.IsEnabled = Selected is not null;
-        FavoriteButton.IsEnabled=DeleteButton.IsEnabled=HistoryList.SelectedItems.Count>0;
-        FavoriteIcon.Glyph=SelectedItems.Length>0 && SelectedItems.All(i=>i.Favorite)?"\uE735":"\uE734";
+        FavoriteButton.IsEnabled = DeleteButton.IsEnabled = HistoryList.SelectedItems.Count > 0;
+        FavoriteIcon.Glyph = SelectedItems.Length > 0 && SelectedItems.All(i => i.Favorite) ? "\uE735" : "\uE734";
     }
-    private void History_ItemClick(object sender, ItemClickEventArgs e) { HistoryList.SelectedItem=e.ClickedItem; }
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (dialogOpen) return;
-        if (e.Key == VirtualKey.Escape) { HidePanel();e.Handled=true; }
+        if (e.Key == VirtualKey.Delete && FocusWithin(HistoryList)) { e.Handled = true; Delete_Click(sender, new RoutedEventArgs()); return; }
+        if (e.Key == VirtualKey.Escape) { HidePanel(); e.Handled = true; }
         if (e.Key is VirtualKey.Down or VirtualKey.Up && SearchBox.FocusState != FocusState.Unfocused)
         {
             var count = HistoryList.Items.Count;
-            if (count > 0) { HistoryList.SelectedIndex=Math.Clamp(HistoryList.SelectedIndex+(e.Key==VirtualKey.Down?1:-1),0,count-1);HistoryList.ScrollIntoView(HistoryList.SelectedItem); }
-            e.Handled=true;
+            if (count > 0) { HistoryList.SelectedIndex = Math.Clamp(HistoryList.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1), 0, count - 1); HistoryList.ScrollIntoView(HistoryList.SelectedItem); }
+            e.Handled = true;
         }
-        if (e.Key == VirtualKey.Enter && Selected is not null) { e.Handled=true;await PasteAsync(); }
+        if (e.Key == VirtualKey.Enter && Selected is not null && (FocusWithin(SearchBox) || FocusWithin(HistoryList))) { e.Handled = true; await PasteAsync(); }
+    }
+    private bool FocusWithin(DependencyObject ancestor)
+    {
+        var current = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+        while (current is not null) { if (current == ancestor) return true; current = VisualTreeHelper.GetParent(current); }
+        return false;
     }
     private async void Paste_Click(object sender, RoutedEventArgs e) => await PasteAsync();
     private async Task PasteAsync()
     {
         if (Selected is not { } item || pasting) return;
-        pasting=true;
+        pasting = true;
         try
         {
             await WriteAsync(item);
             HidePanel();
-            if (!host.RestoreTarget()) { ShowPanel();ShowStatus("内容已复制；无法恢复目标窗口，请手动 Ctrl+V 粘贴。");return; }
+            if (!host.RestoreTarget()) { ShowPanel(); ShowStatus("内容已复制；无法恢复目标窗口，请手动 Ctrl+V 粘贴。"); return; }
             await Task.Delay(80);
-            if (!await Native.RequestPasteAsync(host.Target)) { ShowPanel();ShowStatus("内容已复制；未能请求粘贴，请手动 Ctrl+V。"); }
-            else { Notice.IsOpen=false; }
+            if (!await Native.RequestPasteAsync(host.Target)) { ShowPanel(); ShowStatus("内容已复制；未能请求粘贴，请手动 Ctrl+V。"); }
+            else { Notice.IsOpen = false; }
         }
-        catch (Exception ex) { Diagnostics.Log("paste",ex);ShowStatus("写入剪贴板失败，请稍后重试。"); }
-        finally { pasting=false; }
+        catch (Exception ex) { Diagnostics.Log("paste", ex); ShowStatus("写入剪贴板失败，请稍后重试。"); }
+        finally { pasting = false; }
     }
     private async Task WriteAsync(HistoryItem item)
     {
-        if(item.Kind=="image")
+        if (item.Kind == "image")
         {
-            var data=await Task.Run(()=>service.Images.PrepareClipboardAsync(item));
-            clipboard.WriteImage(data.Png,data.Dib);
+            var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
+            clipboard.WriteImage(data.Png, data.Dib);
         }
         else clipboard.WriteText(item.Text ?? "");
     }
     private async void Copy_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is not {} item) return;
-        try { await WriteAsync(item);ShowStatus("已复制到系统剪贴板。"); } catch(Exception ex) {Diagnostics.Log("copy",ex);ShowStatus("剪贴板暂时不可写，请重试。");}
+        if (Selected is not { } item) return;
+        try { await WriteAsync(item); ShowStatus("已复制到系统剪贴板。"); } catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
     }
     private async void Preview_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is not {} item || dialogOpen) return;
-        dialogOpen=true;
+        if (Selected is not { } item || dialogOpen) return;
+        dialogOpen = true;
         try
         {
             FrameworkElement preview;
-            if(item.Kind=="image")
+            if (item.Kind == "image")
             {
-                var data=await Task.Run(()=>service.Images.PrepareClipboardAsync(item));
-                var bitmap=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-                using var stream=new Windows.Storage.Streams.InMemoryRandomAccessStream();
-                await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data.Png));stream.Seek(0);await bitmap.SetSourceAsync(stream);
-                preview=new Image {Source=bitmap,MaxHeight=380,Stretch=Stretch.Uniform};
+                var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
+                var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+                using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+                await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data.Png)); stream.Seek(0); await bitmap.SetSourceAsync(stream);
+                preview = new Image { Source = bitmap, MaxHeight = 380, Stretch = Stretch.Uniform };
             }
-            else preview = new TextBox { Text=item.Text ?? item.Detail, IsReadOnly=true, TextWrapping=TextWrapping.Wrap, AcceptsReturn=true, MaxHeight=380, MinWidth=280 };
-            var dialog = new ContentDialog { XamlRoot=Root.XamlRoot,Title=item.Kind=="image"?item.Detail:"内容预览",Content=new ScrollViewer {Content=preview},CloseButtonText="关闭" };
+            else preview = new TextBox { Text = item.Text ?? item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxHeight = 380, MinWidth = 280 };
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = item.Kind == "image" ? item.Detail : "内容预览", Content = new ScrollViewer { Content = preview }, CloseButtonText = "关闭" };
             await dialog.ShowAsync();
         }
-        catch(Exception ex){Diagnostics.Log("preview",ex);ShowStatus("内容预览失败，原记录已保留。");}
-        finally { dialogOpen=false; }
+        catch (Exception ex) { Diagnostics.Log("preview", ex); ShowStatus("内容预览失败，原记录已保留。"); }
+        finally { dialogOpen = false; }
     }
-    private void Pause_Click(object sender, RoutedEventArgs e)=>ToggleCapture();
+    private void Pause_Click(object sender, RoutedEventArgs e) => ToggleCapture();
     internal async void ToggleCapture()
     {
-        try{await service.SaveSettingsAsync(service.Settings with {Paused=!service.Paused});UpdateCaptureStatus();}
-        catch(Exception ex){Diagnostics.Log("pause",ex);ShowStatus("暂停状态保存失败，请重试。");}
+        try { await service.SaveSettingsAsync(service.Settings with { Paused = !service.Paused }); UpdateCaptureStatus(); }
+        catch (Exception ex) { Diagnostics.Log("pause", ex); ShowStatus("暂停状态保存失败，请重试。"); }
     }
     private void UpdateCaptureStatus()
     {
-        PauseIcon.Glyph=service.Paused?"\uE768":"\uE769";
-        StatusText.Text=service.Paused?"○ 捕获已暂停 · 仍可查看历史":"● 本地保存 · 正在捕获";
+        PauseIcon.Glyph = service.Paused ? "\uE768" : "\uE769";
+        StatusText.Text = service.Paused ? "○ 捕获已暂停 · 仍可查看历史" : "● 本地保存 · 正在捕获";
+        host.UpdateTray();
     }
-    private void ShowStatus(string text) { Notice.Message=text;Notice.IsOpen=true; }
+    private void ShowStatus(string text) { Notice.Message = text; Notice.IsOpen = true; }
     private void ApplyAppearance()
     {
-        var settings=service.Settings;
-        Root.RequestedTheme=settings.Theme=="Dark"?ElementTheme.Dark:settings.Theme=="Light"?ElementTheme.Light:ElementTheme.Default;
-        var effects=settings.VisualEffects && !new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
-        SystemBackdrop=effects?new DesktopAcrylicBackdrop():null;
-        Root.Background=effects?null:Application.Current.Resources["ApplicationPageBackgroundThemeBrush"] as Brush;
+        var settings = service.Settings;
+        Root.RequestedTheme = settings.Theme == "Dark" ? ElementTheme.Dark : settings.Theme == "Light" ? ElementTheme.Light : ElementTheme.Default;
+        var effects = settings.VisualEffects && !accessibility.HighContrast;
+        SystemBackdrop = effects ? new DesktopAcrylicBackdrop() : null;
+        Root.Background = effects ? null : Application.Current.Resources["ApplicationPageBackgroundThemeBrush"] as Brush;
     }
     internal void Settings_Click(object sender, RoutedEventArgs e)
     {
-        if(settingsWindow is not null){settingsWindow.Activate();return;}
-        settingsWindow=new SettingsWindow(service,async settings=>
+        if (settingsWindow is not null) { settingsWindow.Activate(); return; }
+        settingsWindow = new SettingsWindow(service, async settings =>
         {
-            var oldKey=service.Settings.Hotkey;
-            if(!host.Rebind(3,(uint)settings.Hotkey[0]))throw new HotkeyConflictException();
-            try{await service.SaveSettingsAsync(settings);}catch{host.Rebind(3,(uint)oldKey[0]);throw;}
-            ApplyAppearance();UpdateCaptureStatus();
+            var oldKey = host.CurrentHotkeyLetter;
+            if (!host.Rebind(3, (uint)settings.Hotkey[0])) throw new HotkeyConflictException();
+            try { await service.SaveSettingsAsync(settings); } catch { host.Rebind(3, (uint)oldKey); throw; }
+            ApplyAppearance(); UpdateCaptureStatus();
         });
-        settingsWindow.Closed+=(_,_)=>settingsWindow=null;settingsWindow.Activate();
+        settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Activate();
     }
     private async void Favorite_Click(object sender, RoutedEventArgs e)
     {
-        var items=SelectedItems;if(items.Length==0)return;
-        try{await service.MutateAsync(r=>r.SetFavorite(items.Select(i=>i.Id),!items.All(i=>i.Favorite)));}
-        catch(Exception ex){Diagnostics.Log("favorite",ex);ShowStatus("收藏更新失败，请重试。");}
+        var items = SelectedItems; if (items.Length == 0) return;
+        try { await service.MutateAsync(r => r.SetFavorite(items.Select(i => i.Id), !items.All(i => i.Favorite))); }
+        catch (Exception ex) { Diagnostics.Log("favorite", ex); ShowStatus("收藏更新失败，请重试。"); }
     }
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
-        var items=SelectedItems;if(items.Length==0 || dialogOpen)return;dialogOpen=true;
+        var items = SelectedItems; if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
         try
         {
-            var dialog=new ContentDialog {XamlRoot=Root.XamlRoot,Title=$"删除 {items.Length} 条历史？",Content="所选内容（包括收藏）将从本机历史中删除，无法撤销。",PrimaryButtonText="删除",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close};
-            if(await dialog.ShowAsync()==ContentDialogResult.Primary)await service.MutateAsync(r=>r.Delete(items.Select(i=>i.Id)));
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？", Content = "所选内容（包括收藏）将从本机历史中删除，无法撤销。", PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
         }
-        catch(Exception ex){Diagnostics.Log("delete",ex);ShowStatus("删除失败，请重试。");}
-        finally{dialogOpen=false;}
+        catch (Exception ex) { Diagnostics.Log("delete", ex); ShowStatus("删除失败，请重试。"); }
+        finally { dialogOpen = false; }
     }
-    internal void Quit() { SaveBounds();host.Dispose();Application.Current.Exit(); }
+    internal async void Quit()
+    {
+        if (quitting) return; quitting = true;
+        SaveBounds(); host.Dispose();
+        await service.DrainAsync();
+        Application.Current.Exit();
+    }
+    internal async Task SmokeCheckAsync()
+    {
+        if (!host.ClipboardListening) throw new InvalidOperationException("Clipboard listener not registered");
+        await service.SaveSettingsAsync(service.Settings with { Paused = true, VisualEffects = false, Theme = "Dark" });
+        ApplyAppearance(); await RefreshAsync();
+        var settings = new SettingsWindow(service, _ => Task.CompletedTask);
+        settings.Close();
+    }
 }

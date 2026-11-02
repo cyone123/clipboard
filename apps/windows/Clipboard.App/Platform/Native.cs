@@ -11,10 +11,17 @@ internal sealed class Native : IDisposable
     private readonly nint previous;
     internal readonly nint Hwnd;
     internal nint Target;
+    private uint targetProcess;
+    internal double Scale => GetDpiForWindow(Hwnd) / 96d;
     internal event Action? ClipboardChanged;
+    internal event Action? AppearanceChanged;
     internal bool HotkeyRegistered { get; private set; }
-    private int hotkeyId=1;
-    private uint boundModifiers=3,boundKey=0x56;
+    internal char CurrentHotkeyLetter => (char)boundKey;
+    internal bool ClipboardListening { get; }
+    private int hotkeyId = 1;
+    private uint boundModifiers = 3, boundKey = 0x56;
+    private readonly nint trayIcon;
+    private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     internal static readonly uint ActivateMessage = RegisterWindowMessage("Clip.Desktop.Activate");
 
     internal Native(MainWindow window)
@@ -23,27 +30,53 @@ internal sealed class Native : IDisposable
         Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         callback = Procedure;
         previous = SetWindowLongPtr(Hwnd, -4, Marshal.GetFunctionPointerForDelegate(callback));
-        AddClipboardFormatListener(Hwnd);
+        ClipboardListening = AddClipboardFormatListener(Hwnd);
+        if (!ClipboardListening) throw new System.ComponentModel.Win32Exception();
         HotkeyRegistered = RegisterHotKey(Hwnd, 1, 0x4003, 0x56);
+        trayIcon = LoadImage(0, Path.Combine(AppContext.BaseDirectory, "Assets", "Clip.ico"), 1, 32, 32, 0x10);
         var data = TrayData();
         Shell_NotifyIcon(0, ref data);
     }
-    private NotifyIcon TrayData() => new() { Size = (uint)Marshal.SizeOf<NotifyIcon>(), Hwnd = Hwnd, Id = 1, Flags = 7,
-        Message = TrayMessage, Icon = LoadIcon(0, (nint)32512), Tip = "Clip · 剪贴板历史" };
+    private NotifyIcon TrayData() => new()
+    {
+        Size = (uint)Marshal.SizeOf<NotifyIcon>(),
+        Hwnd = Hwnd,
+        Id = 1,
+        Flags = 7,
+        Message = TrayMessage,
+        Icon = trayIcon != 0 ? trayIcon : LoadIcon(0, (nint)32512),
+        Tip = window.CapturePaused ? "Clip · 捕获已暂停" : "Clip · 正在捕获"
+    };
     internal static void SignalExisting() => PostMessage((nint)0xffff, ActivateMessage, 0, 0);
-    internal void RememberTarget() { var active = GetForegroundWindow(); GetWindowThreadProcessId(active,out var pid); if (active != 0 && pid != Environment.ProcessId) Target = active; }
-    internal bool RestoreTarget() => Target != 0 && IsWindow(Target) && SetForegroundWindow(Target);
+    internal static void ShowStartupError() => MessageBox(0, "Clip 启动失败，请检查应用文件是否完整以及数据目录是否可写。诊断日志位于 %LOCALAPPDATA%\\Clip。", "Clip", 0x10);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int MessageBox(nint hwnd, string text, string title, uint type);
+    internal void RememberTarget() { var active = GetForegroundWindow(); GetWindowThreadProcessId(active, out var pid); if (active != 0 && pid != Environment.ProcessId) { Target = active; targetProcess = pid; } }
+    internal bool RestoreTarget()
+    {
+        if (Target == 0 || !IsWindow(Target)) return false;
+        GetWindowThreadProcessId(Target, out var pid);
+        return pid == targetProcess && SetForegroundWindow(Target);
+    }
     internal bool Rebind(uint modifiers, uint key)
     {
-        if(HotkeyRegistered && modifiers==boundModifiers && key==boundKey)return true;
-        var next=hotkeyId==1?2:1;
-        if(!RegisterHotKey(Hwnd,next,modifiers|0x4000,key))return false;
-        UnregisterHotKey(Hwnd,hotkeyId);hotkeyId=next;boundModifiers=modifiers;boundKey=key;HotkeyRegistered=true;return true;
+        if (HotkeyRegistered && modifiers == boundModifiers && key == boundKey) return true;
+        var next = hotkeyId == 1 ? 2 : 1;
+        if (!RegisterHotKey(Hwnd, next, modifiers | 0x4000, key)) return false;
+        UnregisterHotKey(Hwnd, hotkeyId); hotkeyId = next; boundModifiers = modifiers; boundKey = key; HotkeyRegistered = true; return true;
     }
     private nint Procedure(nint hwnd, uint message, nuint wparam, nint lparam)
     {
-        if (message == 0x312 || message == ActivateMessage) { RememberTarget(); window.Toggle(); return 0; }
+        if (message == 0x24)
+        {
+            var result = CallWindowProc(previous, hwnd, message, wparam, lparam);
+            var info = Marshal.PtrToStructure<MinMaxInfo>(lparam); info.MinTrackSize = new Point { X = (int)(440 * Scale), Y = (int)(480 * Scale) };
+            Marshal.StructureToPtr(info, lparam, false); return result;
+        }
+        if (message == ActivateMessage) { RememberTarget(); window.ShowPanel(); return 0; }
+        if (message == 0x312) { RememberTarget(); window.Toggle(); return 0; }
         if (message == 0x31d) ClipboardChanged?.Invoke();
+        if (message is 0x1a or 0x31a) AppearanceChanged?.Invoke();
+        if (message == taskbarCreated) { var data = TrayData(); Shell_NotifyIcon(0, ref data); }
         if (message == TrayMessage)
         {
             if ((int)lparam == 0x202) { RememberTarget(); window.Toggle(); }
@@ -52,7 +85,7 @@ internal sealed class Native : IDisposable
                 RememberTarget();
                 var menu = CreatePopupMenu();
                 AppendMenu(menu, 0, 1, "打开历史"); AppendMenu(menu, 0, 2, "设置"); AppendMenu(menu, 0, 3, "退出 Clip");
-                AppendMenu(menu,0,4,window.CapturePaused?"恢复捕获":"暂停捕获");
+                AppendMenu(menu, 0, 4, window.CapturePaused ? "恢复捕获" : "暂停捕获");
                 GetCursorPos(out var point); SetForegroundWindow(Hwnd);
                 var choice = TrackPopupMenu(menu, 0x100, point.X, point.Y, 0, Hwnd, 0);
                 DestroyMenu(menu);
@@ -64,33 +97,36 @@ internal sealed class Native : IDisposable
         }
         return CallWindowProc(previous, hwnd, message, wparam, lparam);
     }
-    internal static (string? Name,string? Path) ClipboardSource()
+    internal static (string? Name, string? Path) ClipboardSource()
     {
-        var owner=GetClipboardOwner();if(owner==0)owner=GetForegroundWindow();
-        GetWindowThreadProcessId(owner,out var pid);
+        var owner = GetClipboardOwner(); if (owner == 0) owner = GetForegroundWindow();
+        GetWindowThreadProcessId(owner, out var pid);
         try
         {
-            using var process=System.Diagnostics.Process.GetProcessById((int)pid);
-            string? path=null;try{path=process.MainModule?.FileName;}catch{ }
-            return(process.ProcessName,path);
+            using var process = System.Diagnostics.Process.GetProcessById((int)pid);
+            string? path = null; try { path = process.MainModule?.FileName; } catch { }
+            return (process.ProcessName, path);
         }
-        catch{return(null,null);}
+        catch { return (null, null); }
     }
     [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
     internal static async Task<bool> RequestPasteAsync(nint target)
     {
-        for (var i=0;i<30;i++)
+        for (var i = 0; i < 30; i++)
         {
-            if ((GetAsyncKeyState(0x11)&0x8000)==0 && (GetAsyncKeyState(0x12)&0x8000)==0 && (GetAsyncKeyState(0x10)&0x8000)==0) break;
-            if (i==29) return false;
+            if ((GetAsyncKeyState(0x11) & 0x8000) == 0 && (GetAsyncKeyState(0x12) & 0x8000) == 0 && (GetAsyncKeyState(0x10) & 0x8000) == 0) break;
+            if (i == 29) return false;
             await Task.Delay(20);
         }
-        if (GetForegroundWindow()!=target) return false;
-        var input = new[] { Key(0x11,0),Key(0x56,0),Key(0x56,2),Key(0x11,2) };
-        return SendInput(4,input,Marshal.SizeOf<Input>())==4;
+        if (GetForegroundWindow() != target) return false;
+        var input = new[] { Key(0x11, 0), Key(0x56, 0), Key(0x56, 2), Key(0x11, 2) };
+        var sent = SendInput(4, input, Marshal.SizeOf<Input>());
+        if (sent is > 0 and < 4) SendInput(2, new[] { Key(0x56, 2), Key(0x11, 2) }, Marshal.SizeOf<Input>());
+        return sent == 4;
     }
-    private static Input Key(ushort key,uint flags) => new() {Type=1,KeyCode=key,Flags=flags};
-    [StructLayout(LayoutKind.Explicit,Size=40)] private struct Input
+    private static Input Key(ushort key, uint flags) => new() { Type = 1, KeyCode = key, Flags = flags };
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    private struct Input
     {
         [FieldOffset(0)] public uint Type;
         [FieldOffset(8)] public ushort KeyCode;
@@ -99,13 +135,15 @@ internal sealed class Native : IDisposable
         [FieldOffset(16)] public uint Time;
         [FieldOffset(24)] public nuint Extra;
     }
-    [DllImport("user32.dll")] private static extern uint SendInput(uint count,Input[] inputs,int size);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
-    [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd,out uint pid);
-    public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); UnregisterHotKey(Hwnd, 1); UnregisterHotKey(Hwnd,2); SetWindowLongPtr(Hwnd, -4, previous); }
+    [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+    internal void UpdateTray() { var data = TrayData(); Shell_NotifyIcon(1, ref data); }
+    public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); UnregisterHotKey(Hwnd, 1); UnregisterHotKey(Hwnd, 2); SetWindowLongPtr(Hwnd, -4, previous); if (trayIcon != 0) DestroyIcon(trayIcon); }
 
     private delegate nint WndProc(nint hwnd, uint msg, nuint wparam, nint lparam);
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct NotifyIcon
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NotifyIcon
     {
         public uint Size; public nint Hwnd; public uint Id, Flags, Message; public nint Icon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Tip;
@@ -116,8 +154,10 @@ internal sealed class Native : IDisposable
         public uint InfoFlags; public Guid Guid; public nint BalloonIcon;
     }
     [StructLayout(LayoutKind.Sequential)] internal struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct MinMaxInfo { public Point Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint h, int i, nint value);
-    [DllImport("user32.dll")] private static extern nint CallWindowProc(nint p, nint h, uint m, nuint w, nint l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint CallWindowProc(nint p, nint h, uint m, nuint w, nint l);
     [DllImport("user32.dll")] private static extern bool AddClipboardFormatListener(nint h);
     [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(nint h);
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint h, int id, uint modifiers, uint key);
@@ -129,6 +169,8 @@ internal sealed class Native : IDisposable
     [DllImport("user32.dll")] private static extern bool PostMessage(nint h, uint m, nuint w, nint l);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern bool Shell_NotifyIcon(uint command, ref NotifyIcon data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint LoadIcon(nint instance, nint name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint LoadImage(nint instance, string name, uint type, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(nint icon);
     [DllImport("user32.dll")] private static extern nint CreatePopupMenu();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool AppendMenu(nint menu, uint flags, nuint id, string text);
     [DllImport("user32.dll")] private static extern int TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint hwnd, nint rect);

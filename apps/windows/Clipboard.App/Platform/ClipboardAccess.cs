@@ -10,7 +10,7 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
     private readonly string token = Guid.NewGuid().ToString("N");
     private uint ownSequence;
     private long ownWrittenAt;
-    internal int MaxImageBytes {get;set;}=ImageStore.MaxBytes;
+    internal int MaxImageBytes { get; set; } = ImageStore.MaxBytes;
     internal static uint Sequence => GetClipboardSequenceNumber();
     public ClipboardPayload? Read()
     {
@@ -19,18 +19,20 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
         {
             var seq = Sequence;
             var stamp = ReadBytes(marker, 256);
-            if (seq == ownSequence && Environment.TickCount64-ownWrittenAt < 5000 && stamp is not null && Encoding.Unicode.GetString(stamp).TrimEnd('\0') == token) return null;
-            foreach (var name in new[]{"PNG","image/png","JFIF","JPEG","image/jpeg","WebP","image/webp"})
+            if (seq == ownSequence && Environment.TickCount64 - ownWrittenAt < 5000 && stamp is not null && Encoding.Unicode.GetString(stamp).TrimEnd('\0') == token) return null;
+            var source = Native.ClipboardSource();
+            ClipboardPayload Payload(string? text, byte[]? image = null, string? format = null) => new(seq, text, image, format, source.Name, source.Path);
+            foreach (var name in new[] { "PNG", "image/png", "JFIF", "JPEG", "image/jpeg", "WebP", "image/webp" })
             {
-                var image = ReadBytes(RegisterClipboardFormat(name),MaxImageBytes);
-                if (image is not null) return new ClipboardPayload(seq,null,image,name);
+                var image = ReadBytes(RegisterClipboardFormat(name), MaxImageBytes);
+                if (image is not null) return Payload(null, image, name);
             }
-            var dib=ReadBytes(17,160*1024*1024) ?? ReadBytes(8,160*1024*1024);
-            if (dib is not null) return new ClipboardPayload(seq,null,dib,"DIB");
-            var bitmap=GetClipboardData(2);
-            if(bitmap!=0) return new ClipboardPayload(seq,null,BitmapAsDib(bitmap),"CF_BITMAP");
+            var dib = ReadBytes(17, 160 * 1024 * 1024) ?? ReadBytes(8, 160 * 1024 * 1024);
+            if (dib is not null) return Payload(null, dib, "DIB");
+            var bitmap = GetClipboardData(2);
+            if (bitmap != 0) return Payload(null, BitmapAsDib(bitmap), "CF_BITMAP");
             var data = ReadBytes(13, 16 * 1024 * 1024);
-            return data is null ? null : new ClipboardPayload(seq, Encoding.Unicode.GetString(data).Split('\0')[0]);
+            return data is null ? null : Payload(Encoding.Unicode.GetString(data).Split('\0')[0]);
         }
         finally { CloseClipboard(); }
     }
@@ -40,31 +42,31 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
         try
         {
             if (!EmptyClipboard()) throw new Win32Exception();
-            Put(RegisterClipboardFormat("PNG"),png);Put(17,dib);
-            Put(marker,Encoding.Unicode.GetBytes(token+'\0'));
-            ownSequence=Sequence;ownWrittenAt=Environment.TickCount64;
+            Put(RegisterClipboardFormat("PNG"), png); Put(17, dib);
+            Put(marker, Encoding.Unicode.GetBytes(token + '\0'));
+            ownSequence = Sequence; ownWrittenAt = Environment.TickCount64;
         }
         finally { CloseClipboard(); }
     }
     private static byte[] BitmapAsDib(nint bitmap)
     {
-        if(GetObject(bitmap,Marshal.SizeOf<BitmapInfo>(),out var info)==0) throw new Win32Exception();
-        if(info.Width<=0 || info.Height<=0 || (long)info.Width*info.Height>ImageStore.MaxPixels) throw new InvalidDataException();
-        var header=new byte[40];
-        BitConverter.GetBytes(40).CopyTo(header,0);BitConverter.GetBytes(info.Width).CopyTo(header,4);BitConverter.GetBytes(-info.Height).CopyTo(header,8);
-        BitConverter.GetBytes((ushort)1).CopyTo(header,12);BitConverter.GetBytes((ushort)32).CopyTo(header,14);
-        var pixels=new byte[checked(info.Width*info.Height*4)];
-        var dc=GetDC(0);
-        try { if(GetDIBits(dc,bitmap,0,(uint)info.Height,pixels,header,0)==0) throw new Win32Exception(); }
-        finally { ReleaseDC(0,dc); }
-        for(var i=3;i<pixels.Length;i+=4) pixels[i]=255;
+        if (GetObject(bitmap, Marshal.SizeOf<BitmapInfo>(), out var info) == 0) throw new Win32Exception();
+        if (info.Width <= 0 || info.Height <= 0 || (long)info.Width * info.Height > ImageStore.MaxPixels) throw new InvalidDataException();
+        var header = new byte[40];
+        BitConverter.GetBytes(40).CopyTo(header, 0); BitConverter.GetBytes(info.Width).CopyTo(header, 4); BitConverter.GetBytes(-info.Height).CopyTo(header, 8);
+        BitConverter.GetBytes((ushort)1).CopyTo(header, 12); BitConverter.GetBytes((ushort)32).CopyTo(header, 14);
+        var pixels = new byte[checked(info.Width * info.Height * 4)];
+        var dc = GetDC(0);
+        try { if (GetDIBits(dc, bitmap, 0, (uint)info.Height, pixels, header, 0) == 0) throw new Win32Exception(); }
+        finally { ReleaseDC(0, dc); }
+        for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
         return header.Concat(pixels).ToArray();
     }
-    [StructLayout(LayoutKind.Sequential)] private struct BitmapInfo {public int Type,Width,Height,WidthBytes;public ushort Planes,Bits;public nint Pixels;}
-    [DllImport("gdi32.dll",EntryPoint="GetObjectW")] private static extern int GetObject(nint h,int size,out BitmapInfo info);
-    [DllImport("gdi32.dll")] private static extern int GetDIBits(nint dc,nint bitmap,uint start,uint lines,[Out]byte[] bits,byte[] info,uint usage);
+    [StructLayout(LayoutKind.Sequential)] private struct BitmapInfo { public int Type, Width, Height, WidthBytes; public ushort Planes, Bits; public nint Pixels; }
+    [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] private static extern int GetObject(nint h, int size, out BitmapInfo info);
+    [DllImport("gdi32.dll")] private static extern int GetDIBits(nint dc, nint bitmap, uint start, uint lines, [Out] byte[] bits, byte[] info, uint usage);
     [DllImport("user32.dll")] private static extern nint GetDC(nint h);
-    [DllImport("user32.dll")] private static extern int ReleaseDC(nint h,nint dc);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(nint h, nint dc);
     public void WriteText(string text)
     {
         if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -89,19 +91,19 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
         var handle = GlobalAlloc(0x42, (nuint)bytes.Length); if (handle == 0) throw new OutOfMemoryException();
         var pointer = GlobalLock(handle);
         if (pointer == 0) { GlobalFree(handle); throw new Win32Exception(); }
-        try { Marshal.Copy(bytes,0,pointer,bytes.Length); } finally { GlobalUnlock(handle); }
-        if (SetClipboardData(format,handle) == 0) { GlobalFree(handle); throw new Win32Exception(); }
+        try { Marshal.Copy(bytes, 0, pointer, bytes.Length); } finally { GlobalUnlock(handle); }
+        if (SetClipboardData(format, handle) == 0) { GlobalFree(handle); throw new Win32Exception(); }
     }
     [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(nint hwnd);
     [DllImport("user32.dll")] private static extern bool CloseClipboard();
     [DllImport("user32.dll")] private static extern bool EmptyClipboard();
     [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
     [DllImport("user32.dll")] private static extern nint SetClipboardData(uint format, nint memory);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] internal static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
     [DllImport("kernel32.dll")] private static extern nuint GlobalSize(nint memory);
     [DllImport("kernel32.dll")] private static extern nint GlobalLock(nint memory);
     [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(nint memory);
-    [DllImport("kernel32.dll")] private static extern nint GlobalAlloc(uint flags,nuint size);
+    [DllImport("kernel32.dll")] private static extern nint GlobalAlloc(uint flags, nuint size);
     [DllImport("kernel32.dll")] private static extern nint GlobalFree(nint memory);
 }

@@ -39,3 +39,27 @@
 - 独立 Fluent 设置窗口：主题、背景效果、快捷键、暂停、容量、进程名/完整路径排除、数据目录、脱敏诊断导出。
 - 设置保存及删除/回收与捕获串行执行；热键冲突保留原绑定；来源识别失败时按排除规则保守跳过。
 - 自检：构建 0 警告/错误；累计 17 项轻量自检通过，覆盖收藏保留、淘汰恢复、删除生命周期、隐私匹配和设置持久化。
+
+## P1.6 集成与测试包
+
+- 补齐历史分页（每页 100 条）、图片计数、Ctrl/Shift 多选键盘语义、Delete 删除入口、窗口最小尺寸/DPI、托盘图标/暂停状态和 Explorer 重启后的托盘恢复。
+- 退出等待已接受的保存任务；来源应用在持有剪贴板锁时确定，避免重试期间套用旧来源规则；兼容 PNG 缓存增加校验。
+- 通过启动自检发现并修复未打包环境下的高对比度事件异常，改为 Windows 设置消息刷新；发现并修复发布目录缺失 PRI/XBF 的问题。
+- 提供 `scripts/Publish-Windows.ps1`、自绘应用/托盘图标、README 和用户说明。默认输出 `artifacts/Clip-Windows-x64`，包含 .NET/Windows App SDK 自包含运行文件。
+- 自检：Debug/Release 构建通过，0 警告/错误；19 项轻量逻辑检查通过；最终发布目录的无界面启动检查通过（主浮窗、设置 XAML、主题资源、原生监听、SQLite）。未读取/修改用户剪贴板，未执行视觉验收。
+
+## 交付核对
+
+| P1 范围 | 实现位置 | 本轮证据 |
+| --- | --- | --- |
+| 单实例、托盘、窗口生命周期、热键、目标焦点 | `App.xaml.cs`、`Platform/Native.cs`、`MainWindow.xaml.cs` | 编译及原生监听启动检查 |
+| 文本去重、次数、回写来源抑制、读取重试 | `Platform/ClipboardAccess.cs`、`Application/HistoryService.cs`、`Storage/HistoryRepository.cs` | 重复/文本身份自检；抑制和重试实现核对 |
+| SQLite WAL、事务、版本、删除生命周期 | `Storage/HistoryRepository.cs` | 重开数据库、删除后重建、淘汰恢复自检 |
+| Fluent 浮窗、搜索/过滤/分页、键盘、预览、复制/请求粘贴 | `MainWindow.xaml` / `.xaml.cs`、`UI/HistoryRow.cs` | XAML 初始化、搜索/分页自检；交互待用户统一验收 |
+| 原图、DIB/PNG 转换、缩略图、Blob、安全上限 | `Storage/ImageStore.cs`、`Platform/DibCodec.cs` | BGRA/Alpha、原件哈希、缩略图、损坏/像素上限、孤儿回收自检 |
+| 收藏、多选删除、清空、容量 | `Storage/HistoryRepository.cs`、`MainWindow.xaml.cs`、`UI/SettingsWindow.xaml.cs` | 收藏免淘汰、容量、清空、生命周期自检 |
+| 暂停、进程/路径排除、日志、空间不足处理 | `Domain/AppSettings.cs`、`Application/HistoryService.cs`、`UI/SettingsWindow.xaml.cs` | 规则/持久化自检；其余故障路径实现核对 |
+| 设置、主题、高对比度、DPI、诊断导出 | `UI/SettingsWindow.xaml` / `.xaml.cs`、`MainWindow.xaml.cs`、`Platform/Native.cs` | 设置/主题资源启动检查；系统交互待用户统一验收 |
+| 分发、说明、已知限制 | `scripts/Publish-Windows.ps1`、`docs/windows-mvp-user-guide.md` | 自包含发布目录启动检查 |
+
+性能状态：没有进行 30 分钟常驻采样、100 次唤出/搜索、100 张图片滑动或跨应用完整矩阵，因此尚无可宣称达标的 P95/内存/CPU 报告。干净机器分发、图片目标应用兼容性、强杀恢复、多显示器和无障碍仍待统一验收。本轮完成的是 P1 实现和阶段自检，不替代用户验收或 P6 发布。

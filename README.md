@@ -18,5 +18,12 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
 - [P1 开发计划](docs/windows-p1-development-plan.md)
 - [开发记录](docs/windows-p1-progress.md)
+- [使用与验收说明](docs/windows-mvp-user-guide.md)
 
 本地 MVP 不包含队列、跨端同步或 Android。
+
+## 测试包
+
+运行 `scripts/Publish-Windows.ps1`，输出自包含目录 `artifacts/Clip-Windows-x64/`。保留整个目录并启动 `Clipboard.App.exe`。默认 `Ctrl+Alt+V` 唤出浮窗，托盘右键退出。
+
+轻量自检：`dotnet run --project tests/Clipboard.SelfTest`。发布程序支持 `--smoke-test`，使用临时数据检查启动资源，不读取或修改实际剪贴板。

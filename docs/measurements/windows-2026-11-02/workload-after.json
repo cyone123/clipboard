@@ -1,0 +1,46 @@
+{
+  "snapshot": "after measurement process exited",
+  "items": [
+    {
+      "state": "active",
+      "kind": "image",
+      "count": 1,
+      "textSqlCharacters": 0,
+      "encodedImageBytes": 306705,
+      "maxWidth": 1147,
+      "maxHeight": 1121
+    },
+    {
+      "state": "active",
+      "kind": "text",
+      "count": 3,
+      "textSqlCharacters": 58,
+      "encodedImageBytes": 0,
+      "maxWidth": 0,
+      "maxHeight": 0
+    },
+    {
+      "state": "deleted",
+      "kind": "text",
+      "count": 1,
+      "textSqlCharacters": 0,
+      "encodedImageBytes": 0,
+      "maxWidth": 0,
+      "maxHeight": 0
+    }
+  ],
+  "itemAggregatesUnchanged": true,
+  "captureCount": 18,
+  "sumCopyCount": 20,
+  "settings": {
+    "Paused": false,
+    "VisualEffects": true,
+    "Theme": "System",
+    "Hotkey": "X",
+    "HistoryLimit": 5000,
+    "ImageBudgetMiB": 1024,
+    "SingleImageMiB": 25
+  },
+  "recordedSettingsUnchanged": true,
+  "termination": "Measurement-owned process stopped after final sample; no application shutdown/exit behavior benchmarked."
+}

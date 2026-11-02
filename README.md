@@ -18,6 +18,8 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
 - [P1 开发计划](docs/windows-p1-development-plan.md)
 - [开发记录](docs/windows-p1-progress.md)
+- [WinUI 3 内存优化记录（待实施）](docs/windows-memory-optimization.md)
+- [当前版本内存测量基线](docs/windows-memory-baseline-2026-11-02.md)
 - [使用与验收说明](docs/windows-mvp-user-guide.md)
 
 本地 MVP 不包含队列、跨端同步或 Android。

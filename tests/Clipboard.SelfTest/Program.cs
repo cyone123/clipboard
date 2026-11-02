@@ -29,6 +29,22 @@ bool rejected = false; try { ImageStore.ValidateDimensions(100000, 100000); } ca
 Check(rejected, "pixel limit rejects oversized dimensions");
 rejected = false; try { await images.ImportAsync(new byte[] { 0, 1, 2 }, "PNG"); } catch { rejected = true; }
 Check(rejected, "invalid encoded image rejected");
+var previewItem = repository.Upsert("image:" + imported.Hash, "image", null, imported.Hash, imported.Mime,
+    imported.Width, imported.Height, imported.Bytes, imported.Format, imported.Representation, null);
+using (var preview = await images.LoadPreviewAsync(previewItem, 1, 1))
+    Check(preview.PixelWidth == 1 && preview.PixelHeight == 1
+        && preview.BitmapAlphaMode == Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+        "preview decodes to display bounds with renderable alpha");
+using (var preview = await images.LoadPreviewAsync(previewItem, 100, 100))
+{
+    var previewPixels = new byte[8]; preview.CopyToBuffer(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(previewPixels));
+    Check(preview.PixelWidth == 2 && preview.PixelHeight == 1 && previewPixels[3] == 128 && previewPixels[7] == 255,
+        "preview does not upscale and retains alpha");
+}
+Check(!Directory.EnumerateFiles(Path.Combine(directory, "compatible")).Any()
+    && original.SequenceEqual(await File.ReadAllBytesAsync(images.OriginalPath(imported.Hash))),
+    "preview leaves originals intact and creates no clipboard compatibility files");
+repository.Delete(new[] { previewItem.Id });
 repository.SetFavorite(new[] { a.Id }, true);
 repository.EnforceLimits(1, 1024);
 Check(repository.Search().Any(i => i.Id == a.Id && i.Favorite) && repository.Search().Count(i => !i.Favorite) == 1, "capacity eviction preserves favorites");
@@ -50,5 +66,48 @@ var first = repository.Search(limit: 100);
 var second = repository.Search(limit: 100, offset: 100);
 var third = repository.Search(limit: 100, offset: 200);
 Check(first.Count == 100 && second.Count == 100 && third.Count == 5 && !first.Select(i => i.Id).Intersect(second.Select(i => i.Id)).Any(), "history pagination reaches older records without overlap");
+var longBody = new string('长', 10000) + "only-at-the-end";
+var longItem = repository.UpsertText(longBody, null);
+var summary = repository.SearchSummaries("only-at-the-end").Single();
+Check(summary.Id == longItem.Id && summary.Summary.Length == 200 && summary.TextLength == longBody.Length,
+    "summary projection is bounded while search matches the complete body");
+Check(repository.GetActive(summary.Id)?.Text == longBody, "on-demand body retains complete clipboard text");
+repository.SetFavorite(new[] { summary.Id }, true);
+Check(repository.SearchSummaries("only-at-the-end", "text", true).Single().Favorite
+    && repository.SearchSummaries("only-at-the-end", "image").Count == 0, "summary filters preserve favorites and kind");
+var summaryFirst = repository.SearchSummaries(limit: 100);
+var summarySecond = repository.SearchSummaries(limit: 100, offset: 100);
+Check(summaryFirst.Count == 100 && summarySecond.Count == 100
+    && !summaryFirst.Select(i => i.Id).Intersect(summarySecond.Select(i => i.Id)).Any(), "summary pagination has no overlap");
+repository.Delete(new[] { summary.Id });
+Check(repository.GetActive(summary.Id) is null, "deleted summary cannot retrieve a stale body");
+var evictedItem = repository.UpsertText("evict-on-demand", null);
+repository.EnforceLimits(0, 0);
+Check(repository.GetActive(evictedItem.Id) is null, "evicted summary cannot retrieve a stale body");
 images.CollectOrphans(new HashSet<string>());
 Check(!File.Exists(images.OriginalPath(imported.Hash)) && !File.Exists(images.ThumbnailPath(imported.Hash)), "orphan collection reclaims originals and derived caches");
+await CaptureQueueChecks.RunAsync(Check);
+var thumbnailCache = new BoundedLruCache<string, object>(2, 10);
+var cachedA = new object(); var cachedB = new object();
+thumbnailCache.Add("a", cachedA, 4); thumbnailCache.Add("b", cachedB, 4);
+Check(thumbnailCache.TryGet("a", out var cached) && ReferenceEquals(cached, cachedA), "thumbnail cache reuses a decoded source");
+thumbnailCache.Add("c", new object(), 4);
+Check(!thumbnailCache.TryGet("b", out _) && thumbnailCache.TryGet("a", out _) && thumbnailCache.Count == 2,
+    "thumbnail cache evicts the least recently used entry at its count limit");
+thumbnailCache.Add("d", new object(), 8);
+Check(thumbnailCache.Count == 1 && thumbnailCache.Bytes == 8 && !thumbnailCache.TryGet("a", out _),
+    "thumbnail cache evicts enough entries to respect its byte budget");
+thumbnailCache.Add("d", new object(), 3);
+Check(thumbnailCache.Count == 1 && thumbnailCache.Bytes == 3, "thumbnail replacement updates the charged size");
+thumbnailCache.Add("oversized", new object(), 11);
+Check(thumbnailCache.Count == 1 && thumbnailCache.Bytes == 3 && !thumbnailCache.TryGet("oversized", out _),
+    "oversized thumbnail is not retained in the cache");
+thumbnailCache.Clear();
+Check(thumbnailCache.Count == 0 && thumbnailCache.Bytes == 0 && !thumbnailCache.TryGet("d", out _),
+    "idle thumbnail cache clear releases entries and resets its budget");
+File.Delete(images.ThumbnailPath(imported.Hash));
+// Reimport after the earlier orphan cleanup, then exercise the streamed rebuild path.
+await images.ImportAsync(original, "PNG");
+File.Delete(images.ThumbnailPath(imported.Hash));
+await images.EnsureThumbnailAsync(imported.Hash);
+Check(File.Exists(images.ThumbnailPath(imported.Hash)), "missing thumbnail can be rebuilt on demand from the original stream");

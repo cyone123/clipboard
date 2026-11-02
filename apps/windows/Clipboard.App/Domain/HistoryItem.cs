@@ -15,6 +15,15 @@ internal interface IHistoryRepository
     IReadOnlyList<HistoryItem> Search(string query = "", string kind = "", bool favorites = false, int limit = 300, int offset = 0);
 }
 
-internal interface IClipboardCapture { ClipboardPayload? Read(); }
+// A list row deliberately cannot retain the full clipboard body.
+public sealed record HistorySummary(string Id, string Kind, string Summary, long TextLength, string? BlobId,
+    string? Mime, int Width, int Height, long Bytes, long LastAt, int CopyCount, bool Favorite)
+{
+    public string Title => Kind == "image" ? "图片" : Summary.Replace('\r', ' ').Replace('\n', ' ');
+    public string Detail => Kind == "image" ? $"{Width} × {Height} · {Mime?.Replace("image/", "").ToUpperInvariant()} · {Bytes / 1024d:0.#} KB" : $"文本 · {TextLength:N0} 字符";
+    public string TimeLabel => DateTimeOffset.FromUnixTimeMilliseconds(LastAt).LocalDateTime.ToString("MM-dd HH:mm");
+}
+
+internal interface IClipboardCapture { ClipboardPayload? Read(int maxPayloadBytes); }
 internal interface IClipboardWriter { void WriteText(string text); }
 internal sealed record ClipboardPayload(uint Sequence, string? Text, byte[]? Image = null, string? Format = null, string? SourceName = null, string? SourcePath = null);

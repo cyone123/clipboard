@@ -96,6 +96,40 @@ internal sealed class HistoryRepository : IHistoryRepository
         }
     }
     private static HistoryItem Read(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetString(10), r.GetInt64(11), r.GetInt64(12), r.GetInt32(13), r.GetBoolean(14));
+    internal IReadOnlyList<HistorySummary> SearchSummaries(string query = "", string kind = "", bool favorites = false, int limit = 100, int offset = 0)
+    {
+        lock (gate)
+        {
+            using var db = Open(); using var cmd = db.CreateCommand();
+            // Filter against the complete body in SQLite, project only a bounded preview into the UI.
+            cmd.CommandText = """
+                SELECT id,kind,substr(coalesce(text,''),1,200),length(coalesce(text,'')),blob_id,mime,
+                    width,height,bytes,last_at,copy_count,favorite
+                FROM items WHERE state='active'
+                    AND ($query='' OR instr(lower(coalesce(text,'')),lower($query))>0)
+                    AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1)
+                ORDER BY last_at DESC,id DESC LIMIT $limit OFFSET $offset
+                """;
+            cmd.Parameters.AddWithValue("$query", query); cmd.Parameters.AddWithValue("$kind", kind);
+            cmd.Parameters.AddWithValue("$favorite", favorites ? 1 : 0);
+            cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000)); cmd.Parameters.AddWithValue("$offset", Math.Max(0, offset));
+            using var r = cmd.ExecuteReader(); var results = new List<HistorySummary>();
+            while (r.Read()) results.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3),
+                r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5),
+                r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.GetInt64(9), r.GetInt32(10), r.GetBoolean(11)));
+            return results;
+        }
+    }
+    internal HistoryItem? GetActive(string id)
+    {
+        lock (gate)
+        {
+            using var db = Open(); using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT * FROM items WHERE id=$id AND state='active'";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var r = cmd.ExecuteReader(); return r.Read() ? Read(r) : null;
+        }
+    }
     internal string? GetSetting(string key)
     {
         lock (gate) { using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT value FROM settings WHERE key=$key"; cmd.Parameters.AddWithValue("$key", key); return cmd.ExecuteScalar() as string; }

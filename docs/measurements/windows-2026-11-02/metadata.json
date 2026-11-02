@@ -1,0 +1,35 @@
+{
+  "SchemaVersion": 1,
+  "TargetProcessId": 14876,
+  "ProcessStartUtc": "2026-11-02T11:48:25.1029411Z",
+  "ExecutablePath": "D:\\CS\\clipboard\\artifacts\\Clip-MemoryBaseline-x64\\Clipboard.App.exe",
+  "ExecutableSha256": "1DA02DDF3433FB3FB51A873AD4F9A045AEB64E913EFB828261289E0F6975C1F8",
+  "SamplingStartUtc": "2026-11-02T11:48:25.1997293Z",
+  "IntervalSeconds": 2,
+  "LogicalProcessors": 12,
+  "OS": {
+    "Caption": "Microsoft Windows 11 专业版",
+    "Version": "10.0.26100",
+    "BuildNumber": "26100",
+    "TotalVisibleMemorySize": 14528572,
+    "FreePhysicalMemory": 2607964
+  },
+  "CPU": {
+    "Name": "AMD Ryzen 5 5600H with Radeon Graphics         ",
+    "NumberOfLogicalProcessors": 12
+  },
+  "GitHead": "06beb7851bb479fe9a27bc501f3e79a8bff8d663",
+  "GitStatus": [
+    " M README.md",
+    " M docs/windows-p1-progress.md",
+    "?? docs/windows-memory-optimization.md",
+    "?? scripts/Measure-Memory.ps1"
+  ],
+  "Metrics": {
+    "PeakWorkingSetBytes": "Process.PeakWorkingSet64: process lifetime high-water mark",
+    "PrivateBytes": "Process.PrivateMemorySize64: private committed memory, not total virtual address space",
+    "PrivateWorkingSetBytes": "Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate: resident private pages",
+    "WorkingSetBytes": "Process.WorkingSet64: resident private + shared pages",
+    "CpuMilliseconds": "Process.TotalProcessorTime: cumulative CPU across all threads"
+  }
+}

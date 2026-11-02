@@ -12,7 +12,7 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
     private long ownWrittenAt;
     internal int MaxImageBytes { get; set; } = ImageStore.MaxBytes;
     internal static uint Sequence => GetClipboardSequenceNumber();
-    public ClipboardPayload? Read()
+    public ClipboardPayload? Read(int maxPayloadBytes)
     {
         if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
@@ -24,15 +24,18 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
             ClipboardPayload Payload(string? text, byte[]? image = null, string? format = null) => new(seq, text, image, format, source.Name, source.Path);
             foreach (var name in new[] { "PNG", "image/png", "JFIF", "JPEG", "image/jpeg", "WebP", "image/webp" })
             {
-                var image = ReadBytes(RegisterClipboardFormat(name), MaxImageBytes);
+                var image = ReadBytes(RegisterClipboardFormat(name), MaxImageBytes, maxPayloadBytes);
                 if (image is not null) return Payload(null, image, name);
             }
-            var dib = ReadBytes(17, 160 * 1024 * 1024) ?? ReadBytes(8, 160 * 1024 * 1024);
+            var dib = ReadBytes(17, 160 * 1024 * 1024, maxPayloadBytes) ?? ReadBytes(8, 160 * 1024 * 1024, maxPayloadBytes);
             if (dib is not null) return Payload(null, dib, "DIB");
             var bitmap = GetClipboardData(2);
-            if (bitmap != 0) return Payload(null, BitmapAsDib(bitmap), "CF_BITMAP");
-            var data = ReadBytes(13, 16 * 1024 * 1024);
-            return data is null ? null : Payload(Encoding.Unicode.GetString(data).Split('\0')[0]);
+            if (bitmap != 0) return Payload(null, BitmapAsDib(bitmap, maxPayloadBytes), "CF_BITMAP");
+            var data = ReadBytes(13, 16 * 1024 * 1024, maxPayloadBytes);
+            if (data is null) return null;
+            var length = 0;
+            while (length + 1 < data.Length && (data[length] != 0 || data[length + 1] != 0)) length += 2;
+            return Payload(Encoding.Unicode.GetString(data, 0, length));
         }
         finally { CloseClipboard(); }
     }
@@ -48,23 +51,28 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
         }
         finally { CloseClipboard(); }
     }
-    private static byte[] BitmapAsDib(nint bitmap)
+    private static byte[] BitmapAsDib(nint bitmap, int maxPayloadBytes)
     {
         if (GetObject(bitmap, Marshal.SizeOf<BitmapInfo>(), out var info) == 0) throw new Win32Exception();
         if (info.Width <= 0 || info.Height <= 0 || (long)info.Width * info.Height > ImageStore.MaxPixels) throw new InvalidDataException();
+        var size = checked(40 + info.Width * info.Height * 4);
+        if (size > maxPayloadBytes) throw new CaptureQueueFullException();
         var header = new byte[40];
         BitConverter.GetBytes(40).CopyTo(header, 0); BitConverter.GetBytes(info.Width).CopyTo(header, 4); BitConverter.GetBytes(-info.Height).CopyTo(header, 8);
         BitConverter.GetBytes((ushort)1).CopyTo(header, 12); BitConverter.GetBytes((ushort)32).CopyTo(header, 14);
-        var pixels = new byte[checked(info.Width * info.Height * 4)];
+        var dib = new byte[size];
+        header.CopyTo(dib, 0);
+        var pinned = GCHandle.Alloc(dib, GCHandleType.Pinned);
         var dc = GetDC(0);
-        try { if (GetDIBits(dc, bitmap, 0, (uint)info.Height, pixels, header, 0) == 0) throw new Win32Exception(); }
-        finally { ReleaseDC(0, dc); }
-        for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
-        return header.Concat(pixels).ToArray();
+        try { if (GetDIBits(dc, bitmap, 0, (uint)info.Height, pinned.AddrOfPinnedObject() + 40, header, 0) == 0) throw new Win32Exception(); }
+        finally { ReleaseDC(0, dc); pinned.Free(); }
+        header.CopyTo(dib, 0);
+        for (var i = 43; i < dib.Length; i += 4) dib[i] = 255;
+        return dib;
     }
     [StructLayout(LayoutKind.Sequential)] private struct BitmapInfo { public int Type, Width, Height, WidthBytes; public ushort Planes, Bits; public nint Pixels; }
     [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] private static extern int GetObject(nint h, int size, out BitmapInfo info);
-    [DllImport("gdi32.dll")] private static extern int GetDIBits(nint dc, nint bitmap, uint start, uint lines, [Out] byte[] bits, byte[] info, uint usage);
+    [DllImport("gdi32.dll")] private static extern int GetDIBits(nint dc, nint bitmap, uint start, uint lines, nint bits, byte[] info, uint usage);
     [DllImport("user32.dll")] private static extern nint GetDC(nint h);
     [DllImport("user32.dll")] private static extern int ReleaseDC(nint h, nint dc);
     public void WriteText(string text)
@@ -78,10 +86,11 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
         }
         finally { CloseClipboard(); }
     }
-    private static byte[]? ReadBytes(uint format, int limit)
+    private static byte[]? ReadBytes(uint format, int limit, int maxPayloadBytes = int.MaxValue)
     {
         var handle = GetClipboardData(format); if (handle == 0) return null;
         var size = GlobalSize(handle); if (size == 0 || size > (nuint)limit) return null;
+        if (size > (nuint)Math.Max(0, maxPayloadBytes)) throw new CaptureQueueFullException();
         var pointer = GlobalLock(handle); if (pointer == 0) return null;
         try { var bytes = new byte[(int)size]; Marshal.Copy(pointer, bytes, 0, bytes.Length); return bytes; }
         finally { GlobalUnlock(handle); }

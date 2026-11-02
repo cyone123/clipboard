@@ -1,0 +1,334 @@
+{
+  "units": "MiB (1024*1024 bytes); p95 uses nearest rank; CPU percent normalized across logical processors",
+  "sampledPeakCaveat": "Sampled maxima can miss transient peaks; lifetimePeakWorkingSet is an OS high-water mark including shared resident pages.",
+  "phases": {
+    "startup-observation": {
+      "wholePhase": {
+        "samples": 11,
+        "observedSpanSeconds": 21.217,
+        "startUtc": "2026-11-02T11:48:28.2218850Z",
+        "endUtc": "2026-11-02T11:48:49.4394511Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 145.398,
+            "median": 145.578,
+            "p95": 149.16,
+            "max": 149.16,
+            "last": 149.082
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 37.844,
+            "median": 38.02,
+            "p95": 38.5,
+            "max": 38.5,
+            "last": 38.414
+          },
+          "PrivateCommitMiB": {
+            "min": 55.27,
+            "median": 55.453,
+            "p95": 55.953,
+            "max": 55.953,
+            "last": 55.84
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 0.140625,
+        "cpuPercentOfMachine": 0.05523,
+        "handlesFirstLast": [
+          961,
+          997
+        ],
+        "threadsFirstLast": [
+          32,
+          35
+        ],
+        "lifetimePeakWorkingSetMiB": 149.16
+      },
+      "last60Seconds": {
+        "samples": 11,
+        "observedSpanSeconds": 21.217,
+        "startUtc": "2026-11-02T11:48:28.2218850Z",
+        "endUtc": "2026-11-02T11:48:49.4394511Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 145.398,
+            "median": 145.578,
+            "p95": 149.16,
+            "max": 149.16,
+            "last": 149.082
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 37.844,
+            "median": 38.02,
+            "p95": 38.5,
+            "max": 38.5,
+            "last": 38.414
+          },
+          "PrivateCommitMiB": {
+            "min": 55.27,
+            "median": 55.453,
+            "p95": 55.953,
+            "max": 55.953,
+            "last": 55.84
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 0.140625,
+        "cpuPercentOfMachine": 0.05523,
+        "handlesFirstLast": [
+          961,
+          997
+        ],
+        "threadsFirstLast": [
+          32,
+          35
+        ],
+        "lifetimePeakWorkingSetMiB": 149.16
+      }
+    },
+    "idle-initial-hidden": {
+      "wholePhase": {
+        "samples": 151,
+        "observedSpanSeconds": 317.933,
+        "startUtc": "2026-11-02T11:48:51.5694418Z",
+        "endUtc": "2026-11-02T11:54:09.5027583Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 149.336,
+            "median": 150.656,
+            "p95": 150.859,
+            "max": 150.945,
+            "last": 149.773
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 37.184,
+            "median": 38.559,
+            "p95": 38.762,
+            "max": 38.91,
+            "last": 37.324
+          },
+          "PrivateCommitMiB": {
+            "min": 55.164,
+            "median": 56.168,
+            "p95": 56.414,
+            "max": 56.469,
+            "last": 55.305
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 0.71875,
+        "cpuPercentOfMachine": 0.01884,
+        "handlesFirstLast": [
+          1013,
+          1018
+        ],
+        "threadsFirstLast": [
+          36,
+          27
+        ],
+        "lifetimePeakWorkingSetMiB": 150.945
+      },
+      "last60Seconds": {
+        "samples": 29,
+        "observedSpanSeconds": 59.215,
+        "startUtc": "2026-11-02T11:53:10.2877772Z",
+        "endUtc": "2026-11-02T11:54:09.5027583Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 149.336,
+            "median": 149.711,
+            "p95": 149.793,
+            "max": 149.793,
+            "last": 149.773
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 37.184,
+            "median": 37.285,
+            "p95": 37.344,
+            "max": 37.344,
+            "last": 37.324
+          },
+          "PrivateCommitMiB": {
+            "min": 55.164,
+            "median": 55.293,
+            "p95": 55.34,
+            "max": 55.34,
+            "last": 55.305
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 0.09375,
+        "cpuPercentOfMachine": 0.01319,
+        "handlesFirstLast": [
+          1010,
+          1018
+        ],
+        "threadsFirstLast": [
+          27,
+          27
+        ],
+        "lifetimePeakWorkingSetMiB": 150.945
+      }
+    },
+    "ui-exercise": {
+      "wholePhase": {
+        "samples": 116,
+        "observedSpanSeconds": 243.481,
+        "startUtc": "2026-11-02T11:54:11.6355566Z",
+        "endUtc": "2026-11-02T11:58:15.1168180Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 144.406,
+            "median": 171.74,
+            "p95": 178.176,
+            "max": 178.582,
+            "last": 177.316
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 33.258,
+            "median": 49.973,
+            "p95": 59.254,
+            "max": 59.664,
+            "last": 55.258
+          },
+          "PrivateCommitMiB": {
+            "min": 49.855,
+            "median": 72.242,
+            "p95": 79.812,
+            "max": 80.535,
+            "last": 77.98
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 6.46875,
+        "cpuPercentOfMachine": 0.2214,
+        "handlesFirstLast": [
+          987,
+          1096
+        ],
+        "threadsFirstLast": [
+          30,
+          34
+        ],
+        "lifetimePeakWorkingSetMiB": 179.676
+      },
+      "last60Seconds": {
+        "samples": 29,
+        "observedSpanSeconds": 59.233,
+        "startUtc": "2026-11-02T11:57:15.8833937Z",
+        "endUtc": "2026-11-02T11:58:15.1168180Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 173.293,
+            "median": 175.605,
+            "p95": 177.363,
+            "max": 177.363,
+            "last": 177.316
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 51.387,
+            "median": 53.629,
+            "p95": 55.305,
+            "max": 55.305,
+            "last": 55.258
+          },
+          "PrivateCommitMiB": {
+            "min": 73.895,
+            "median": 76.367,
+            "p95": 78.043,
+            "max": 78.043,
+            "last": 77.98
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 1.390625,
+        "cpuPercentOfMachine": 0.19564,
+        "handlesFirstLast": [
+          1077,
+          1096
+        ],
+        "threadsFirstLast": [
+          33,
+          34
+        ],
+        "lifetimePeakWorkingSetMiB": 179.676
+      }
+    },
+    "idle-after-ui-hidden": {
+      "wholePhase": {
+        "samples": 154,
+        "observedSpanSeconds": 323.62,
+        "startUtc": "2026-11-02T11:58:17.2415336Z",
+        "endUtc": "2026-11-02T12:03:40.8610080Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 176.992,
+            "median": 177.512,
+            "p95": 177.566,
+            "max": 177.59,
+            "last": 177.566
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 54.828,
+            "median": 55.332,
+            "p95": 55.387,
+            "max": 55.402,
+            "last": 55.379
+          },
+          "PrivateCommitMiB": {
+            "min": 77.68,
+            "median": 78.215,
+            "p95": 78.312,
+            "max": 78.34,
+            "last": 78.305
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 2.71875,
+        "cpuPercentOfMachine": 0.07001,
+        "handlesFirstLast": [
+          1096,
+          1140
+        ],
+        "threadsFirstLast": [
+          34,
+          30
+        ],
+        "lifetimePeakWorkingSetMiB": 179.676
+      },
+      "last60Seconds": {
+        "samples": 29,
+        "observedSpanSeconds": 59.268,
+        "startUtc": "2026-11-02T12:02:41.5929118Z",
+        "endUtc": "2026-11-02T12:03:40.8610080Z",
+        "metrics": {
+          "WorkingSetMiB": {
+            "min": 177.512,
+            "median": 177.547,
+            "p95": 177.59,
+            "max": 177.59,
+            "last": 177.566
+          },
+          "PrivateWorkingSetMiB": {
+            "min": 55.332,
+            "median": 55.363,
+            "p95": 55.402,
+            "max": 55.402,
+            "last": 55.379
+          },
+          "PrivateCommitMiB": {
+            "min": 78.215,
+            "median": 78.277,
+            "p95": 78.34,
+            "max": 78.34,
+            "last": 78.305
+          }
+        },
+        "cpuSecondsBetweenEndpoints": 0.359375,
+        "cpuPercentOfMachine": 0.05053,
+        "handlesFirstLast": [
+          1128,
+          1140
+        ],
+        "threadsFirstLast": [
+          29,
+          30
+        ],
+        "lifetimePeakWorkingSetMiB": 179.676
+      }
+    }
+  }
+}

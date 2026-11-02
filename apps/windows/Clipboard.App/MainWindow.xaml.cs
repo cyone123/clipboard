@@ -14,7 +14,11 @@ public sealed partial class MainWindow : Window
     private readonly Native host;
     private readonly ClipboardAccess clipboard;
     private readonly HistoryService service;
+    private readonly ThumbnailPresenter thumbnails;
     private int searchVersion;
+    private const int PageSize = 100;
+    private const int MaxResidentRows = 300;
+    private int nextOffset;
     private bool favorites;
     private bool ready;
     private bool dialogOpen;
@@ -23,11 +27,17 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<HistoryRow> rows = new();
     private readonly Windows.UI.ViewManagement.AccessibilitySettings accessibility = new();
     private bool quitting;
+    private bool panelHidden;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer idleReleaseTimer;
     internal bool CapturePaused => service?.Paused ?? false;
 
     public MainWindow()
     {
         InitializeComponent();
+        idleReleaseTimer = DispatcherQueue.CreateTimer();
+        idleReleaseTimer.Interval = TimeSpan.FromSeconds(15);
+        idleReleaseTimer.IsRepeating = false;
+        idleReleaseTimer.Tick += (_, _) => ReleaseHiddenRows();
         Title = "Clip";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
@@ -40,13 +50,15 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd);
         service = new HistoryService(clipboard, new HistoryRepository());
+        thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
         var configuredHotkeyAvailable = host.Rebind(3, (uint)service.Settings.Hotkey[0]);
         ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
-        service.Changed += async () => { if (AppWindow.IsVisible) await RefreshAsync(); };
+        service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (AppWindow.IsVisible && !quitting) await RefreshAsync(); });
         service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
         host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
         Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };
+        Root.Loaded += Root_Loaded;
         HistoryList.ItemsSource = rows;
         RestoreBounds();
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
@@ -63,34 +75,37 @@ public sealed partial class MainWindow : Window
         _ = RefreshAsync();
         if (!configuredHotkeyAvailable) ShowStatus($"Ctrl+Alt+{service.Settings.Hotkey} 已被占用。" + (host.HotkeyRegistered ? $"暂用 Ctrl+Alt+{host.CurrentHotkeyLetter}，可在设置中更换。" : "请在设置中更换快捷键。"));
     }
-    private HistoryItem? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
-    private HistoryItem[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
+    private HistorySummary? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
+    private HistorySummary[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
     private async Task RefreshAsync(bool append = false)
     {
-        if (!ready) return;
+        if (!ready || panelHidden || quitting) return;
         var version = ++searchVersion;
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
         var onlyFavorites = favorites;
-        var offset = append ? rows.Count : 0;
+        var offset = append ? nextOffset : 0;
         LoadMoreButton.IsEnabled = false;
         try
         {
-            var items = await Task.Run(async () =>
-            {
-                var results = service.Repository.Search(query, kind, onlyFavorites, 100, offset);
-                foreach (var image in results.Where(i => i.BlobId is not null))
-                    try { await service.Images.EnsureThumbnailAsync(image.BlobId!); } catch (Exception ex) { Diagnostics.Log("thumbnail", ex); }
-                return results;
-            });
+            var items = await Task.Run(() => service.Repository.SearchSummaries(query, kind, onlyFavorites, PageSize, offset));
             if (version != searchVersion) return;
             var selectedIds = SelectedItems.Select(i => i.Id).ToHashSet();
-            if (!append) rows.Clear();
+            if (!append) { thumbnails.Reset(clearCache: false); rows.Clear(); }
             var existing = rows.Select(r => r.Item.Id).ToHashSet();
             foreach (var item in items) if (existing.Add(item.Id)) rows.Add(new HistoryRow(item));
+            nextOffset = offset + items.Count;
+            var selectionRemoved = false;
+            while (rows.Count > MaxResidentRows)
+            {
+                selectionRemoved |= HistoryList.SelectedItems.Contains(rows[0]);
+                rows.RemoveAt(0);
+            }
+            if (selectionRemoved) ShowStatus("已加载更早的历史，部分先前选择已移出当前列表。");
+            RecentButton.Visibility = nextOffset > rows.Count ? Visibility.Visible : Visibility.Collapsed;
             if (!append) foreach (var row in rows.Where(r => selectedIds.Contains(r.Item.Id))) HistoryList.SelectedItems.Add(row);
             if (HistoryList.SelectedItems.Count == 0 && rows.Count > 0) HistoryList.SelectedItem = rows[0];
-            LoadMoreButton.Visibility = items.Count == 100 ? Visibility.Visible : Visibility.Collapsed;
+            LoadMoreButton.Visibility = items.Count == PageSize ? Visibility.Visible : Visibility.Collapsed;
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyTitle.Text = query.Length > 0 ? "没有找到匹配内容" : favorites ? "把常用内容收藏在这里" : "你的剪贴板，有了记忆";
         }
@@ -98,17 +113,89 @@ public sealed partial class MainWindow : Window
         finally { if (version == searchVersion) LoadMoreButton.IsEnabled = true; }
     }
     private async void LoadMore_Click(object sender, RoutedEventArgs e) => await RefreshAsync(true);
+    private async void Recent_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
     internal void ShowPanel()
     {
         host.RememberTarget();
+        idleReleaseTimer.Stop();
+        panelHidden = false;
         ClampBounds();
         Activate();
         host.BringPanelToFront();
         _ = RefreshAsync();
         SearchBox.Focus(FocusState.Programmatic);
+        DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
     }
     internal void Toggle() { if (AppWindow.IsVisible && host.IsPanelForeground) HidePanel(); else ShowPanel(); }
-    private void HidePanel() { if (!AppWindow.IsVisible) return; SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost(); }
+    private void HidePanel()
+    {
+        if (!AppWindow.IsVisible) return;
+        SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost();
+        panelHidden = true;
+        thumbnails.Reset(clearCache: false);
+        ++searchVersion; // Discard both pending queries and search debounce callbacks.
+        idleReleaseTimer.Start();
+    }
+    private void ReleaseHiddenRows()
+    {
+        if (!panelHidden || AppWindow.IsVisible || quitting) return;
+        ++searchVersion;
+        thumbnails.Reset(clearCache: true);
+        HistoryList.SelectedItems.Clear();
+        rows.Clear();
+        nextOffset = 0;
+        RecentButton.Visibility = Visibility.Collapsed;
+        LoadMoreButton.Visibility = Visibility.Collapsed;
+    }
+    private void Thumbnail_Loaded(object sender, RoutedEventArgs e) => UpdateThumbnailVisibility((Image)sender);
+    private void Root_Loaded(object sender, RoutedEventArgs e)
+    {
+        Root.Loaded -= Root_Loaded;
+        Root.XamlRoot.Changed += (_, _) => RefreshRealizedThumbnails();
+        RefreshRealizedThumbnails();
+    }
+    private void Thumbnail_Unloaded(object sender, RoutedEventArgs e) => thumbnails?.Hide((Image)sender);
+    private void Thumbnail_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs e)
+    {
+        // Recycled templates may change data without a new Loaded event.
+        if (sender is not Image image) return;
+        thumbnails?.Hide(image);
+        DispatcherQueue.TryEnqueue(() => UpdateThumbnailVisibility(image));
+    }
+    private void Thumbnail_ViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs e)
+    {
+        if (sender is not Image image) return;
+        var viewport = e.EffectiveViewport;
+        if (viewport.Width <= 0 || viewport.Height <= 0 || viewport.Right <= 0 || viewport.Bottom <= 0
+            || viewport.Left >= image.ActualWidth || viewport.Top >= image.ActualHeight)
+            thumbnails?.Hide(image);
+        else UpdateThumbnailVisibility(image);
+    }
+    private void UpdateThumbnailVisibility(Image image)
+    {
+        if (thumbnails is null) return;
+        if (panelHidden || quitting || !AppWindow.IsVisible || !image.IsLoaded
+            || image.DataContext is not HistoryRow row || row.Item.Kind != "image")
+        { thumbnails.Hide(image); return; }
+        try
+        {
+            var bounds = image.TransformToVisual(HistoryList).TransformBounds(new Windows.Foundation.Rect(0, 0, image.ActualWidth, image.ActualHeight));
+            if (bounds.Width > 0 && bounds.Height > 0 && bounds.Bottom > 0 && bounds.Top < HistoryList.ActualHeight
+                && bounds.Right > 0 && bounds.Left < HistoryList.ActualWidth)
+                thumbnails.Show(image, row, Root.XamlRoot.RasterizationScale);
+            else thumbnails.Hide(image);
+        }
+        catch (ArgumentException) { thumbnails.Hide(image); } // Detached during recycling.
+    }
+    private void RefreshRealizedThumbnails()
+    {
+        void Visit(DependencyObject element)
+        {
+            if (element is Image image && image.DataContext is HistoryRow) UpdateThumbnailVisibility(image);
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++) Visit(VisualTreeHelper.GetChild(element, i));
+        }
+        if (!panelHidden && !quitting) Visit(HistoryList);
+    }
     private void SaveBounds()
     {
         var p = AppWindow.Position; var s = AppWindow.Size;
@@ -157,7 +244,7 @@ public sealed partial class MainWindow : Window
             if (current is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase or MenuFlyoutItem) return;
             current = VisualTreeHelper.GetParent(current);
         }
-        if ((sender as FrameworkElement)?.Tag is HistoryItem item) { e.Handled = true; await PasteAsync(item); }
+        if ((sender as FrameworkElement)?.Tag is HistorySummary item) { e.Handled = true; await PasteAsync(item); }
     }
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -188,14 +275,14 @@ public sealed partial class MainWindow : Window
         while (current is not null) { if (current == ancestor) return true; current = VisualTreeHelper.GetParent(current); }
         return false;
     }
-    private async Task PasteAsync(HistoryItem? item = null)
+    private async Task PasteAsync(HistorySummary? item = null)
     {
         item ??= Selected;
         if (item is null || pasting || dialogOpen) return;
         pasting = true;
         try
         {
-            await WriteAsync(item);
+            if (!await WriteAsync(item)) return;
             HidePanel();
             if (!host.RestoreTarget()) { ShowPanel(); ShowStatus("内容已复制；无法恢复目标窗口，请手动 Ctrl+V 粘贴。"); return; }
             await Task.Delay(80);
@@ -205,41 +292,67 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Diagnostics.Log("paste", ex); ShowStatus("写入剪贴板失败，请稍后重试。"); }
         finally { pasting = false; }
     }
-    private async Task WriteAsync(HistoryItem item)
+    private async Task<HistoryItem?> LoadItemAsync(string id)
     {
+        var item = await Task.Run(() => service.Repository.GetActive(id));
+        if (item is null)
+        {
+            ShowStatus("这条历史已被删除或清理，请重新选择。");
+            await RefreshAsync();
+        }
+        return item;
+    }
+    private async Task<bool> WriteAsync(HistorySummary summary)
+    {
+        var item = await LoadItemAsync(summary.Id);
+        if (item is null) return false;
         if (item.Kind == "image")
         {
             var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
             clipboard.WriteImage(data.Png, data.Dib);
         }
         else clipboard.WriteText(item.Text ?? "");
+        return true;
     }
     private async void RowCopy_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not HistoryItem item) return;
-        try { await WriteAsync(item); ShowStatus("已复制到系统剪贴板。"); } catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
+        if ((sender as FrameworkElement)?.Tag is not HistorySummary item) return;
+        try { if (await WriteAsync(item)) ShowStatus("已复制到系统剪贴板。"); } catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
     }
     private async void RowPreview_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not HistoryItem item || dialogOpen) return;
+        if ((sender as FrameworkElement)?.Tag is not HistorySummary summary || dialogOpen) return;
         dialogOpen = true;
+        Image? previewImage = null;
+        ContentDialog? dialog = null;
         try
         {
+            var item = await LoadItemAsync(summary.Id);
+            if (item is null) return;
             FrameworkElement preview;
             if (item.Kind == "image")
             {
-                var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
-                var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-                using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
-                await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data.Png)); stream.Seek(0); await bitmap.SetSourceAsync(stream);
-                preview = new Image { Source = bitmap, MaxHeight = 380, Stretch = Stretch.Uniform };
+                var width = Math.Clamp(Root.ActualWidth - 96, 280, 640);
+                var scale = Root.XamlRoot.RasterizationScale;
+                using var decoded = await Task.Run(() => service.Images.LoadPreviewAsync(item,
+                    (int)Math.Clamp(Math.Ceiling(width * scale), 1, 4096),
+                    (int)Math.Clamp(Math.Ceiling(380 * scale), 1, 4096)));
+                var source = new Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource();
+                await source.SetBitmapAsync(decoded);
+                previewImage = new Image { Source = source, MaxWidth = width, MaxHeight = 380, Stretch = Stretch.Uniform };
+                preview = previewImage;
             }
             else preview = new TextBox { Text = item.Text ?? item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxHeight = 380, MinWidth = 280 };
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = item.Kind == "image" ? item.Detail : "内容预览", Content = new ScrollViewer { Content = preview }, CloseButtonText = "关闭" };
+            dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = item.Kind == "image" ? item.Detail : "内容预览", Content = new ScrollViewer { Content = preview }, CloseButtonText = "关闭" };
             await dialog.ShowAsync();
         }
         catch (Exception ex) { Diagnostics.Log("preview", ex); ShowStatus("内容预览失败，原记录已保留。"); }
-        finally { dialogOpen = false; }
+        finally
+        {
+            if (previewImage is not null) previewImage.Source = null;
+            if (dialog is not null) dialog.Content = null;
+            dialogOpen = false;
+        }
     }
     private void Pause_Click(object sender, RoutedEventArgs e) => ToggleCapture();
     internal async void ToggleCapture()
@@ -276,11 +389,11 @@ public sealed partial class MainWindow : Window
     }
     private async void RowFavorite_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not HistoryItem item) return;
+        if ((sender as FrameworkElement)?.Tag is not HistorySummary item) return;
         await FavoriteAsync(new[] { item });
     }
     private async void FavoriteSelection_Click(object sender, RoutedEventArgs e) => await FavoriteAsync(SelectedItems);
-    private async Task FavoriteAsync(HistoryItem[] items)
+    private async Task FavoriteAsync(HistorySummary[] items)
     {
         if (items.Length == 0) return;
         try { await service.MutateAsync(r => r.SetFavorite(items.Select(i => i.Id), !items.All(i => i.Favorite))); }
@@ -288,10 +401,10 @@ public sealed partial class MainWindow : Window
     }
     private async void RowDelete_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is HistoryItem item) await DeleteAsync(new[] { item });
+        if ((sender as FrameworkElement)?.Tag is HistorySummary item) await DeleteAsync(new[] { item });
     }
     private async void DeleteSelection_Click(object sender, RoutedEventArgs e) => await DeleteAsync(SelectedItems);
-    private async Task DeleteAsync(HistoryItem[] items)
+    private async Task DeleteAsync(HistorySummary[] items)
     {
         if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
         try
@@ -305,6 +418,8 @@ public sealed partial class MainWindow : Window
     internal async void Quit()
     {
         if (quitting) return; quitting = true;
+        idleReleaseTimer.Stop(); ++searchVersion;
+        thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
         await service.DrainAsync();
         Application.Current.Exit();
@@ -316,5 +431,36 @@ public sealed partial class MainWindow : Window
         ApplyAppearance(); await RefreshAsync();
         var settings = new SettingsWindow(service, _ => Task.CompletedTask);
         settings.Close();
+        await CheckThumbnailPresenterAsync();
+    }
+    private async Task CheckThumbnailPresenterAsync()
+    {
+        // Synthetic images in the smoke-test directory only; never access the real clipboard.
+        using var bitmap = new Windows.Graphics.Imaging.SoftwareBitmap(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+            16, 8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+        var imported = await service.Images.ImportAsync(await ImageStore.EncodeAsync(bitmap, Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId), "PNG");
+        var row = new HistoryRow(new HistorySummary("smoke", "image", "", 0, imported.Hash, imported.Mime,
+            imported.Width, imported.Height, imported.Bytes, 0, 1, false));
+        var first = new Image(); var second = new Image();
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loads = 0;
+        var probe = new ThumbnailPresenter(_ => { loads++; return gate.Task; });
+        probe.Show(first, row, 1); probe.Show(second, row, 1);
+        probe.Hide(first); // Recycling while a decode is pending must not restore the old image.
+        gate.SetResult(service.Images.ThumbnailPath(imported.Hash));
+        await probe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        if (loads != 1 || first.Source is not null || second.Source is null)
+            throw new InvalidOperationException("Thumbnail coalescing or recycled target check failed");
+        probe.Show(first, row, 1);
+        if (!ReferenceEquals(first.Source, second.Source)) throw new InvalidOperationException("Thumbnail cache reuse failed");
+        probe.Reset(clearCache: true);
+        if (first.Source is not null || second.Source is not null) throw new InvalidOperationException("Thumbnail release failed");
+
+        gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        probe.Show(first, row, 1);
+        probe.Reset(clearCache: true);
+        gate.SetResult(service.Images.ThumbnailPath(imported.Hash));
+        await probe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        if (first.Source is not null) throw new InvalidOperationException("Stale thumbnail restored after idle clear");
     }
 }

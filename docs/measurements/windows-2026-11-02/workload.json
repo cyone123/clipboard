@@ -1,0 +1,47 @@
+{
+  "snapshot": "before interactions",
+  "items": [
+    {
+      "state": "active",
+      "kind": "image",
+      "count": 1,
+      "textSqlCharacters": 0,
+      "encodedImageBytes": 306705,
+      "maxWidth": 1147,
+      "maxHeight": 1121
+    },
+    {
+      "state": "active",
+      "kind": "text",
+      "count": 3,
+      "textSqlCharacters": 58,
+      "encodedImageBytes": 0,
+      "maxWidth": 0,
+      "maxHeight": 0
+    },
+    {
+      "state": "deleted",
+      "kind": "text",
+      "count": 1,
+      "textSqlCharacters": 0,
+      "encodedImageBytes": 0,
+      "maxWidth": 0,
+      "maxHeight": 0
+    }
+  ],
+  "settings": {
+    "Paused": false,
+    "VisualEffects": true,
+    "Theme": "System",
+    "Hotkey": "X",
+    "HistoryLimit": 5000,
+    "ImageBudgetMiB": 1024,
+    "SingleImageMiB": 25
+  },
+  "applicationDllSha256": "374e4f60daba30fde5e38ba6be95662dfeb177bc309284b68d7aa4215c6f3f95",
+  "notes": [
+    "Existing user database; aggregate metadata only; no clipboard write or synthetic capture workload.",
+    "No application source changes relative to Git HEAD; benchmark scripts and documentation are uncommitted.",
+    "Process cold launch with OS file caches not cleared; interactive startup latency not measured."
+  ]
+}

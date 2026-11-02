@@ -13,6 +13,18 @@ internal sealed class Native : IDisposable
     internal nint Target;
     private uint targetProcess;
     internal double Scale => GetDpiForWindow(Hwnd) / 96d;
+    internal bool IsPanelForeground => GetForegroundWindow() == Hwnd;
+    internal bool IsForegroundInApp
+    {
+        get { GetWindowThreadProcessId(GetForegroundWindow(), out var pid); return pid == Environment.ProcessId; }
+    }
+    internal void BringPanelToFront()
+    {
+        // Topmost only while the popup is visible; foreground activation is a separate request.
+        SetWindowPos(Hwnd, (nint)(-1), 0, 0, 0, 0, 0x43);
+        SetForegroundWindow(Hwnd);
+    }
+    internal void ReleaseTopmost() => SetWindowPos(Hwnd, (nint)(-2), 0, 0, 0, 0, 0x13);
     internal event Action? ClipboardChanged;
     internal event Action? AppearanceChanged;
     internal bool HotkeyRegistered { get; private set; }
@@ -164,6 +176,7 @@ internal sealed class Native : IDisposable
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint h, int id);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] internal static extern bool IsWindow(nint h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll")] private static extern bool PostMessage(nint h, uint m, nuint w, nint l);

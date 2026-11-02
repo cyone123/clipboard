@@ -50,6 +50,15 @@ public sealed partial class MainWindow : Window
         HistoryList.ItemsSource = rows;
         RestoreBounds();
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated) return;
+            // Let foreground activation settle; in-window dialogs/flyouts keep the panel open.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!quitting && AppWindow.IsVisible && !host.IsForegroundInApp) HidePanel();
+            });
+        };
         ready = true;
         _ = RefreshAsync();
         if (!configuredHotkeyAvailable) ShowStatus($"Ctrl+Alt+{service.Settings.Hotkey} 已被占用。" + (host.HotkeyRegistered ? $"暂用 Ctrl+Alt+{host.CurrentHotkeyLetter}，可在设置中更换。" : "请在设置中更换快捷键。"));
@@ -94,11 +103,12 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         ClampBounds();
         Activate();
+        host.BringPanelToFront();
         _ = RefreshAsync();
         SearchBox.Focus(FocusState.Programmatic);
     }
-    internal void Toggle() { if (AppWindow.IsVisible) HidePanel(); else ShowPanel(); }
-    private void HidePanel() { SaveBounds(); AppWindow.Hide(); }
+    internal void Toggle() { if (AppWindow.IsVisible && host.IsPanelForeground) HidePanel(); else ShowPanel(); }
+    private void HidePanel() { if (!AppWindow.IsVisible) return; SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost(); }
     private void SaveBounds()
     {
         var p = AppWindow.Position; var s = AppWindow.Size;
@@ -246,7 +256,7 @@ public sealed partial class MainWindow : Window
             try { await service.SaveSettingsAsync(settings); } catch { host.Rebind(3, (uint)oldKey); throw; }
             ApplyAppearance(); UpdateCaptureStatus();
         });
-        settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Activate();
+        settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Activate(); HidePanel();
     }
     private async void Favorite_Click(object sender, RoutedEventArgs e)
     {

@@ -29,7 +29,7 @@ public partial class App : Application
                 await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), "{\"passed\":true,\"checks\":[\"WinUI shell\",\"settings XAML\",\"theme resources\",\"native listener\",\"SQLite\"]}");
                 window.Quit();
             }
-            else window.Activate();
+            else window.ShowPanel();
         }
         catch (Exception ex)
         {

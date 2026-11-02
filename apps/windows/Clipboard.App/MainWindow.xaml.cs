@@ -23,7 +23,7 @@ public sealed partial class MainWindow : Window
     private bool ready;
     private bool dialogOpen;
     private bool pasting;
-    private SettingsWindow? settingsWindow;
+    private SettingsPage? settingsPage;
     private readonly ObservableCollection<HistoryRow> rows = new();
     private readonly Windows.UI.ViewManagement.AccessibilitySettings accessibility = new();
     private bool quitting;
@@ -68,7 +68,7 @@ public sealed partial class MainWindow : Window
             // Let foreground activation settle; in-window dialogs/flyouts keep the panel open.
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (!quitting && AppWindow.IsVisible && !host.IsForegroundInApp) HidePanel();
+                DismissIfInactive();
             });
         };
         ready = true;
@@ -79,7 +79,7 @@ public sealed partial class MainWindow : Window
     private HistorySummary[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
     private async Task RefreshAsync(bool append = false)
     {
-        if (!ready || panelHidden || quitting) return;
+        if (!ready || panelHidden || quitting || settingsPage is not null) return;
         var version = ++searchVersion;
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
@@ -123,7 +123,8 @@ public sealed partial class MainWindow : Window
         Activate();
         host.BringPanelToFront();
         _ = RefreshAsync();
-        SearchBox.Focus(FocusState.Programmatic);
+        if (settingsPage is null) SearchBox.Focus(FocusState.Programmatic);
+        else settingsPage.FocusBack();
         DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
     }
     internal void Toggle() { if (AppWindow.IsVisible && host.IsPanelForeground) HidePanel(); else ShowPanel(); }
@@ -132,6 +133,7 @@ public sealed partial class MainWindow : Window
         if (!AppWindow.IsVisible) return;
         SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost();
         panelHidden = true;
+        CloseSettings(restoreFocus: false);
         thumbnails.Reset(clearCache: false);
         ++searchVersion; // Discard both pending queries and search debounce callbacks.
         idleReleaseTimer.Start();
@@ -174,7 +176,7 @@ public sealed partial class MainWindow : Window
     private void UpdateThumbnailVisibility(Image image)
     {
         if (thumbnails is null) return;
-        if (panelHidden || quitting || !AppWindow.IsVisible || !image.IsLoaded
+        if (panelHidden || quitting || settingsPage is not null || !AppWindow.IsVisible || !image.IsLoaded
             || image.DataContext is not HistoryRow row || row.Item.Kind != "image")
         { thumbnails.Hide(image); return; }
         try
@@ -194,7 +196,7 @@ public sealed partial class MainWindow : Window
             if (element is Image image && image.DataContext is HistoryRow) UpdateThumbnailVisibility(image);
             for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++) Visit(VisualTreeHelper.GetChild(element, i));
         }
-        if (!panelHidden && !quitting) Visit(HistoryList);
+        if (!panelHidden && !quitting && settingsPage is null) Visit(HistoryList);
     }
     private void SaveBounds()
     {
@@ -248,6 +250,11 @@ public sealed partial class MainWindow : Window
     }
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (settingsPage is not null)
+        {
+            if (e.Key == VirtualKey.Escape && !settingsPage.HasModalOperation) { e.Handled = true; CloseSettings(); }
+            return;
+        }
         if (dialogOpen) return;
         if (e.Key == VirtualKey.Delete && FocusWithin(HistoryList) && !FocusWithinAction()) { e.Handled = true; await DeleteAsync(SelectedItems); return; }
         if (e.Key == VirtualKey.Escape) { HidePanel(); e.Handled = true; }
@@ -377,15 +384,45 @@ public sealed partial class MainWindow : Window
     }
     internal void Settings_Click(object sender, RoutedEventArgs e)
     {
-        if (settingsWindow is not null) { settingsWindow.Activate(); HidePanel(); return; }
-        settingsWindow = new SettingsWindow(service, async settings =>
+        if (quitting || dialogOpen || pasting) return;
+        if (!AppWindow.IsVisible) ShowPanel();
+        OpenSettings();
+    }
+    private void OpenSettings()
+    {
+        if (settingsPage is not null) { settingsPage.FocusBack(); return; }
+        ++searchVersion;
+        thumbnails.Reset(clearCache: false);
+        // ContentControl has no navigation cache: construct only on entry, detach on every exit.
+        settingsPage = new SettingsPage(service, host.Hwnd, SavePreferencesAsync,
+            () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive));
+        PageHost.Content = settingsPage;
+    }
+    private async Task SavePreferencesAsync(AppSettings settings)
+    {
+        var oldKey = host.CurrentHotkeyLetter;
+        if (!host.Rebind(3, (uint)settings.Hotkey[0])) throw new HotkeyConflictException();
+        try { await service.SaveSettingsAsync(settings); } catch { host.Rebind(3, (uint)oldKey); throw; }
+        ApplyAppearance(); UpdateCaptureStatus();
+    }
+    private void CloseSettings(bool restoreFocus = true)
+    {
+        var page = settingsPage;
+        if (page is null) return;
+        settingsPage = null;
+        PageHost.Content = null;
+        page.Dispose();
+        PageHost.Content = HistorySurface;
+        if (restoreFocus && !panelHidden && !quitting)
         {
-            var oldKey = host.CurrentHotkeyLetter;
-            if (!host.Rebind(3, (uint)settings.Hotkey[0])) throw new HotkeyConflictException();
-            try { await service.SaveSettingsAsync(settings); } catch { host.Rebind(3, (uint)oldKey); throw; }
-            ApplyAppearance(); UpdateCaptureStatus();
-        });
-        settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Activate(); HidePanel();
+            _ = RefreshAsync();
+            SearchBox.Focus(FocusState.Programmatic);
+            DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
+        }
+    }
+    private void DismissIfInactive()
+    {
+        if (!quitting && AppWindow.IsVisible && settingsPage?.HasModalOperation != true && !host.IsForegroundInApp) HidePanel();
     }
     private async void RowFavorite_Click(object sender, RoutedEventArgs e)
     {
@@ -418,6 +455,7 @@ public sealed partial class MainWindow : Window
     internal async void Quit()
     {
         if (quitting) return; quitting = true;
+        CloseSettings(restoreFocus: false);
         idleReleaseTimer.Stop(); ++searchVersion;
         thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
@@ -429,9 +467,22 @@ public sealed partial class MainWindow : Window
         if (!host.ClipboardListening) throw new InvalidOperationException("Clipboard listener not registered");
         await service.SaveSettingsAsync(service.Settings with { Paused = true, VisualEffects = false, Theme = "Dark" });
         ApplyAppearance(); await RefreshAsync();
-        var settings = new SettingsWindow(service, _ => Task.CompletedTask);
-        settings.Close();
+        CheckSettingsLifecycle();
         await CheckThumbnailPresenterAsync();
+    }
+    private void CheckSettingsLifecycle()
+    {
+        if (settingsPage is not null || PageHost.Content is SettingsPage)
+            throw new InvalidOperationException("Settings allocated before navigation");
+        OpenSettings();
+        var first = settingsPage ?? throw new InvalidOperationException("Settings not created on entry");
+        if (!ReferenceEquals(PageHost.Content, first)) throw new InvalidOperationException("Settings not attached");
+        CloseSettings(restoreFocus: false);
+        if (!first.IsDisposed || first.Content is not null || settingsPage is not null || !ReferenceEquals(PageHost.Content, HistorySurface))
+            throw new InvalidOperationException("Settings were retained after leaving");
+        OpenSettings();
+        if (ReferenceEquals(first, settingsPage)) throw new InvalidOperationException("Settings page was cached");
+        CloseSettings(restoreFocus: false);
     }
     private async Task CheckThumbnailPresenterAsync()
     {

@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
     private readonly Native host;
     private readonly ClipboardAccess clipboard;
     private readonly HistoryService service;
+    private readonly ThumbnailPresenter thumbnails;
     private int searchVersion;
     private const int PageSize = 100;
     private const int MaxResidentRows = 300;
@@ -49,6 +50,7 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd);
         service = new HistoryService(clipboard, new HistoryRepository());
+        thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
         var configuredHotkeyAvailable = host.Rebind(3, (uint)service.Settings.Hotkey[0]);
         ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
@@ -56,6 +58,7 @@ public sealed partial class MainWindow : Window
         service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
         host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
         Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };
+        Root.Loaded += Root_Loaded;
         HistoryList.ItemsSource = rows;
         RestoreBounds();
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
@@ -85,16 +88,10 @@ public sealed partial class MainWindow : Window
         LoadMoreButton.IsEnabled = false;
         try
         {
-            var items = await Task.Run(async () =>
-            {
-                var results = service.Repository.SearchSummaries(query, kind, onlyFavorites, PageSize, offset);
-                foreach (var image in results.Where(i => i.BlobId is not null))
-                    try { await service.Images.EnsureThumbnailAsync(image.BlobId!); } catch (Exception ex) { Diagnostics.Log("thumbnail", ex); }
-                return results;
-            });
+            var items = await Task.Run(() => service.Repository.SearchSummaries(query, kind, onlyFavorites, PageSize, offset));
             if (version != searchVersion) return;
             var selectedIds = SelectedItems.Select(i => i.Id).ToHashSet();
-            if (!append) rows.Clear();
+            if (!append) { thumbnails.Reset(clearCache: false); rows.Clear(); }
             var existing = rows.Select(r => r.Item.Id).ToHashSet();
             foreach (var item in items) if (existing.Add(item.Id)) rows.Add(new HistoryRow(item));
             nextOffset = offset + items.Count;
@@ -127,6 +124,7 @@ public sealed partial class MainWindow : Window
         host.BringPanelToFront();
         _ = RefreshAsync();
         SearchBox.Focus(FocusState.Programmatic);
+        DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
     }
     internal void Toggle() { if (AppWindow.IsVisible && host.IsPanelForeground) HidePanel(); else ShowPanel(); }
     private void HidePanel()
@@ -134,6 +132,7 @@ public sealed partial class MainWindow : Window
         if (!AppWindow.IsVisible) return;
         SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost();
         panelHidden = true;
+        thumbnails.Reset(clearCache: false);
         ++searchVersion; // Discard both pending queries and search debounce callbacks.
         idleReleaseTimer.Start();
     }
@@ -141,11 +140,61 @@ public sealed partial class MainWindow : Window
     {
         if (!panelHidden || AppWindow.IsVisible || quitting) return;
         ++searchVersion;
+        thumbnails.Reset(clearCache: true);
         HistoryList.SelectedItems.Clear();
         rows.Clear();
         nextOffset = 0;
         RecentButton.Visibility = Visibility.Collapsed;
         LoadMoreButton.Visibility = Visibility.Collapsed;
+    }
+    private void Thumbnail_Loaded(object sender, RoutedEventArgs e) => UpdateThumbnailVisibility((Image)sender);
+    private void Root_Loaded(object sender, RoutedEventArgs e)
+    {
+        Root.Loaded -= Root_Loaded;
+        Root.XamlRoot.Changed += (_, _) => RefreshRealizedThumbnails();
+        RefreshRealizedThumbnails();
+    }
+    private void Thumbnail_Unloaded(object sender, RoutedEventArgs e) => thumbnails?.Hide((Image)sender);
+    private void Thumbnail_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs e)
+    {
+        // Recycled templates may change data without a new Loaded event.
+        if (sender is not Image image) return;
+        thumbnails?.Hide(image);
+        DispatcherQueue.TryEnqueue(() => UpdateThumbnailVisibility(image));
+    }
+    private void Thumbnail_ViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs e)
+    {
+        if (sender is not Image image) return;
+        var viewport = e.EffectiveViewport;
+        if (viewport.Width <= 0 || viewport.Height <= 0 || viewport.Right <= 0 || viewport.Bottom <= 0
+            || viewport.Left >= image.ActualWidth || viewport.Top >= image.ActualHeight)
+            thumbnails?.Hide(image);
+        else UpdateThumbnailVisibility(image);
+    }
+    private void UpdateThumbnailVisibility(Image image)
+    {
+        if (thumbnails is null) return;
+        if (panelHidden || quitting || !AppWindow.IsVisible || !image.IsLoaded
+            || image.DataContext is not HistoryRow row || row.Item.Kind != "image")
+        { thumbnails.Hide(image); return; }
+        try
+        {
+            var bounds = image.TransformToVisual(HistoryList).TransformBounds(new Windows.Foundation.Rect(0, 0, image.ActualWidth, image.ActualHeight));
+            if (bounds.Width > 0 && bounds.Height > 0 && bounds.Bottom > 0 && bounds.Top < HistoryList.ActualHeight
+                && bounds.Right > 0 && bounds.Left < HistoryList.ActualWidth)
+                thumbnails.Show(image, row, Root.XamlRoot.RasterizationScale);
+            else thumbnails.Hide(image);
+        }
+        catch (ArgumentException) { thumbnails.Hide(image); } // Detached during recycling.
+    }
+    private void RefreshRealizedThumbnails()
+    {
+        void Visit(DependencyObject element)
+        {
+            if (element is Image image && image.DataContext is HistoryRow) UpdateThumbnailVisibility(image);
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++) Visit(VisualTreeHelper.GetChild(element, i));
+        }
+        if (!panelHidden && !quitting) Visit(HistoryList);
     }
     private void SaveBounds()
     {
@@ -370,6 +419,7 @@ public sealed partial class MainWindow : Window
     {
         if (quitting) return; quitting = true;
         idleReleaseTimer.Stop(); ++searchVersion;
+        thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
         await service.DrainAsync();
         Application.Current.Exit();
@@ -381,5 +431,36 @@ public sealed partial class MainWindow : Window
         ApplyAppearance(); await RefreshAsync();
         var settings = new SettingsWindow(service, _ => Task.CompletedTask);
         settings.Close();
+        await CheckThumbnailPresenterAsync();
+    }
+    private async Task CheckThumbnailPresenterAsync()
+    {
+        // Synthetic images in the smoke-test directory only; never access the real clipboard.
+        using var bitmap = new Windows.Graphics.Imaging.SoftwareBitmap(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+            16, 8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+        var imported = await service.Images.ImportAsync(await ImageStore.EncodeAsync(bitmap, Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId), "PNG");
+        var row = new HistoryRow(new HistorySummary("smoke", "image", "", 0, imported.Hash, imported.Mime,
+            imported.Width, imported.Height, imported.Bytes, 0, 1, false));
+        var first = new Image(); var second = new Image();
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loads = 0;
+        var probe = new ThumbnailPresenter(_ => { loads++; return gate.Task; });
+        probe.Show(first, row, 1); probe.Show(second, row, 1);
+        probe.Hide(first); // Recycling while a decode is pending must not restore the old image.
+        gate.SetResult(service.Images.ThumbnailPath(imported.Hash));
+        await probe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        if (loads != 1 || first.Source is not null || second.Source is null)
+            throw new InvalidOperationException("Thumbnail coalescing or recycled target check failed");
+        probe.Show(first, row, 1);
+        if (!ReferenceEquals(first.Source, second.Source)) throw new InvalidOperationException("Thumbnail cache reuse failed");
+        probe.Reset(clearCache: true);
+        if (first.Source is not null || second.Source is not null) throw new InvalidOperationException("Thumbnail release failed");
+
+        gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        probe.Show(first, row, 1);
+        probe.Reset(clearCache: true);
+        gate.SetResult(service.Images.ThumbnailPath(imported.Hash));
+        await probe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        if (first.Source is not null) throw new InvalidOperationException("Stale thumbnail restored after idle clear");
     }
 }

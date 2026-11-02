@@ -59,7 +59,8 @@ internal sealed class ImageStore : IBlobStore
     internal async Task EnsureThumbnailAsync(string hash)
     {
         if (File.Exists(ThumbnailPath(hash))) return;
-        using var stream = await ToStreamAsync(await File.ReadAllBytesAsync(OriginalPath(hash)));
+        using var file = File.OpenRead(OriginalPath(hash));
+        using var stream = file.AsRandomAccessStream();
         var decoder = await BitmapDecoder.CreateAsync(stream); ValidateDimensions(decoder.PixelWidth, decoder.PixelHeight); await MakeThumbnailAsync(decoder, hash);
     }
     internal async Task<(byte[] Png, byte[] Dib)> PrepareClipboardAsync(HistoryItem item)

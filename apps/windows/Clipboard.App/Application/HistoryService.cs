@@ -87,6 +87,19 @@ internal sealed class HistoryService
         if (Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024)) Images.CollectOrphans(Repository.LiveBlobHashes());
         if (Repository.Statistics().ImageBytes > Settings.ImageBudgetMiB * 1024L * 1024) Status?.Invoke("收藏图片已超过容量上限；请手动管理收藏，自动清理不会删除收藏。");
     }
+    internal async Task<string> EnsureThumbnailAsync(string hash)
+    {
+        // Share the mutation gate with import/cleanup so temporary files cannot be collected
+        // while an on-demand thumbnail is being written.
+        await serial.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await recovery.ConfigureAwait(false);
+            await Images.EnsureThumbnailAsync(hash).ConfigureAwait(false);
+            return Images.ThumbnailPath(hash);
+        }
+        finally { serial.Release(); }
+    }
     internal async Task SaveSettingsAsync(AppSettings settings)
     {
         await serial.WaitAsync();

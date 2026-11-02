@@ -40,7 +40,7 @@
                 <TextBlock Text="{x:Bind Detail}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Detail}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
               </Grid>
-              <Border Grid.Row="2" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120"><Image Source="{x:Bind Thumbnail}" Stretch="Uniform" MaxHeight="120" AutomationProperties.Name="图片缩略图"/></Border>
+              <Border Grid.Row="2" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120"><Image Width="{x:Bind ThumbnailWidth}" Height="{x:Bind ThumbnailHeight}" Loaded="Thumbnail_Loaded" Unloaded="Thumbnail_Unloaded" DataContextChanged="Thumbnail_DataContextChanged" EffectiveViewportChanged="Thumbnail_ViewportChanged" Stretch="Uniform" AutomationProperties.Name="图片缩略图"/></Border>
               </Grid>
               <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Top">
                 <Button Tag="{x:Bind Item}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除这条内容" AutomationProperties.Name="删除这条内容"><FontIcon Glyph="&#xE74D;" FontSize="14"/></Button>

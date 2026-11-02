@@ -87,3 +87,27 @@ Check(repository.GetActive(evictedItem.Id) is null, "evicted summary cannot retr
 images.CollectOrphans(new HashSet<string>());
 Check(!File.Exists(images.OriginalPath(imported.Hash)) && !File.Exists(images.ThumbnailPath(imported.Hash)), "orphan collection reclaims originals and derived caches");
 await CaptureQueueChecks.RunAsync(Check);
+var thumbnailCache = new BoundedLruCache<string, object>(2, 10);
+var cachedA = new object(); var cachedB = new object();
+thumbnailCache.Add("a", cachedA, 4); thumbnailCache.Add("b", cachedB, 4);
+Check(thumbnailCache.TryGet("a", out var cached) && ReferenceEquals(cached, cachedA), "thumbnail cache reuses a decoded source");
+thumbnailCache.Add("c", new object(), 4);
+Check(!thumbnailCache.TryGet("b", out _) && thumbnailCache.TryGet("a", out _) && thumbnailCache.Count == 2,
+    "thumbnail cache evicts the least recently used entry at its count limit");
+thumbnailCache.Add("d", new object(), 8);
+Check(thumbnailCache.Count == 1 && thumbnailCache.Bytes == 8 && !thumbnailCache.TryGet("a", out _),
+    "thumbnail cache evicts enough entries to respect its byte budget");
+thumbnailCache.Add("d", new object(), 3);
+Check(thumbnailCache.Count == 1 && thumbnailCache.Bytes == 3, "thumbnail replacement updates the charged size");
+thumbnailCache.Add("oversized", new object(), 11);
+Check(thumbnailCache.Count == 1 && thumbnailCache.Bytes == 3 && !thumbnailCache.TryGet("oversized", out _),
+    "oversized thumbnail is not retained in the cache");
+thumbnailCache.Clear();
+Check(thumbnailCache.Count == 0 && thumbnailCache.Bytes == 0 && !thumbnailCache.TryGet("d", out _),
+    "idle thumbnail cache clear releases entries and resets its budget");
+File.Delete(images.ThumbnailPath(imported.Hash));
+// Reimport after the earlier orphan cleanup, then exercise the streamed rebuild path.
+await images.ImportAsync(original, "PNG");
+File.Delete(images.ThumbnailPath(imported.Hash));
+await images.EnsureThumbnailAsync(imported.Hash);
+Check(File.Exists(images.ThumbnailPath(imported.Hash)), "missing thumbnail can be rebuilt on demand from the original stream");

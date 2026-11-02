@@ -24,6 +24,6 @@ public sealed record HistorySummary(string Id, string Kind, string Summary, long
     public string TimeLabel => DateTimeOffset.FromUnixTimeMilliseconds(LastAt).LocalDateTime.ToString("MM-dd HH:mm");
 }
 
-internal interface IClipboardCapture { ClipboardPayload? Read(); }
+internal interface IClipboardCapture { ClipboardPayload? Read(int maxPayloadBytes); }
 internal interface IClipboardWriter { void WriteText(string text); }
 internal sealed record ClipboardPayload(uint Sequence, string? Text, byte[]? Image = null, string? Format = null, string? SourceName = null, string? SourcePath = null);

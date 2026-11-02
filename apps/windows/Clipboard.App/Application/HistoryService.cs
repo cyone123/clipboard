@@ -9,6 +9,7 @@ internal sealed class HistoryService
     internal ImageStore Images { get; } = new();
     private readonly Task recovery;
     private readonly SemaphoreSlim serial = new(1, 1);
+    private readonly CaptureQueue captures;
     private uint lastProcessed;
     private bool stopping;
     internal AppSettings Settings { get; private set; }
@@ -19,6 +20,7 @@ internal sealed class HistoryService
     internal HistoryService(ClipboardAccess clipboard, HistoryRepository repository)
     {
         this.clipboard = clipboard; Repository = repository;
+        captures = new CaptureQueue(ProcessPayloadAsync);
         Settings = AppSettings.Load(Repository.GetSetting("preferences"));
         clipboard.MaxImageBytes = Settings.SingleImageMiB * 1024 * 1024;
         recovery = Task.Run(() => { try { Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024); Images.CollectOrphans(Repository.LiveBlobHashes()); } catch (Exception ex) { Diagnostics.Log("blob-recovery", ex); } });
@@ -26,36 +28,54 @@ internal sealed class HistoryService
 
     internal async Task CaptureAsync()
     {
-        // Read promptly on the owning UI thread. Processing is serialized off the UI thread.
-        if (stopping || Paused || App.IsSmokeTest) { lastProcessed = ClipboardAccess.Sequence; return; }
-        ClipboardPayload? payload = null;
+        // Admission and reading happen on the owning UI thread; accepted data is processed off it.
         for (var attempt = 0; attempt < 5; attempt++)
         {
-            try { payload = clipboard.Read(); break; }
-            catch (Win32Exception) { if (attempt == 4) { Status?.Invoke("剪贴板暂时不可读取，已跳过本次捕获。"); return; } await Task.Delay(25 * (attempt + 1)); }
+            if (stopping || Paused || App.IsSmokeTest) { lastProcessed = ClipboardAccess.Sequence; return; }
+            try
+            {
+                var completion = captures.Enqueue(remaining =>
+                {
+                    var payload = clipboard.Read(remaining);
+                    if (payload is null || payload.Sequence == lastProcessed
+                        || (string.IsNullOrEmpty(payload.Text) && payload.Image is null)) return null;
+                    lastProcessed = payload.Sequence;
+                    return Settings.Excludes(payload.SourceName, payload.SourcePath) ? null : payload;
+                });
+                await completion;
+                return;
+            }
+            catch (CaptureQueueFullException)
+            {
+                Status?.Invoke("捕获处理队列已满，本次内容未保存；请稍后重新复制。");
+                return;
+            }
+            catch (OperationCanceledException) when (stopping) { return; }
+            catch (Win32Exception)
+            {
+                if (attempt == 4) { Status?.Invoke("剪贴板暂时不可读取，已跳过本次捕获。"); return; }
+                await Task.Delay(25 * (attempt + 1));
+            }
             catch (Exception ex) { Diagnostics.Log("clipboard-read", ex); Status?.Invoke("当前剪贴板格式不可读取，已跳过。"); return; }
         }
-        if (stopping || payload is null || payload.Sequence == lastProcessed || (string.IsNullOrEmpty(payload.Text) && payload.Image is null)) return;
-        var source = (Name: payload.SourceName, Path: payload.SourcePath);
-        lastProcessed = payload.Sequence;
-        if (Settings.Excludes(source.Name, source.Path)) return;
-        await serial.WaitAsync();
+    }
+    private async Task ProcessPayloadAsync(ClipboardPayload payload)
+    {
+        await serial.WaitAsync().ConfigureAwait(false);
         try
         {
-            await recovery;
-            await Task.Run(async () =>
+            await recovery.ConfigureAwait(false);
+            // Recheck privacy settings after waiting for earlier captures/settings changes.
+            if (Paused || Settings.Excludes(payload.SourceName, payload.SourcePath)) return;
+            if (payload.Image is not null)
             {
-                if (Paused || Settings.Excludes(source.Name, source.Path)) return;
-                if (payload.Image is not null)
-                {
-                    var drive = new DriveInfo(Path.GetPathRoot(HistoryRepository.DataDirectory)!);
-                    if (drive.AvailableFreeSpace < Math.Max(payload.Image.Length * 3L, 100L * 1024 * 1024)) throw new IOException("Low storage");
-                    var image = await Images.ImportAsync(payload.Image, payload.Format!, Settings.SingleImageMiB * 1024 * 1024);
-                    Repository.Upsert("image:" + image.Hash, "image", null, image.Hash, image.Mime, image.Width, image.Height, image.Bytes, image.Format, image.Representation, source.Name);
-                }
-                else Repository.UpsertText(payload.Text!, source.Name);
-                EnforceLimits();
-            });
+                var drive = new DriveInfo(Path.GetPathRoot(HistoryRepository.DataDirectory)!);
+                if (drive.AvailableFreeSpace < Math.Max(payload.Image.Length * 3L, 100L * 1024 * 1024)) throw new IOException("Low storage");
+                var image = await Images.ImportAsync(payload.Image, payload.Format!, Settings.SingleImageMiB * 1024 * 1024).ConfigureAwait(false);
+                Repository.Upsert("image:" + image.Hash, "image", null, image.Hash, image.Mime, image.Width, image.Height, image.Bytes, image.Format, image.Representation, payload.SourceName);
+            }
+            else Repository.UpsertText(payload.Text!, payload.SourceName);
+            EnforceLimits();
             Changed?.Invoke();
         }
         catch (InvalidDataException ex) { Diagnostics.Log("image-validation", ex); Status?.Invoke("图片格式不受支持、已损坏或超过安全上限，未保存。"); }
@@ -87,7 +107,13 @@ internal sealed class HistoryService
         finally { serial.Release(); }
         Changed?.Invoke();
     }
-    internal async Task DrainAsync() { stopping = true; await serial.WaitAsync(); serial.Release(); await recovery; }
+    internal async Task DrainAsync()
+    {
+        stopping = true;
+        await captures.StopAsync();
+        await serial.WaitAsync(); serial.Release();
+        await recovery;
+    }
 }
 
 internal static class Diagnostics

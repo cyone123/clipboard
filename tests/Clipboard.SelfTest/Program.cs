@@ -86,3 +86,4 @@ repository.EnforceLimits(0, 0);
 Check(repository.GetActive(evictedItem.Id) is null, "evicted summary cannot retrieve a stale body");
 images.CollectOrphans(new HashSet<string>());
 Check(!File.Exists(images.OriginalPath(imported.Hash)) && !File.Exists(images.ThumbnailPath(imported.Hash)), "orphan collection reclaims originals and derived caches");
+await CaptureQueueChecks.RunAsync(Check);

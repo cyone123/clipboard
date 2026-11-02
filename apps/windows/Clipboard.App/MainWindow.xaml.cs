@@ -52,7 +52,7 @@ public sealed partial class MainWindow : Window
         var configuredHotkeyAvailable = host.Rebind(3, (uint)service.Settings.Hotkey[0]);
         ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
-        service.Changed += async () => { if (AppWindow.IsVisible) await RefreshAsync(); };
+        service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (AppWindow.IsVisible && !quitting) await RefreshAsync(); });
         service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
         host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
         Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };

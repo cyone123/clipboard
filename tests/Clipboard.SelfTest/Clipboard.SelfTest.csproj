@@ -4,6 +4,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.33"/>
     <Compile Include="../../apps/windows/Clipboard.App/Domain/HistoryItem.cs" Link="HistoryItem.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Domain/AppSettings.cs" Link="AppSettings.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Application/CaptureQueue.cs" Link="CaptureQueue.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.cs" Link="HistoryRepository.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/ImageStore.cs" Link="ImageStore.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Platform/DibCodec.cs" Link="DibCodec.cs"/>

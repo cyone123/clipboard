@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Clip;
 
-internal sealed class HistoryRepository : IHistoryRepository
+internal sealed partial class HistoryRepository : IHistoryRepository
 {
     internal static string DataDirectory { get; } = Environment.GetCommandLineArgs().Contains("--smoke-test")
         ? Path.Combine(Path.GetTempPath(), "ClipSmokeTest", Environment.ProcessId.ToString())
@@ -19,7 +19,7 @@ internal sealed class HistoryRepository : IHistoryRepository
         using var db = Open();
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA user_version";
-        if (Convert.ToInt32(command.ExecuteScalar()) > 2) throw new InvalidOperationException("Database created by a newer application");
+        if (Convert.ToInt32(command.ExecuteScalar()) > 3) throw new InvalidOperationException("Database created by a newer application");
         command.CommandText = """
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -36,14 +36,21 @@ internal sealed class HistoryRepository : IHistoryRepository
             CREATE TABLE IF NOT EXISTS blobs (blob_id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, local_path TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS image_assets (asset_id TEXT PRIMARY KEY,item_id TEXT UNIQUE NOT NULL,original_blob_id TEXT NOT NULL,
               compatible_blob_id TEXT,thumbnail_blob_id TEXT,width INTEGER NOT NULL,height INTEGER NOT NULL,origin_format TEXT,representation TEXT NOT NULL);
-            PRAGMA user_version=2;
+            CREATE TABLE IF NOT EXISTS paste_queue (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+              session TEXT NOT NULL, state TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0);
+            INSERT OR IGNORE INTO paste_queue VALUES(1,lower(hex(randomblob(16))),'Idle',0,0);
+            CREATE TABLE IF NOT EXISTS queue_entries (id TEXT PRIMARY KEY, content_id TEXT NOT NULL,
+              position INTEGER NOT NULL, snapshot TEXT NOT NULL, blob_id TEXT);
+            CREATE INDEX IF NOT EXISTS ix_queue_position ON queue_entries(position);
+            UPDATE paste_queue SET state='Ready',revision=revision+1 WHERE state='Pasting';
+            PRAGMA user_version=3;
             """;
         command.ExecuteNonQuery();
     }
     private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     public HistoryItem UpsertText(string text, string? source) => Upsert("text:" + Hash(Encoding.UTF8.GetBytes(text)), "text", text, null, null, 0, 0, 0, null, "original", source);
-    internal HistoryItem Upsert(string contentId, string kind, string? text, string? blobId, string? mime, int width, int height, long bytes, string? format, string representation, string? source)
+    internal HistoryItem Upsert(string contentId, string kind, string? text, string? blobId, string? mime, int width, int height, long bytes, string? format, string representation, string? source, string? collectionSession = null)
     {
         lock (gate)
         {
@@ -81,7 +88,9 @@ internal sealed class HistoryRepository : IHistoryRepository
             cmd.CommandText = "INSERT INTO captures VALUES($id,$item,$now,$source); DELETE FROM captures WHERE id IN (SELECT id FROM captures ORDER BY captured_at DESC LIMIT -1 OFFSET 20000);";
             cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N")); cmd.Parameters.AddWithValue("$item", item.Id);
             cmd.Parameters.AddWithValue("$now", now); cmd.Parameters.AddWithValue("$source", (object?)source ?? DBNull.Value);
-            cmd.ExecuteNonQuery(); tx.Commit(); return item;
+            cmd.ExecuteNonQuery();
+            if (collectionSession is not null) AppendCaptured(db, tx, item, collectionSession);
+            tx.Commit(); return item;
         }
     }
     public IReadOnlyList<HistoryItem> Search(string query = "", string kind = "", bool favorites = false, int limit = 300, int offset = 0)
@@ -138,7 +147,7 @@ internal sealed class HistoryRepository : IHistoryRepository
     {
         lock (gate)
         {
-            using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT DISTINCT blob_id FROM items WHERE state='active' AND blob_id IS NOT NULL";
+            using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT blob_id FROM items WHERE state='active' AND blob_id IS NOT NULL UNION SELECT blob_id FROM queue_entries WHERE blob_id IS NOT NULL";
             using var r = cmd.ExecuteReader(); var hashes = new HashSet<string>(StringComparer.Ordinal); while (r.Read()) hashes.Add(r.GetString(0)); return hashes;
         }
     }

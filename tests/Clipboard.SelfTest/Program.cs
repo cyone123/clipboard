@@ -87,6 +87,8 @@ Check(repository.GetActive(evictedItem.Id) is null, "evicted summary cannot retr
 images.CollectOrphans(new HashSet<string>());
 Check(!File.Exists(images.OriginalPath(imported.Hash)) && !File.Exists(images.ThumbnailPath(imported.Hash)), "orphan collection reclaims originals and derived caches");
 await CaptureQueueChecks.RunAsync(Check);
+await PasteQueueChecks.RunAsync(Check);
+PasteInputChecks.Run(Check);
 var thumbnailCache = new BoundedLruCache<string, object>(2, 10);
 var cachedA = new object(); var cachedB = new object();
 thumbnailCache.Add("a", cachedA, 4); thumbnailCache.Add("b", cachedB, 4);

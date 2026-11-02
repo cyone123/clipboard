@@ -36,6 +36,7 @@
           </Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <ToggleButton x:Name="HistoryTab" Content="历史" IsChecked="True" Click="HistoryTab_Click" />
+            <ToggleButton x:Name="QueueTab" Content="队列" Click="QueueTab_Click" />
             <ToggleButton x:Name="FavoritesTab" Content="收藏" Click="FavoritesTab_Click" />
           </StackPanel>
           <ComboBox x:Name="TypeFilter" Grid.Column="1" SelectedIndex="0" SelectionChanged="Filter_Changed" MinWidth="100" AutomationProperties.Name="内容类型">
@@ -45,7 +46,7 @@
           </ComboBox>
         </Grid>
         <InfoBar x:Name="Notice" Grid.Row="2" IsOpen="False" Severity="Informational" IsClosable="True" />
-        <Grid Grid.Row="3">
+        <Grid x:Name="HistoryContent" Grid.Row="3">
           <ListView x:Name="HistoryList" SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
             <ListView.Footer>
               <StackPanel HorizontalAlignment="Center" Spacing="8" Margin="0,8">
@@ -112,6 +113,8 @@
                               </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
                             <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item}" Click="RowQueue_Click" />
+                            <MenuFlyoutItem Text="将所选内容加入队列" Click="QueueSelection_Click" />
                             <MenuFlyoutItem Text="切换所选内容的收藏状态" Click="FavoriteSelection_Click" />
                             <MenuFlyoutItem Text="删除所选内容…" Click="DeleteSelection_Click" />
                           </MenuFlyout>
@@ -128,6 +131,50 @@
             <TextBlock x:Name="EmptyTitle" Text="暂无历史记录" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" />
             <TextBlock x:Name="EmptyDescription" Text="复制的文本和图片将自动保存到历史记录。" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
           </StackPanel>
+        </Grid>
+        <Grid x:Name="QueueContent" Grid.Row="3" Visibility="Collapsed" RowSpacing="12">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="QueueStatus" Text="队列为空" VerticalAlignment="Center" FontWeight="SemiBold" />
+            <Button x:Name="CollectButton" Grid.Column="1" Content="开始收集" Click="Collect_Click" />
+            <Button Grid.Column="2" Content="清空" Click="ClearQueue_Click" />
+          </Grid>
+          <StackPanel Grid.Row="1" Spacing="8">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button x:Name="NextQueueButton" Content="粘贴下一项" Click="NextQueue_Click" Style="{ThemeResource AccentButtonStyle}" />
+              <Button x:Name="BackQueueButton" Content="回退一项" Click="BackQueue_Click" />
+            </StackPanel>
+            <TextBlock x:Name="QueueProgress" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+          </StackPanel>
+          <Grid Grid.Row="2">
+            <ListView x:Name="QueueList" SelectionMode="Single" AllowDrop="True" CanDragItems="True" CanReorderItems="True" DragItemsStarting="Queue_DragItemsStarting" DragItemsCompleted="Queue_DragItemsCompleted" AutomationProperties.Name="粘贴队列，可拖动排序">
+              <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/></Style></ListView.ItemContainerStyle>
+              <ListView.ItemTemplate>
+                <DataTemplate x:DataType="local:PasteQueueRow">
+                  <Border Padding="12" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    <Grid ColumnSpacing="8">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <StackPanel Spacing="6">
+                        <TextBlock Text="{x:Bind Title}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{x:Bind Detail}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="{x:Bind Progress}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Top">
+                        <Button Tag="{x:Bind Id}" Click="QueueUp_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="6" ToolTipService.ToolTip="上移" AutomationProperties.Name="上移"><FontIcon Glyph="&#xE70E;" FontSize="12"/></Button>
+                        <Button Tag="{x:Bind Id}" Click="QueueDown_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="6" ToolTipService.ToolTip="下移" AutomationProperties.Name="下移"><FontIcon Glyph="&#xE70D;" FontSize="12"/></Button>
+                        <Button Tag="{x:Bind Id}" Click="QueueRemove_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="6" ToolTipService.ToolTip="移出队列" AutomationProperties.Name="移出队列"><FontIcon Glyph="&#xE74D;" FontSize="12"/></Button>
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ListView.ItemTemplate>
+            </ListView>
+            <StackPanel x:Name="QueueEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" IsHitTestVisible="False">
+              <TextBlock Text="暂无队列内容" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+              <TextBlock Text="开启收集后复制内容，或从历史记录添加。" FontSize="12" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+          </Grid>
         </Grid>
         <Button Grid.Row="4" HorizontalAlignment="Right" Style="{ThemeResource SubtleButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="设置" AutomationProperties.Name="设置">
           <FontIcon Glyph="&#xE713;" FontSize="14" />

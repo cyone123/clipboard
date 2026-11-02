@@ -10,6 +10,9 @@
             <ComboBox x:Name="ThemeBox" Header="外观" HorizontalAlignment="Stretch"><ComboBoxItem Content="跟随系统" Tag="System"/><ComboBoxItem Content="浅色" Tag="Light"/><ComboBoxItem Content="深色" Tag="Dark"/></ComboBox>
             <ToggleSwitch x:Name="EffectsToggle" Header="半透明背景效果" OffContent="关闭" OnContent="开启"/>
             <ComboBox x:Name="HotkeyBox" Header="打开面板快捷键 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
+            <ComboBox x:Name="CollectHotkeyBox" Header="开始 / 结束队列收集 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
+            <ComboBox x:Name="NextHotkeyBox" Header="粘贴队列下一项 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
+            <ComboBox x:Name="BackHotkeyBox" Header="回退队列一项 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
           </StackPanel></Border>
         </StackPanel>
         <StackPanel Spacing="10"><TextBlock Text="历史记录与存储" FontWeight="SemiBold"/>

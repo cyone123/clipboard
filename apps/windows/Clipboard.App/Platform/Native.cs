@@ -27,11 +27,10 @@ internal sealed class Native : IDisposable
     internal void ReleaseTopmost() => SetWindowPos(Hwnd, (nint)(-2), 0, 0, 0, 0, 0x13);
     internal event Action? ClipboardChanged;
     internal event Action? AppearanceChanged;
-    internal bool HotkeyRegistered { get; private set; }
-    internal char CurrentHotkeyLetter => (char)boundKey;
+    internal bool HotkeyRegistered => boundKeys.ContainsKey(1);
+    internal char CurrentHotkeyLetter => (char)boundKeys.GetValueOrDefault(1, 0x56u);
     internal bool ClipboardListening { get; }
-    private int hotkeyId = 1;
-    private uint boundModifiers = 3, boundKey = 0x56;
+    private readonly Dictionary<int, uint> boundKeys = new();
     private readonly nint trayIcon;
     private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     internal static readonly uint ActivateMessage = RegisterWindowMessage("Clip.Desktop.Activate");
@@ -44,7 +43,9 @@ internal sealed class Native : IDisposable
         previous = SetWindowLongPtr(Hwnd, -4, Marshal.GetFunctionPointerForDelegate(callback));
         ClipboardListening = AddClipboardFormatListener(Hwnd);
         if (!ClipboardListening) throw new System.ComponentModel.Win32Exception();
-        HotkeyRegistered = RegisterHotKey(Hwnd, 1, 0x4003, 0x56);
+        var defaults = new AppSettings().HotkeyLetters;
+        for (var i = 0; i < defaults.Length; i++)
+            if (RegisterHotKey(Hwnd, i + 1, 0x4003, defaults[i][0])) boundKeys[i + 1] = defaults[i][0];
         trayIcon = LoadImage(0, Path.Combine(AppContext.BaseDirectory, "Assets", "Clip.ico"), 1, 32, 32, 0x10);
         var data = TrayData();
         Shell_NotifyIcon(0, ref data);
@@ -57,7 +58,7 @@ internal sealed class Native : IDisposable
         Flags = 7,
         Message = TrayMessage,
         Icon = trayIcon != 0 ? trayIcon : LoadIcon(0, (nint)32512),
-        Tip = window.CapturePaused ? "Clip · 捕获已暂停" : "Clip · 正在捕获"
+        Tip = window.CapturePaused ? "Clip · 捕获已暂停" : window.QueueCollecting ? "Clip · 正在收集队列" : "Clip · 正在捕获"
     };
     internal static void SignalExisting() => PostMessage((nint)0xffff, ActivateMessage, 0, 0);
     internal static void ShowStartupError() => MessageBox(0, "Clip 启动失败，请检查应用文件是否完整以及数据目录是否可写。诊断日志位于 %LOCALAPPDATA%\\Clip。", "Clip", 0x10);
@@ -69,13 +70,26 @@ internal sealed class Native : IDisposable
         GetWindowThreadProcessId(Target, out var pid);
         return pid == targetProcess && SetForegroundWindow(Target);
     }
-    internal bool Rebind(uint modifiers, uint key)
+    internal bool ConfigureHotkeys(AppSettings settings)
     {
-        if (HotkeyRegistered && modifiers == boundModifiers && key == boundKey) return true;
-        var next = hotkeyId == 1 ? 2 : 1;
-        if (!RegisterHotKey(Hwnd, next, modifiers | 0x4000, key)) return false;
-        UnregisterHotKey(Hwnd, hotkeyId); hotkeyId = next; boundModifiers = modifiers; boundKey = key; HotkeyRegistered = true; return true;
+        var letters = settings.HotkeyLetters;
+        if (letters.Distinct().Count() != letters.Length) return false;
+        if (boundKeys.Count == 4 && letters.Select((letter, i) => boundKeys.GetValueOrDefault(i + 1) == letter[0]).All(v => v)) return true;
+        var previousKeys = boundKeys.ToArray();
+        foreach (var id in boundKeys.Keys) UnregisterHotKey(Hwnd, id);
+        boundKeys.Clear();
+        for (var i = 0; i < letters.Length; i++)
+        {
+            if (RegisterHotKey(Hwnd, i + 1, 0x4003, letters[i][0])) { boundKeys[i + 1] = letters[i][0]; continue; }
+            foreach (var id in boundKeys.Keys) UnregisterHotKey(Hwnd, id);
+            boundKeys.Clear();
+            foreach (var (id, key) in previousKeys) if (RegisterHotKey(Hwnd, id, 0x4003, key)) boundKeys[id] = key;
+            return false;
+        }
+        return true;
     }
+    internal string HotkeyStatus => string.Join("；", new[] { "打开面板", "队列收集", "队列下一项", "队列回退" }
+        .Select((name, i) => boundKeys.TryGetValue(i + 1, out var key) ? $"{name}：Ctrl+Alt+{(char)key}" : $"{name}：未注册"));
     private nint Procedure(nint hwnd, uint message, nuint wparam, nint lparam)
     {
         if (message == 0x24)
@@ -85,7 +99,18 @@ internal sealed class Native : IDisposable
             Marshal.StructureToPtr(info, lparam, false); return result;
         }
         if (message == ActivateMessage) { RememberTarget(); window.ShowPanel(); return 0; }
-        if (message == 0x312) { RememberTarget(); window.Toggle(); return 0; }
+        if (message == 0x312)
+        {
+            RememberTarget();
+            switch ((int)wparam)
+            {
+                case 1: window.Toggle(); break;
+                case 2: window.ToggleQueueCollection(); break;
+                case 3: window.PasteQueueNext(); break;
+                case 4: window.BackQueue(); break;
+            }
+            return 0;
+        }
         if (message == 0x31d) ClipboardChanged?.Invoke();
         if (message is 0x1a or 0x31a) AppearanceChanged?.Invoke();
         if (message == taskbarCreated) { var data = TrayData(); Shell_NotifyIcon(0, ref data); }
@@ -98,6 +123,9 @@ internal sealed class Native : IDisposable
                 var menu = CreatePopupMenu();
                 AppendMenu(menu, 0, 1, "打开历史"); AppendMenu(menu, 0, 2, "设置"); AppendMenu(menu, 0, 3, "退出 Clip");
                 AppendMenu(menu, 0, 4, window.CapturePaused ? "恢复捕获" : "暂停捕获");
+                AppendMenu(menu, 0, 5, window.QueueCollecting ? "结束队列收集" : "开始队列收集");
+                AppendMenu(menu, 0, 6, "粘贴队列下一项");
+                AppendMenu(menu, 0, 7, "回退队列一项");
                 GetCursorPos(out var point); SetForegroundWindow(Hwnd);
                 var choice = TrackPopupMenu(menu, 0x100, point.X, point.Y, 0, Hwnd, 0);
                 DestroyMenu(menu);
@@ -105,6 +133,9 @@ internal sealed class Native : IDisposable
                 if (choice == 2) { window.ShowPanel(); window.Settings_Click(this, new RoutedEventArgs()); }
                 if (choice == 3) window.Quit();
                 if (choice == 4) window.ToggleCapture();
+                if (choice == 5) window.ToggleQueueCollection();
+                if (choice == 6) window.PasteQueueNext();
+                if (choice == 7) window.BackQueue();
             }
         }
         return CallWindowProc(previous, hwnd, message, wparam, lparam);
@@ -122,37 +153,27 @@ internal sealed class Native : IDisposable
         catch { return (null, null); }
     }
     [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
-    internal static async Task<bool> RequestPasteAsync(nint target)
+    internal static Task<bool> RequestPasteAsync(nint target)
     {
-        for (var i = 0; i < 30; i++)
+        if (target == 0 || GetForegroundWindow() != target) return Task.FromResult(false);
+        var held = PasteInput.HeldModifiers(key => (GetAsyncKeyState(key) & 0x8000) != 0);
+        var input = PasteInput.Create(held);
+        // Recheck immediately before injecting; never redirect paste to a newly focused window.
+        if (GetForegroundWindow() != target) return Task.FromResult(false);
+        var sent = SendInput((uint)input.Length, input, Marshal.SizeOf<PasteInput.Input>());
+        if (sent > 0 && sent < input.Length)
         {
-            if ((GetAsyncKeyState(0x11) & 0x8000) == 0 && (GetAsyncKeyState(0x12) & 0x8000) == 0 && (GetAsyncKeyState(0x10) & 0x8000) == 0) break;
-            if (i == 29) return false;
-            await Task.Delay(20);
+            var recovery = PasteInput.Recover(held);
+            SendInput((uint)recovery.Length, recovery, Marshal.SizeOf<PasteInput.Input>());
         }
-        if (GetForegroundWindow() != target) return false;
-        var input = new[] { Key(0x11, 0), Key(0x56, 0), Key(0x56, 2), Key(0x11, 2) };
-        var sent = SendInput(4, input, Marshal.SizeOf<Input>());
-        if (sent is > 0 and < 4) SendInput(2, new[] { Key(0x56, 2), Key(0x11, 2) }, Marshal.SizeOf<Input>());
-        return sent == 4;
+        return Task.FromResult(sent == input.Length);
     }
-    private static Input Key(ushort key, uint flags) => new() { Type = 1, KeyCode = key, Flags = flags };
-    [StructLayout(LayoutKind.Explicit, Size = 40)]
-    private struct Input
-    {
-        [FieldOffset(0)] public uint Type;
-        [FieldOffset(8)] public ushort KeyCode;
-        [FieldOffset(10)] public ushort Scan;
-        [FieldOffset(12)] public uint Flags;
-        [FieldOffset(16)] public uint Time;
-        [FieldOffset(24)] public nuint Extra;
-    }
-    [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, PasteInput.Input[] inputs, int size);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     internal static bool SelectionModifierDown => (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x10) & 0x8000) != 0;
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     internal void UpdateTray() { var data = TrayData(); Shell_NotifyIcon(1, ref data); }
-    public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); UnregisterHotKey(Hwnd, 1); UnregisterHotKey(Hwnd, 2); SetWindowLongPtr(Hwnd, -4, previous); if (trayIcon != 0) DestroyIcon(trayIcon); }
+    public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); foreach (var id in boundKeys.Keys) UnregisterHotKey(Hwnd, id); boundKeys.Clear(); SetWindowLongPtr(Hwnd, -4, previous); if (trayIcon != 0) DestroyIcon(trayIcon); }
 
     private delegate nint WndProc(nint hwnd, uint msg, nuint wparam, nint lparam);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

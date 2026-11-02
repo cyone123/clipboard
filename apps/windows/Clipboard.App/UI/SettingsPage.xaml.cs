@@ -28,6 +28,10 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         ThemeBox.SelectedIndex = settings.Theme == "Dark" ? 2 : settings.Theme == "Light" ? 1 : 0;
         HotkeyBox.ItemsSource = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).ToArray();
         HotkeyBox.SelectedItem = settings.Hotkey;
+        foreach (var box in new[] { CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = HotkeyBox.ItemsSource;
+        CollectHotkeyBox.SelectedItem = settings.CollectHotkey;
+        NextHotkeyBox.SelectedItem = settings.NextHotkey;
+        BackHotkeyBox.SelectedItem = settings.BackHotkey;
         CountBox.Value = settings.HistoryLimit; BudgetBox.Value = settings.ImageBudgetMiB;
         SingleBox.Value = settings.SingleImageMiB; ExclusionsBox.Text = settings.Exclusions;
         Loaded += Page_Loaded;
@@ -50,8 +54,9 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         try
         {
             var stats = await Task.Run(() => current.Repository.Statistics(), token);
+            var queueStats = await Task.Run(() => current.Repository.QueueStatistics(), token);
             if (IsDisposed || token.IsCancellationRequested) return;
-            UsageText.Text = $"{stats.Total:N0} 条历史 · {stats.Favorites:N0} 条收藏\n图片 {stats.ImageBytes / 1048576d:0.#} MiB，其中收藏 {stats.FavoriteImageBytes / 1048576d:0.#} MiB";
+            UsageText.Text = $"{stats.Total:N0} 条历史 · {stats.Favorites:N0} 条收藏\n图片 {stats.ImageBytes / 1048576d:0.#} MiB，其中收藏 {stats.FavoriteImageBytes / 1048576d:0.#} MiB\n队列 {queueStats.Count:N0} 项 · 引用图片 {queueStats.ImageBytes / 1048576d:0.#} MiB（可能与历史共用）";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) { Diagnostics.Log("settings-usage", ex); Show("空间统计暂时不可用。"); }
@@ -71,11 +76,15 @@ public sealed partial class SettingsPage : UserControl, IDisposable
                 VisualEffects = EffectsToggle.IsOn,
                 Theme = (ThemeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "System",
                 Hotkey = HotkeyBox.SelectedItem?.ToString() ?? "V",
+                CollectHotkey = CollectHotkeyBox.SelectedItem?.ToString() ?? "Q",
+                NextHotkey = NextHotkeyBox.SelectedItem?.ToString() ?? "J",
+                BackHotkey = BackHotkeyBox.SelectedItem?.ToString() ?? "K",
                 HistoryLimit = (int)CountBox.Value,
                 ImageBudgetMiB = (int)BudgetBox.Value,
                 SingleImageMiB = (int)SingleBox.Value,
                 Exclusions = ExclusionsBox.Text
             };
+            if (value.HotkeyLetters.Distinct().Count() != 4) { Show("各项快捷键不能重复，请选择不同字母。"); return; }
             // An accepted save completes even if the popup is dismissed during disk I/O.
             await saveSettings(value);
             if (!IsDisposed) close?.Invoke();
@@ -100,7 +109,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         {
             XamlRoot = Root.XamlRoot,
             Title = "清空全部历史？",
-            Content = "将删除本机全部历史记录、收藏及相关图片文件，无法撤销。当前系统剪贴板内容不受影响。",
+            Content = "将删除本机全部历史记录、收藏及未被队列引用的图片文件，无法撤销。队列快照和系统剪贴板内容会保留；如需移除队列内容，请单独清空队列。",
             PrimaryButtonText = "清空历史",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
@@ -156,7 +165,8 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         try { pickerOperation?.Cancel(); } catch (Exception ex) { Diagnostics.Log("picker-cancel", ex); }
         pickerOperation = null;
         service = null; save = null; close = null; modalEnded = null;
-        HotkeyBox.ItemsSource = null; DataContext = null; Content = null;
+        foreach (var box in new[] { HotkeyBox, CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = null;
+        DataContext = null; Content = null;
         lifetime.Dispose();
     }
 }

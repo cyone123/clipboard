@@ -12,8 +12,10 @@ internal sealed class HistoryService
     private readonly CaptureQueue captures;
     private uint lastProcessed;
     private bool stopping;
+    private volatile string? collectionSession;
     internal AppSettings Settings { get; private set; }
     internal bool Paused => Settings.Paused;
+    internal bool QueueCollecting => collectionSession is not null;
     internal event Action? Changed;
     internal event Action<string>? Status;
 
@@ -22,6 +24,8 @@ internal sealed class HistoryService
         this.clipboard = clipboard; Repository = repository;
         captures = new CaptureQueue(ProcessPayloadAsync);
         Settings = AppSettings.Load(Repository.GetSetting("preferences"));
+        var queue = Repository.GetQueueState();
+        collectionSession = queue.Collecting ? queue.Session : null;
         clipboard.MaxImageBytes = Settings.SingleImageMiB * 1024 * 1024;
         recovery = Task.Run(() => { try { Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024); Images.CollectOrphans(Repository.LiveBlobHashes()); } catch (Exception ex) { Diagnostics.Log("blob-recovery", ex); } });
     }
@@ -40,7 +44,7 @@ internal sealed class HistoryService
                     if (payload is null || payload.Sequence == lastProcessed
                         || (string.IsNullOrEmpty(payload.Text) && payload.Image is null)) return null;
                     lastProcessed = payload.Sequence;
-                    return Settings.Excludes(payload.SourceName, payload.SourcePath) ? null : payload;
+                    return Settings.Excludes(payload.SourceName, payload.SourcePath) ? null : payload with { CollectionSession = collectionSession };
                 });
                 await completion;
                 return;
@@ -72,9 +76,10 @@ internal sealed class HistoryService
                 var drive = new DriveInfo(Path.GetPathRoot(HistoryRepository.DataDirectory)!);
                 if (drive.AvailableFreeSpace < Math.Max(payload.Image.Length * 3L, 100L * 1024 * 1024)) throw new IOException("Low storage");
                 var image = await Images.ImportAsync(payload.Image, payload.Format!, Settings.SingleImageMiB * 1024 * 1024).ConfigureAwait(false);
-                Repository.Upsert("image:" + image.Hash, "image", null, image.Hash, image.Mime, image.Width, image.Height, image.Bytes, image.Format, image.Representation, payload.SourceName);
+                Repository.Upsert("image:" + image.Hash, "image", null, image.Hash, image.Mime, image.Width, image.Height, image.Bytes, image.Format, image.Representation, payload.SourceName, payload.CollectionSession);
             }
-            else Repository.UpsertText(payload.Text!, payload.SourceName);
+            else Repository.Upsert("text:" + HistoryRepository.Hash(System.Text.Encoding.UTF8.GetBytes(payload.Text!)), "text", payload.Text,
+                null, null, 0, 0, 0, null, "original", payload.SourceName, payload.CollectionSession);
             EnforceLimits();
             Changed?.Invoke();
         }
@@ -126,6 +131,25 @@ internal sealed class HistoryService
         await captures.StopAsync();
         await serial.WaitAsync(); serial.Release();
         await recovery;
+    }
+    internal async Task SetQueueCollectingAsync(bool collecting, bool reset = false)
+    {
+        if (!collecting)
+        {
+            collectionSession = null;
+            // Finish copies admitted while collection was enabled before closing that session.
+            await captures.DrainAsync();
+        }
+        await ChangeQueueAsync(r => r.SetQueueCollecting(collecting, reset));
+    }
+    internal async Task ChangeQueueAsync(Action<HistoryRepository> change)
+    {
+        await MutateAsync(r =>
+        {
+            change(r);
+            var queue = r.GetQueueState();
+            collectionSession = queue.Collecting ? queue.Session : null;
+        });
     }
 }
 

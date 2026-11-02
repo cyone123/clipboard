@@ -2,6 +2,8 @@
 
 Windows 11 原生剪贴板历史工具。C# / WinUI 3 / SQLite，本地优先。
 
+已实现 Windows 历史、收藏和顺序粘贴队列。默认 `Ctrl+Alt+Q` 开始/结束收集，`Ctrl+Alt+J` 粘贴下一项，`Ctrl+Alt+K` 回退一项；快捷键均可在设置中修改。
+
 ## 开发
 
 安装 .NET SDK 8.0.427（x64）及 Windows 10/11 SDK。在 Windows 上运行：
@@ -17,12 +19,13 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
 - [P1 开发计划](docs/windows-p1-development-plan.md)
+- [P2 队列开发与验证记录](docs/windows-p2-progress.md)
 - [开发记录](docs/windows-p1-progress.md)
 - [WinUI 3 内存优化记录（待实施）](docs/windows-memory-optimization.md)
 - [当前版本内存测量基线](docs/windows-memory-baseline-2026-11-02.md)
 - [使用与验收说明](docs/windows-mvp-user-guide.md)
 
-本地 MVP 不包含队列、跨端同步或 Android。
+当前 Windows 版本不包含跨端同步或 Android。
 
 ## 测试包
 

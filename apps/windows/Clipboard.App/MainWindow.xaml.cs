@@ -51,7 +51,7 @@ public sealed partial class MainWindow : Window
         clipboard = new ClipboardAccess(host.Hwnd);
         service = new HistoryService(clipboard, new HistoryRepository());
         thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
-        var configuredHotkeyAvailable = host.Rebind(3, (uint)service.Settings.Hotkey[0]);
+        var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
         ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
         service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (AppWindow.IsVisible && !quitting) await RefreshAsync(); });
@@ -60,6 +60,7 @@ public sealed partial class MainWindow : Window
         Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };
         Root.Loaded += Root_Loaded;
         HistoryList.ItemsSource = rows;
+        QueueList.ItemsSource = queueRows;
         RestoreBounds();
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
         Activated += (_, e) =>
@@ -73,13 +74,14 @@ public sealed partial class MainWindow : Window
         };
         ready = true;
         _ = RefreshAsync();
-        if (!configuredHotkeyAvailable) ShowStatus($"Ctrl+Alt+{service.Settings.Hotkey} 已被占用。" + (host.HotkeyRegistered ? $"暂用 Ctrl+Alt+{host.CurrentHotkeyLetter}，可在设置中更换。" : "请在设置中更换快捷键。"));
+        if (!configuredHotkeyAvailable) ShowStatus("部分快捷键冲突或重复，请在设置中更换。当前可用状态：" + host.HotkeyStatus);
     }
     private HistorySummary? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
     private HistorySummary[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
     private async Task RefreshAsync(bool append = false)
     {
         if (!ready || panelHidden || quitting || settingsPage is not null) return;
+        if (queueVisible) { await RefreshQueueAsync(); return; }
         var version = ++searchVersion;
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
@@ -128,7 +130,7 @@ public sealed partial class MainWindow : Window
         Activate();
         host.BringPanelToFront();
         _ = RefreshAsync();
-        if (settingsPage is null) SearchBox.Focus(FocusState.Programmatic);
+        if (settingsPage is null) FocusCurrentList();
         else settingsPage.FocusBack();
         DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
     }
@@ -150,6 +152,7 @@ public sealed partial class MainWindow : Window
         thumbnails.Reset(clearCache: true);
         HistoryList.SelectedItems.Clear();
         rows.Clear();
+        queueRows.Clear();
         nextOffset = 0;
         RecentButton.Visibility = Visibility.Collapsed;
         LoadMoreButton.Visibility = Visibility.Collapsed;
@@ -238,8 +241,8 @@ public sealed partial class MainWindow : Window
         if (version == searchVersion) await RefreshAsync();
     }
     private async void Filter_Changed(object sender, SelectionChangedEventArgs e) { if (ready) await RefreshAsync(); }
-    private async void HistoryTab_Click(object sender, RoutedEventArgs e) { favorites = false; HistoryTab.IsChecked = true; FavoritesTab.IsChecked = false; await RefreshAsync(); }
-    private async void FavoritesTab_Click(object sender, RoutedEventArgs e) { favorites = true; HistoryTab.IsChecked = false; FavoritesTab.IsChecked = true; await RefreshAsync(); }
+    private async void HistoryTab_Click(object sender, RoutedEventArgs e) { favorites = false; SetQueueVisible(false); await RefreshAsync(); }
+    private async void FavoritesTab_Click(object sender, RoutedEventArgs e) { favorites = true; SetQueueVisible(false); await RefreshAsync(); }
     private async void History_Tapped(object sender, TappedRoutedEventArgs e)
     {
         // Modifier clicks retain native extended selection; an ordinary content click pastes that row.
@@ -261,6 +264,15 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (dialogOpen) return;
+        if (queueVisible)
+        {
+            if (e.Key == VirtualKey.Delete && QueueList.SelectedItem is PasteQueueRow row && !FocusWithinAction())
+            { e.Handled = true; await QueueActionAsync(r => r.RemoveQueueEntry(row.Id)); }
+            if (e.Key == VirtualKey.Enter && FocusWithin(QueueList) && !FocusWithinAction())
+            { e.Handled = true; await PasteQueueNextAsync(); }
+            if (e.Key == VirtualKey.Escape) { e.Handled = true; HidePanel(); }
+            return;
+        }
         if (e.Key == VirtualKey.Delete && FocusWithin(HistoryList) && !FocusWithinAction()) { e.Handled = true; await DeleteAsync(SelectedItems); return; }
         if (e.Key == VirtualKey.Escape) { HidePanel(); e.Handled = true; }
         if (e.Key is VirtualKey.Down or VirtualKey.Up && SearchBox.FocusState != FocusState.Unfocused)
@@ -318,13 +330,17 @@ public sealed partial class MainWindow : Window
     {
         var item = await LoadItemAsync(summary.Id);
         if (item is null) return false;
+        await WriteItemAsync(item);
+        return true;
+    }
+    private async Task WriteItemAsync(HistoryItem item)
+    {
         if (item.Kind == "image")
         {
             var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
             clipboard.WriteImage(data.Png, data.Dib);
         }
         else clipboard.WriteText(item.Text ?? "");
-        return true;
     }
     private async void RowCopy_Click(object sender, RoutedEventArgs e)
     {
@@ -403,9 +419,9 @@ public sealed partial class MainWindow : Window
     }
     private async Task SavePreferencesAsync(AppSettings settings)
     {
-        var oldKey = host.CurrentHotkeyLetter;
-        if (!host.Rebind(3, (uint)settings.Hotkey[0])) throw new HotkeyConflictException();
-        try { await service.SaveSettingsAsync(settings); } catch { host.Rebind(3, (uint)oldKey); throw; }
+        var oldSettings = service.Settings;
+        if (!host.ConfigureHotkeys(settings)) throw new HotkeyConflictException();
+        try { await service.SaveSettingsAsync(settings); } catch { host.ConfigureHotkeys(oldSettings); throw; }
         ApplyAppearance(); UpdateCaptureStatus();
     }
     private void CloseSettings(bool restoreFocus = true)
@@ -419,7 +435,7 @@ public sealed partial class MainWindow : Window
         if (restoreFocus && !panelHidden && !quitting)
         {
             _ = RefreshAsync();
-            SearchBox.Focus(FocusState.Programmatic);
+            FocusCurrentList();
             DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
         }
     }
@@ -449,7 +465,7 @@ public sealed partial class MainWindow : Window
         if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
         try
         {
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？", Content = "所选内容（包括收藏）将从本机历史中删除，无法撤销。", PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？", Content = "所选内容（包括收藏）将从本机历史中删除，无法撤销。已加入队列的内容快照会保留，可在队列中单独移除。", PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
         }
         catch (Exception ex) { Diagnostics.Log("delete", ex); ShowStatus("删除失败，请重试。"); }
@@ -471,6 +487,7 @@ public sealed partial class MainWindow : Window
         await service.SaveSettingsAsync(service.Settings with { Paused = true, VisualEffects = false, Theme = "Dark" });
         ApplyAppearance(); await RefreshAsync();
         CheckSettingsLifecycle();
+        await CheckQueueLifecycleAsync();
         await CheckThumbnailPresenterAsync();
     }
     private void CheckSettingsLifecycle()

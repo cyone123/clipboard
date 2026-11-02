@@ -65,4 +65,6 @@ internal sealed class CaptureQueue(Func<ClipboardPayload, Task> process, int max
     {
         lock (gate) { stopped = true; return worker ?? Task.CompletedTask; }
     }
+    internal Task DrainAsync()
+    { lock (gate) return worker ?? Task.CompletedTask; }
 }

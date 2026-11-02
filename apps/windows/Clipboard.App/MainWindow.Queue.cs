@@ -1,0 +1,232 @@
+using System.Collections.ObjectModel;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Clip;
+
+public sealed partial class MainWindow
+{
+    private readonly ObservableCollection<PasteQueueRow> queueRows = new();
+    private bool queueVisible;
+    private bool queueOperation;
+    private bool queueDragging;
+    private long queueRevision;
+    private long dragRevision;
+    private int queueRefreshVersion;
+    internal bool QueueCollecting => service?.QueueCollecting ?? false;
+
+    private void FocusCurrentList()
+    {
+        if (queueVisible) QueueList.Focus(FocusState.Programmatic);
+        else SearchBox.Focus(FocusState.Programmatic);
+    }
+    private void SetQueueVisible(bool visible)
+    {
+        ++searchVersion; ++queueRefreshVersion;
+        queueVisible = visible;
+        HistoryTab.IsChecked = !visible && !favorites;
+        FavoritesTab.IsChecked = !visible && favorites;
+        QueueTab.IsChecked = visible;
+        HistoryContent.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        QueueContent.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        SearchBox.Visibility = TypeFilter.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        if (visible) { thumbnails.Reset(clearCache: false); rows.Clear(); }
+    }
+    private async void QueueTab_Click(object sender, RoutedEventArgs e)
+    { SetQueueVisible(true); await RefreshQueueAsync(); FocusCurrentList(); }
+
+    private async Task RefreshQueueAsync()
+    {
+        if (!ready || !queueVisible || panelHidden || quitting || settingsPage is not null || queueDragging) return;
+        var version = ++queueRefreshVersion;
+        (PasteQueueState State, IReadOnlyList<PasteQueueRow> Items) result;
+        try { result = await Task.Run(service.Repository.GetQueueView); }
+        catch (Exception ex) { Diagnostics.Log("queue-load", ex); ShowStatus("读取队列失败，请重试。"); return; }
+        if (version != queueRefreshVersion || !queueVisible || panelHidden || quitting || settingsPage is not null || queueDragging) return;
+        var selectedId = (QueueList.SelectedItem as PasteQueueRow)?.Id;
+        queueRevision = result.State.Revision;
+        queueRows.Clear(); foreach (var row in result.Items) queueRows.Add(row);
+        QueueList.SelectedItem = queueRows.FirstOrDefault(r => r.Id == selectedId)
+            ?? queueRows.FirstOrDefault(r => r.Position == result.State.Cursor);
+        var state = result.State;
+        QueueStatus.Text = state.Collecting ? "正在收集" : state.Busy ? "正在请求粘贴" : state.State == "Completed" ? "队列已完成" : state.Count == 0 ? "队列为空" : "待粘贴";
+        CollectButton.Content = state.Collecting ? "结束收集" : "开始收集";
+        NextQueueButton.IsEnabled = state.CanPaste;
+        BackQueueButton.IsEnabled = state.Cursor > 0 && !state.Busy;
+        QueueProgress.Text = $"已触发 {state.Cursor} / {state.Count} 项。" + (state.Collecting ? "结束收集后可按顺序粘贴。" : "回退仅调整队列位置，不撤销目标应用内容。");
+        QueueEmpty.Visibility = state.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        QueueList.CanDragItems = QueueList.CanReorderItems = !state.Busy && !queueOperation;
+    }
+    private async Task<bool> QueueActionAsync(Action<HistoryRepository> action)
+    {
+        if (queueOperation || queueDragging || pasting || dialogOpen || quitting) return false;
+        queueOperation = true;
+        try { await service.ChangeQueueAsync(action); host.UpdateTray(); return true; }
+        catch (Exception ex) { Diagnostics.Log("queue-edit", ex); ShowPanel(); ShowStatus(ex is InvalidOperationException ? ex.Message : "队列更新失败，请重试。"); return false; }
+        finally { queueOperation = false; await RefreshAsync(); }
+    }
+    private async void RowQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is HistorySummary item) await AddQueueAsync(new[] { item.Id });
+    }
+    private async void QueueSelection_Click(object sender, RoutedEventArgs e) =>
+        await AddQueueAsync(rows.Where(r => SelectedItems.Any(i => i.Id == r.Item.Id)).Select(r => r.Item.Id).ToArray());
+    private async Task AddQueueAsync(string[] ids)
+    {
+        if (ids.Length == 0) return;
+        var added = await QueueActionAsync(r => r.AddToQueue(ids));
+        // Explicit feedback because the user remains in the history tab.
+        if (added && !queueVisible) ShowStatus("已将所选内容加入队列。");
+    }
+
+    private async void Collect_Click(object sender, RoutedEventArgs e) => await ToggleQueueCollectionAsync();
+    internal async void ToggleQueueCollection() => await ToggleQueueCollectionAsync();
+    private async Task ToggleQueueCollectionAsync()
+    {
+        if (queueOperation || pasting || queueDragging || dialogOpen || quitting) return;
+        queueOperation = true;
+        try
+        {
+            var state = await Task.Run(service.Repository.GetQueueState);
+            if (state.Collecting) await service.SetQueueCollectingAsync(false);
+            else
+            {
+                var reset = false;
+                if (state.Count > 0)
+                {
+                    ShowPanel(); dialogOpen = true;
+                    try
+                    {
+                        var dialog = new ContentDialog
+                        {
+                            XamlRoot = Root.XamlRoot, Title = "开始队列收集",
+                            Content = "继续向当前队列添加内容，或清空当前队列后重新收集。",
+                            PrimaryButtonText = "继续收集", SecondaryButtonText = "新建队列", CloseButtonText = "取消",
+                            DefaultButton = ContentDialogButton.Primary
+                        };
+                        var choice = await dialog.ShowAsync();
+                        if (choice == ContentDialogResult.None) return;
+                        reset = choice == ContentDialogResult.Secondary;
+                    }
+                    finally { dialogOpen = false; }
+                }
+                await service.SetQueueCollectingAsync(true, reset);
+                if (service.Paused) { ShowPanel(); ShowStatus("队列收集已开启，但捕获处于暂停状态。请在设置中恢复捕获。"); }
+            }
+            host.UpdateTray();
+        }
+        catch (Exception ex) { Diagnostics.Log("queue-collection", ex); ShowPanel(); ShowStatus("无法切换队列收集状态，请重试。"); }
+        finally { queueOperation = false; await RefreshAsync(); }
+    }
+    private async void ClearQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if (queueOperation || pasting || queueDragging || dialogOpen) return;
+        dialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot, Title = "清空队列？", Content = "将移除全部队列条目并结束收集。历史记录不受影响。",
+                PrimaryButtonText = "清空", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        }
+        finally { dialogOpen = false; }
+        await QueueActionAsync(r => r.ClearQueue());
+        host.UpdateTray();
+    }
+    private async void BackQueue_Click(object sender, RoutedEventArgs e) => await QueueActionAsync(r => r.BackQueue());
+    internal async void BackQueue() => await QueueActionAsync(r => r.BackQueue());
+    private async void QueueRemove_Click(object sender, RoutedEventArgs e)
+    { if ((sender as FrameworkElement)?.Tag is string id) await QueueActionAsync(r => r.RemoveQueueEntry(id)); }
+    private async void QueueUp_Click(object sender, RoutedEventArgs e) => await MoveQueueAsync(sender, -1);
+    private async void QueueDown_Click(object sender, RoutedEventArgs e) => await MoveQueueAsync(sender, 1);
+    private async Task MoveQueueAsync(object sender, int delta)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string id) return;
+        var ids = queueRows.Select(r => r.Id).ToList(); var index = ids.IndexOf(id); var target = index + delta;
+        if (index < 0 || target < 0 || target >= ids.Count) return;
+        (ids[index], ids[target]) = (ids[target], ids[index]);
+        var revision = queueRevision;
+        await QueueActionAsync(r => r.ReorderQueue(ids, revision));
+    }
+    private void Queue_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
+    {
+        if (pasting || queueOperation || dialogOpen) { e.Cancel = true; return; }
+        queueDragging = true; dragRevision = queueRevision; ++queueRefreshVersion;
+    }
+    private async void Queue_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        var ids = queueRows.Select(r => r.Id).ToArray(); var revision = dragRevision;
+        queueDragging = false;
+        await QueueActionAsync(r => r.ReorderQueue(ids, revision));
+    }
+
+    private async void NextQueue_Click(object sender, RoutedEventArgs e) => await PasteQueueNextAsync();
+    internal async void PasteQueueNext() => await PasteQueueNextAsync();
+    private async Task PasteQueueNextAsync()
+    {
+        if (pasting || queueOperation || queueDragging || dialogOpen || quitting || settingsPage is not null) return;
+        pasting = true;
+        QueuePasteLease? lease = null;
+        var triggered = false;
+        try
+        {
+            await service.ChangeQueueAsync(r => lease = r.BeginQueuePaste());
+            if (lease is null)
+            {
+                ShowPanel(); SetQueueVisible(true);
+                ShowStatus("队列尚未就绪。请结束收集或添加待粘贴内容。");
+                return;
+            }
+            var target = host.Target;
+            await WriteItemAsync(lease.Item);
+            HidePanel();
+            if (!host.RestoreTarget())
+            { ShowPanel(); ShowStatus("内容已复制；无法恢复目标窗口。游标未推进，请手动粘贴或重试。"); return; }
+            await Task.Delay(80);
+            triggered = await Native.RequestPasteAsync(target);
+            if (!triggered)
+            { ShowPanel(); ShowStatus("内容已复制；未能请求粘贴。游标未推进，请手动粘贴或重试。"); }
+            else Notice.IsOpen = false;
+        }
+        catch (Exception ex) { Diagnostics.Log("queue-paste", ex); ShowPanel(); ShowStatus("队列粘贴失败，游标未推进。请检查内容后重试。"); }
+        finally
+        {
+            try { if (lease is not null) await service.ChangeQueueAsync(r => r.FinishQueuePaste(lease, triggered)); }
+            catch (Exception ex) { Diagnostics.Log("queue-cursor", ex); ShowPanel(); ShowStatus("队列进度保存失败。请重新启动应用并确认游标后重试。"); }
+            pasting = false;
+            await RefreshAsync();
+        }
+    }
+
+    private async Task CheckQueueLifecycleAsync()
+    {
+        var item = service.Repository.UpsertText("Queue smoke test", null);
+        await service.ChangeQueueAsync(r => r.AddToQueue(new[] { item.Id, item.Id }));
+        SetQueueVisible(true);
+        await RefreshQueueAsync();
+        if (QueueList.Items.Count != 2 || !NextQueueButton.IsEnabled || HistoryContent.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Queue navigation or manual duplicate binding failed");
+        await service.SetQueueCollectingAsync(true);
+        await RefreshQueueAsync();
+        if (!QueueCollecting || NextQueueButton.IsEnabled || CollectButton.Content?.ToString() != "结束收集")
+            throw new InvalidOperationException("Queue collection controls failed");
+        await service.SetQueueCollectingAsync(false);
+        QueuePasteLease? lease = null;
+        await service.ChangeQueueAsync(r => lease = r.BeginQueuePaste());
+        if (lease?.Item.Text != item.Text) throw new InvalidOperationException("Queue snapshot failed");
+        await service.ChangeQueueAsync(r => r.FinishQueuePaste(lease!, true));
+        await RefreshQueueAsync();
+        if (!BackQueueButton.IsEnabled || !QueueProgress.Text.Contains("1 / 2"))
+            throw new InvalidOperationException("Queue cursor binding failed");
+        await service.ChangeQueueAsync(r => { r.BackQueue(); r.ClearQueue(); });
+        await RefreshQueueAsync();
+        if (queueRows.Count != 0 || QueueEmpty.Visibility != Visibility.Visible || NextQueueButton.IsEnabled)
+            throw new InvalidOperationException("Queue empty state failed");
+        SetQueueVisible(false);
+        await RefreshAsync();
+        if (HistoryContent.Visibility != Visibility.Visible || SearchBox.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("History navigation after queue failed");
+    }
+}

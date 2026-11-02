@@ -26,4 +26,4 @@ public sealed record HistorySummary(string Id, string Kind, string Summary, long
 
 internal interface IClipboardCapture { ClipboardPayload? Read(int maxPayloadBytes); }
 internal interface IClipboardWriter { void WriteText(string text); }
-internal sealed record ClipboardPayload(uint Sequence, string? Text, byte[]? Image = null, string? Format = null, string? SourceName = null, string? SourcePath = null);
+internal sealed record ClipboardPayload(uint Sequence, string? Text, byte[]? Image = null, string? Format = null, string? SourceName = null, string? SourcePath = null, string? CollectionSession = null);

@@ -8,6 +8,9 @@ internal sealed record AppSettings
     public bool VisualEffects { get; init; } = true;
     public string Theme { get; init; } = "System";
     public string Hotkey { get; init; } = "V";
+    public string CollectHotkey { get; init; } = "Q";
+    public string NextHotkey { get; init; } = "J";
+    public string BackHotkey { get; init; } = "K";
     public int HistoryLimit { get; init; } = 5000;
     public int ImageBudgetMiB { get; init; } = 1024;
     public int SingleImageMiB { get; init; } = 25;
@@ -25,9 +28,15 @@ internal sealed record AppSettings
         ImageBudgetMiB = Math.Clamp(ImageBudgetMiB, 1, 102400),
         SingleImageMiB = Math.Clamp(SingleImageMiB, 1, 100),
         Hotkey = Hotkey is { Length: 1 } && char.IsAsciiLetterUpper(Hotkey[0]) ? Hotkey : "V",
+        CollectHotkey = ValidLetter(CollectHotkey, "Q"),
+        NextHotkey = ValidLetter(NextHotkey, "J"),
+        BackHotkey = ValidLetter(BackHotkey, "K"),
         Theme = Theme is "Light" or "Dark" ? Theme : "System",
         Exclusions = Exclusions ?? ""
     };
+    private static string ValidLetter(string? value, string fallback) =>
+        value is { Length: 1 } && char.IsAsciiLetterUpper(value[0]) ? value : fallback;
+    internal string[] HotkeyLetters => new[] { Hotkey, CollectHotkey, NextHotkey, BackHotkey };
     internal bool Excludes(string? name, string? path)
     {
         var rules = Exclusions.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

@@ -1,0 +1,92 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Xaml;
+
+namespace Clip;
+
+internal sealed class Native : IDisposable
+{
+    private const int TrayMessage = 0x8001;
+    private readonly MainWindow window;
+    private readonly WndProc callback;
+    private readonly nint previous;
+    internal readonly nint Hwnd;
+    internal nint Target;
+    internal event Action? ClipboardChanged;
+    internal bool HotkeyRegistered { get; private set; }
+    internal static readonly uint ActivateMessage = RegisterWindowMessage("Clip.Desktop.Activate");
+
+    internal Native(MainWindow window)
+    {
+        this.window = window;
+        Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        callback = Procedure;
+        previous = SetWindowLongPtr(Hwnd, -4, Marshal.GetFunctionPointerForDelegate(callback));
+        AddClipboardFormatListener(Hwnd);
+        HotkeyRegistered = RegisterHotKey(Hwnd, 1, 0x4003, 0x56);
+        var data = TrayData();
+        Shell_NotifyIcon(0, ref data);
+    }
+    private NotifyIcon TrayData() => new() { Size = (uint)Marshal.SizeOf<NotifyIcon>(), Hwnd = Hwnd, Id = 1, Flags = 7,
+        Message = TrayMessage, Icon = LoadIcon(0, (nint)32512), Tip = "Clip · 剪贴板历史" };
+    internal static void SignalExisting() => PostMessage((nint)0xffff, ActivateMessage, 0, 0);
+    internal void RememberTarget() { var active = GetForegroundWindow(); if (active != Hwnd) Target = active; }
+    internal bool RestoreTarget() => Target != 0 && IsWindow(Target) && SetForegroundWindow(Target);
+    internal bool Rebind(uint modifiers, uint key)
+    {
+        UnregisterHotKey(Hwnd, 1);
+        return HotkeyRegistered = RegisterHotKey(Hwnd, 1, modifiers | 0x4000, key);
+    }
+    private nint Procedure(nint hwnd, uint message, nuint wparam, nint lparam)
+    {
+        if (message == 0x312 || message == ActivateMessage) { RememberTarget(); window.Toggle(); return 0; }
+        if (message == 0x31d) ClipboardChanged?.Invoke();
+        if (message == TrayMessage)
+        {
+            if ((int)lparam == 0x202) { RememberTarget(); window.Toggle(); }
+            if ((int)lparam == 0x205)
+            {
+                var menu = CreatePopupMenu();
+                AppendMenu(menu, 0, 1, "打开历史"); AppendMenu(menu, 0, 2, "设置"); AppendMenu(menu, 0, 3, "退出 Clip");
+                GetCursorPos(out var point); SetForegroundWindow(Hwnd);
+                var choice = TrackPopupMenu(menu, 0x100, point.X, point.Y, 0, Hwnd, 0);
+                DestroyMenu(menu);
+                if (choice == 1) { window.Activate(); }
+                if (choice == 2) { window.Activate(); window.Settings_Click(this, new RoutedEventArgs()); }
+                if (choice == 3) window.Quit();
+            }
+        }
+        return CallWindowProc(previous, hwnd, message, wparam, lparam);
+    }
+    public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); UnregisterHotKey(Hwnd, 1); SetWindowLongPtr(Hwnd, -4, previous); }
+
+    private delegate nint WndProc(nint hwnd, uint msg, nuint wparam, nint lparam);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct NotifyIcon
+    {
+        public uint Size; public nint Hwnd; public uint Id, Flags, Message; public nint Icon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Tip;
+        public uint State, StateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Info;
+        public uint Version;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Title;
+        public uint InfoFlags; public Guid Guid; public nint BalloonIcon;
+    }
+    [StructLayout(LayoutKind.Sequential)] internal struct Point { public int X, Y; }
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint h, int i, nint value);
+    [DllImport("user32.dll")] private static extern nint CallWindowProc(nint p, nint h, uint m, nuint w, nint l);
+    [DllImport("user32.dll")] private static extern bool AddClipboardFormatListener(nint h);
+    [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(nint h);
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint h, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint h, int id);
+    [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
+    [DllImport("user32.dll")] internal static extern bool IsWindow(nint h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern bool PostMessage(nint h, uint m, nuint w, nint l);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern bool Shell_NotifyIcon(uint command, ref NotifyIcon data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint LoadIcon(nint instance, nint name);
+    [DllImport("user32.dll")] private static extern nint CreatePopupMenu();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool AppendMenu(nint menu, uint flags, nuint id, string text);
+    [DllImport("user32.dll")] private static extern int TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint hwnd, nint rect);
+    [DllImport("user32.dll")] private static extern bool DestroyMenu(nint menu);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+}

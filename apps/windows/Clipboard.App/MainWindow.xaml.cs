@@ -42,7 +42,7 @@ public sealed partial class MainWindow : Window
         _ = RefreshAsync();
         if (!host.HotkeyRegistered) ShowStatus("Ctrl+Alt+V 已被占用，请在设置中更换快捷键。");
     }
-    private HistoryItem? Selected => HistoryList.SelectedItem as HistoryItem;
+    private HistoryItem? Selected => (HistoryList.SelectedItem as HistoryRow)?.Item;
     private async Task RefreshAsync()
     {
         if (!ready) return;
@@ -51,11 +51,18 @@ public sealed partial class MainWindow : Window
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
         try
         {
-            var items = await Task.Run(() => service.Repository.Search(query, kind, favorites));
+            var items = await Task.Run(async () =>
+            {
+                var results=service.Repository.Search(query,kind,favorites);
+                foreach(var image in results.Where(i=>i.BlobId is not null))
+                    try{await service.Images.EnsureThumbnailAsync(image.BlobId!);}catch(Exception ex){Diagnostics.Log("thumbnail",ex);}
+                return results;
+            });
             if (version != searchVersion) return;
             var selectedId = Selected?.Id;
-            HistoryList.ItemsSource = items;
-            HistoryList.SelectedItem = items.FirstOrDefault(i => i.Id == selectedId) ?? items.FirstOrDefault();
+            var rows=items.Select(i=>new HistoryRow(i)).ToArray();
+            HistoryList.ItemsSource = rows;
+            HistoryList.SelectedItem = rows.FirstOrDefault(i => i.Item.Id == selectedId) ?? rows.FirstOrDefault();
             EmptyState.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyTitle.Text = query.Length > 0 ? "没有找到匹配内容" : favorites ? "把常用内容收藏在这里" : "你的剪贴板，有了记忆";
         }
@@ -142,7 +149,15 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Diagnostics.Log("paste",ex);ShowStatus("写入剪贴板失败，请稍后重试。"); }
         finally { pasting=false; }
     }
-    private Task WriteAsync(HistoryItem item) { clipboard.WriteText(item.Text ?? ""); return Task.CompletedTask; }
+    private async Task WriteAsync(HistoryItem item)
+    {
+        if(item.Kind=="image")
+        {
+            var data=await Task.Run(()=>service.Images.PrepareClipboardAsync(item));
+            clipboard.WriteImage(data.Png,data.Dib);
+        }
+        else clipboard.WriteText(item.Text ?? "");
+    }
     private async void Copy_Click(object sender, RoutedEventArgs e)
     {
         if (Selected is not {} item) return;
@@ -154,10 +169,20 @@ public sealed partial class MainWindow : Window
         dialogOpen=true;
         try
         {
-            var text = new TextBox { Text=item.Text ?? item.Detail, IsReadOnly=true, TextWrapping=TextWrapping.Wrap, AcceptsReturn=true, MaxHeight=380, MinWidth=280 };
-            var dialog = new ContentDialog { XamlRoot=Root.XamlRoot,Title="内容预览",Content=new ScrollViewer {Content=text},CloseButtonText="关闭" };
+            FrameworkElement preview;
+            if(item.Kind=="image")
+            {
+                var data=await Task.Run(()=>service.Images.PrepareClipboardAsync(item));
+                var bitmap=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+                using var stream=new Windows.Storage.Streams.InMemoryRandomAccessStream();
+                await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data.Png));stream.Seek(0);await bitmap.SetSourceAsync(stream);
+                preview=new Image {Source=bitmap,MaxHeight=380,Stretch=Stretch.Uniform};
+            }
+            else preview = new TextBox { Text=item.Text ?? item.Detail, IsReadOnly=true, TextWrapping=TextWrapping.Wrap, AcceptsReturn=true, MaxHeight=380, MinWidth=280 };
+            var dialog = new ContentDialog { XamlRoot=Root.XamlRoot,Title=item.Kind=="image"?item.Detail:"内容预览",Content=new ScrollViewer {Content=preview},CloseButtonText="关闭" };
             await dialog.ShowAsync();
         }
+        catch(Exception ex){Diagnostics.Log("preview",ex);ShowStatus("内容预览失败，原记录已保留。");}
         finally { dialogOpen=false; }
     }
     private void Pause_Click(object sender, RoutedEventArgs e)

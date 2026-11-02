@@ -29,7 +29,10 @@ internal sealed class HistoryRepository : IHistoryRepository
             CREATE INDEX IF NOT EXISTS ix_recent ON items(state, last_at DESC);
             CREATE TABLE IF NOT EXISTS captures (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, captured_at INTEGER NOT NULL, source_app TEXT);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            PRAGMA user_version=1;
+            CREATE TABLE IF NOT EXISTS blobs (blob_id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, local_path TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS image_assets (asset_id TEXT PRIMARY KEY,item_id TEXT UNIQUE NOT NULL,original_blob_id TEXT NOT NULL,
+              compatible_blob_id TEXT,thumbnail_blob_id TEXT,width INTEGER NOT NULL,height INTEGER NOT NULL,origin_format TEXT,representation TEXT NOT NULL);
+            PRAGMA user_version=2;
             """;
         command.ExecuteNonQuery();
     }
@@ -57,6 +60,19 @@ internal sealed class HistoryRepository : IHistoryRepository
             cmd.Parameters.AddWithValue("$format", (object?)format ?? DBNull.Value); cmd.Parameters.AddWithValue("$repr", representation); cmd.Parameters.AddWithValue("$now", now);
             HistoryItem item;
             using (var reader = cmd.ExecuteReader()) { reader.Read(); item = Read(reader); }
+            if(kind=="image")
+            {
+                using var image=db.CreateCommand();image.Transaction=tx;
+                image.CommandText="""
+                  INSERT INTO blobs VALUES($hash,$mime,$bytes,$path) ON CONFLICT(blob_id) DO UPDATE SET mime=$mime,bytes=$bytes;
+                  INSERT INTO image_assets(asset_id,item_id,original_blob_id,width,height,origin_format,representation)
+                  VALUES($asset,$item,$hash,$w,$h,$format,$repr) ON CONFLICT(item_id) DO NOTHING;
+                  """;
+                image.Parameters.AddWithValue("$hash",blobId!);image.Parameters.AddWithValue("$mime",mime!);image.Parameters.AddWithValue("$bytes",bytes);
+                image.Parameters.AddWithValue("$path","blobs/"+blobId);image.Parameters.AddWithValue("$asset",Guid.NewGuid().ToString("N"));image.Parameters.AddWithValue("$item",item.Id);
+                image.Parameters.AddWithValue("$w",width);image.Parameters.AddWithValue("$h",height);image.Parameters.AddWithValue("$format",format!);image.Parameters.AddWithValue("$repr",representation);
+                image.ExecuteNonQuery();
+            }
             cmd.Parameters.Clear();
             cmd.CommandText = "INSERT INTO captures VALUES($id,$item,$now,$source); DELETE FROM captures WHERE id IN (SELECT id FROM captures ORDER BY captured_at DESC LIMIT -1 OFFSET 20000);";
             cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N")); cmd.Parameters.AddWithValue("$item", item.Id);
@@ -78,6 +94,14 @@ internal sealed class HistoryRepository : IHistoryRepository
     internal string? GetSetting(string key)
     {
         lock (gate) { using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT value FROM settings WHERE key=$key"; cmd.Parameters.AddWithValue("$key", key); return cmd.ExecuteScalar() as string; }
+    }
+    internal HashSet<string> LiveBlobHashes()
+    {
+        lock(gate)
+        {
+            using var db=Open();using var cmd=db.CreateCommand();cmd.CommandText="SELECT DISTINCT blob_id FROM items WHERE state='active' AND blob_id IS NOT NULL";
+            using var r=cmd.ExecuteReader();var hashes=new HashSet<string>(StringComparer.Ordinal);while(r.Read())hashes.Add(r.GetString(0));return hashes;
+        }
     }
     internal void SetSetting(string key, string value)
     {

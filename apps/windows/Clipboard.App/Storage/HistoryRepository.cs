@@ -1,0 +1,86 @@
+using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Clip;
+
+internal sealed class HistoryRepository : IHistoryRepository
+{
+    internal static string DataDirectory { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Clip");
+    private readonly string connectionString;
+    private readonly object gate = new();
+    internal HistoryRepository(string? directory = null)
+    {
+        var root = directory ?? DataDirectory;
+        Directory.CreateDirectory(root);
+        connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "history.db"), Pooling = true }.ToString();
+        using var db = Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=FULL;
+            CREATE TABLE IF NOT EXISTS items (
+              id TEXT PRIMARY KEY, content_id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT,
+              blob_id TEXT, mime TEXT, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
+              bytes INTEGER NOT NULL DEFAULT 0, origin_format TEXT, representation TEXT NOT NULL DEFAULT 'original',
+              first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, copy_count INTEGER NOT NULL,
+              favorite INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', deleted_at INTEGER);
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_content_live ON items(content_id) WHERE state != 'deleted';
+            CREATE INDEX IF NOT EXISTS ix_recent ON items(state, last_at DESC);
+            CREATE TABLE IF NOT EXISTS captures (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, captured_at INTEGER NOT NULL, source_app TEXT);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            PRAGMA user_version=1;
+            """;
+        command.ExecuteNonQuery();
+    }
+    private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
+    internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    public HistoryItem UpsertText(string text, string? source) => Upsert("text:" + Hash(Encoding.UTF8.GetBytes(text)), "text", text, null, null, 0, 0, 0, null, "original", source);
+    internal HistoryItem Upsert(string contentId, string kind, string? text, string? blobId, string? mime, int width, int height, long bytes, string? format, string representation, string? source)
+    {
+        lock (gate)
+        {
+            using var db = Open(); using var tx = db.BeginTransaction();
+            using var cmd = db.CreateCommand(); cmd.Transaction = tx;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            cmd.CommandText = """
+                INSERT INTO items(id,content_id,kind,text,blob_id,mime,width,height,bytes,origin_format,representation,first_at,last_at,copy_count)
+                VALUES($id,$content,$kind,$text,$blob,$mime,$w,$h,$bytes,$format,$repr,$now,$now,1)
+                ON CONFLICT(content_id) WHERE state != 'deleted' DO UPDATE SET last_at=$now,copy_count=copy_count+1,state='active',
+                  blob_id=excluded.blob_id,mime=excluded.mime,width=excluded.width,height=excluded.height,bytes=excluded.bytes
+                RETURNING *;
+                """;
+            cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N")); cmd.Parameters.AddWithValue("$content", contentId);
+            cmd.Parameters.AddWithValue("$kind", kind); cmd.Parameters.AddWithValue("$text", (object?)text ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$blob", (object?)blobId ?? DBNull.Value); cmd.Parameters.AddWithValue("$mime", (object?)mime ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$w", width); cmd.Parameters.AddWithValue("$h", height); cmd.Parameters.AddWithValue("$bytes", bytes);
+            cmd.Parameters.AddWithValue("$format", (object?)format ?? DBNull.Value); cmd.Parameters.AddWithValue("$repr", representation); cmd.Parameters.AddWithValue("$now", now);
+            HistoryItem item;
+            using (var reader = cmd.ExecuteReader()) { reader.Read(); item = Read(reader); }
+            cmd.Parameters.Clear();
+            cmd.CommandText = "INSERT INTO captures VALUES($id,$item,$now,$source); DELETE FROM captures WHERE id IN (SELECT id FROM captures ORDER BY captured_at DESC LIMIT -1 OFFSET 20000);";
+            cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N")); cmd.Parameters.AddWithValue("$item", item.Id);
+            cmd.Parameters.AddWithValue("$now", now); cmd.Parameters.AddWithValue("$source", (object?)source ?? DBNull.Value);
+            cmd.ExecuteNonQuery(); tx.Commit(); return item;
+        }
+    }
+    public IReadOnlyList<HistoryItem> Search(string query = "", string kind = "", bool favorites = false)
+    {
+        lock (gate)
+        {
+            using var db = Open(); using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT * FROM items WHERE state='active' AND ($query='' OR instr(lower(coalesce(text,'')),lower($query))>0) AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1) ORDER BY last_at DESC LIMIT 300";
+            cmd.Parameters.AddWithValue("$query", query); cmd.Parameters.AddWithValue("$kind", kind); cmd.Parameters.AddWithValue("$favorite", favorites ? 1 : 0);
+            using var reader = cmd.ExecuteReader(); var items = new List<HistoryItem>(); while (reader.Read()) items.Add(Read(reader)); return items;
+        }
+    }
+    private static HistoryItem Read(SqliteDataReader r) => new(r.GetString(0),r.GetString(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3),r.IsDBNull(4)?null:r.GetString(4),r.IsDBNull(5)?null:r.GetString(5),r.GetInt32(6),r.GetInt32(7),r.GetInt64(8),r.IsDBNull(9)?null:r.GetString(9),r.GetString(10),r.GetInt64(11),r.GetInt64(12),r.GetInt32(13),r.GetBoolean(14));
+    internal string? GetSetting(string key)
+    {
+        lock (gate) { using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT value FROM settings WHERE key=$key"; cmd.Parameters.AddWithValue("$key", key); return cmd.ExecuteScalar() as string; }
+    }
+    internal void SetSetting(string key, string value)
+    {
+        lock (gate) { using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "INSERT INTO settings VALUES($key,$value) ON CONFLICT(key) DO UPDATE SET value=$value"; cmd.Parameters.AddWithValue("$key",key);cmd.Parameters.AddWithValue("$value",value);cmd.ExecuteNonQuery(); }
+    }
+}

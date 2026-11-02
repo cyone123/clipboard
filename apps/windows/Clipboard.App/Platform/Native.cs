@@ -149,6 +149,7 @@ internal sealed class Native : IDisposable
     }
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    internal static bool SelectionModifierDown => (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x10) & 0x8000) != 0;
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     internal void UpdateTray() { var data = TrayData(); Shell_NotifyIcon(1, ref data); }
     public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); UnregisterHotKey(Hwnd, 1); UnregisterHotKey(Hwnd, 2); SetWindowLongPtr(Hwnd, -4, previous); if (trayIcon != 0) DestroyIcon(trayIcon); }

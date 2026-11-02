@@ -146,17 +146,23 @@ public sealed partial class MainWindow : Window
     private async void Filter_Changed(object sender, SelectionChangedEventArgs e) { if (ready) await RefreshAsync(); }
     private async void HistoryTab_Click(object sender, RoutedEventArgs e) { favorites = false; HistoryTab.IsChecked = true; FavoritesTab.IsChecked = false; await RefreshAsync(); }
     private async void FavoritesTab_Click(object sender, RoutedEventArgs e) { favorites = true; HistoryTab.IsChecked = false; FavoritesTab.IsChecked = true; await RefreshAsync(); }
-    private void History_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void History_Tapped(object sender, TappedRoutedEventArgs e)
     {
-        if (PasteButton is null) return;
-        PasteButton.IsEnabled = CopyButton.IsEnabled = PreviewButton.IsEnabled = Selected is not null;
-        FavoriteButton.IsEnabled = DeleteButton.IsEnabled = HistoryList.SelectedItems.Count > 0;
-        FavoriteIcon.Glyph = SelectedItems.Length > 0 && SelectedItems.All(i => i.Favorite) ? "\uE735" : "\uE734";
+        // Modifier clicks retain native extended selection; an ordinary content click pastes that row.
+        if (Native.SelectionModifierDown || dialogOpen) return;
+        var current = e.OriginalSource as DependencyObject;
+        while (current is not null && !ReferenceEquals(current, sender))
+        {
+            // A row action must never fall through into paste, regardless of routed-event handling.
+            if (current is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase or MenuFlyoutItem) return;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        if ((sender as FrameworkElement)?.Tag is HistoryItem item) { e.Handled = true; await PasteAsync(item); }
     }
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (dialogOpen) return;
-        if (e.Key == VirtualKey.Delete && FocusWithin(HistoryList)) { e.Handled = true; Delete_Click(sender, new RoutedEventArgs()); return; }
+        if (e.Key == VirtualKey.Delete && FocusWithin(HistoryList) && !FocusWithinAction()) { e.Handled = true; await DeleteAsync(SelectedItems); return; }
         if (e.Key == VirtualKey.Escape) { HidePanel(); e.Handled = true; }
         if (e.Key is VirtualKey.Down or VirtualKey.Up && SearchBox.FocusState != FocusState.Unfocused)
         {
@@ -164,7 +170,17 @@ public sealed partial class MainWindow : Window
             if (count > 0) { HistoryList.SelectedIndex = Math.Clamp(HistoryList.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1), 0, count - 1); HistoryList.ScrollIntoView(HistoryList.SelectedItem); }
             e.Handled = true;
         }
-        if (e.Key == VirtualKey.Enter && Selected is not null && (FocusWithin(SearchBox) || FocusWithin(HistoryList))) { e.Handled = true; await PasteAsync(); }
+        if (e.Key == VirtualKey.Enter && Selected is not null && !FocusWithinAction() && (FocusWithin(SearchBox) || FocusWithin(HistoryList))) { e.Handled = true; await PasteAsync(); }
+    }
+    private bool FocusWithinAction()
+    {
+        var current = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+        while (current is not null)
+        {
+            if (current is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase or MenuFlyoutItem) return true;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return false;
     }
     private bool FocusWithin(DependencyObject ancestor)
     {
@@ -172,10 +188,10 @@ public sealed partial class MainWindow : Window
         while (current is not null) { if (current == ancestor) return true; current = VisualTreeHelper.GetParent(current); }
         return false;
     }
-    private async void Paste_Click(object sender, RoutedEventArgs e) => await PasteAsync();
-    private async Task PasteAsync()
+    private async Task PasteAsync(HistoryItem? item = null)
     {
-        if (Selected is not { } item || pasting) return;
+        item ??= Selected;
+        if (item is null || pasting || dialogOpen) return;
         pasting = true;
         try
         {
@@ -198,14 +214,14 @@ public sealed partial class MainWindow : Window
         }
         else clipboard.WriteText(item.Text ?? "");
     }
-    private async void Copy_Click(object sender, RoutedEventArgs e)
+    private async void RowCopy_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is not { } item) return;
+        if ((sender as FrameworkElement)?.Tag is not HistoryItem item) return;
         try { await WriteAsync(item); ShowStatus("已复制到系统剪贴板。"); } catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
     }
-    private async void Preview_Click(object sender, RoutedEventArgs e)
+    private async void RowPreview_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is not { } item || dialogOpen) return;
+        if ((sender as FrameworkElement)?.Tag is not HistoryItem item || dialogOpen) return;
         dialogOpen = true;
         try
         {
@@ -248,7 +264,7 @@ public sealed partial class MainWindow : Window
     }
     internal void Settings_Click(object sender, RoutedEventArgs e)
     {
-        if (settingsWindow is not null) { settingsWindow.Activate(); return; }
+        if (settingsWindow is not null) { settingsWindow.Activate(); HidePanel(); return; }
         settingsWindow = new SettingsWindow(service, async settings =>
         {
             var oldKey = host.CurrentHotkeyLetter;
@@ -258,15 +274,26 @@ public sealed partial class MainWindow : Window
         });
         settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Activate(); HidePanel();
     }
-    private async void Favorite_Click(object sender, RoutedEventArgs e)
+    private async void RowFavorite_Click(object sender, RoutedEventArgs e)
     {
-        var items = SelectedItems; if (items.Length == 0) return;
+        if ((sender as FrameworkElement)?.Tag is not HistoryItem item) return;
+        await FavoriteAsync(new[] { item });
+    }
+    private async void FavoriteSelection_Click(object sender, RoutedEventArgs e) => await FavoriteAsync(SelectedItems);
+    private async Task FavoriteAsync(HistoryItem[] items)
+    {
+        if (items.Length == 0) return;
         try { await service.MutateAsync(r => r.SetFavorite(items.Select(i => i.Id), !items.All(i => i.Favorite))); }
         catch (Exception ex) { Diagnostics.Log("favorite", ex); ShowStatus("收藏更新失败，请重试。"); }
     }
-    private async void Delete_Click(object sender, RoutedEventArgs e)
+    private async void RowDelete_Click(object sender, RoutedEventArgs e)
     {
-        var items = SelectedItems; if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
+        if ((sender as FrameworkElement)?.Tag is HistoryItem item) await DeleteAsync(new[] { item });
+    }
+    private async void DeleteSelection_Click(object sender, RoutedEventArgs e) => await DeleteAsync(SelectedItems);
+    private async Task DeleteAsync(HistoryItem[] items)
+    {
+        if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
         try
         {
             var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？", Content = "所选内容（包括收藏）将从本机历史中删除，无法撤销。", PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };

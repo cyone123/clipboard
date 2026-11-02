@@ -23,12 +23,14 @@
     </Grid>
     <InfoBar x:Name="Notice" Grid.Row="3" IsOpen="False" Severity="Informational" IsClosable="True"/>
     <Grid Grid.Row="4">
-      <ListView x:Name="HistoryList" SelectionMode="Extended" SelectionChanged="History_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（Ctrl 或 Shift 多选）">
+      <ListView x:Name="HistoryList" SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
         <ListView.Footer><Button x:Name="LoadMoreButton" Content="加载更早的历史" Click="LoadMore_Click" HorizontalAlignment="Center" Margin="0,8" Visibility="Collapsed"/></ListView.Footer>
         <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/><Setter Property="CornerRadius" Value="10"/></Style></ListView.ItemContainerStyle>
         <ListView.ItemTemplate><DataTemplate x:DataType="local:HistoryRow">
-          <Border Padding="14" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <Grid RowSpacing="8">
+          <Border Tag="{x:Bind Item}" Tapped="History_Tapped" Padding="14" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Grid ColumnSpacing="10">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Grid RowSpacing="8">
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <TextBlock Text="{x:Bind Title}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontSize="14"/>
               <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -36,6 +38,21 @@
                 <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
               </Grid>
               <Border Grid.Row="2" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120"><Image Source="{x:Bind Thumbnail}" Stretch="Uniform" MaxHeight="120" AutomationProperties.Name="图片缩略图"/></Border>
+              </Grid>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Top">
+                <Button Tag="{x:Bind Item}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除这条内容" AutomationProperties.Name="删除这条内容"><FontIcon Glyph="&#xE74D;" FontSize="14"/></Button>
+                <Button Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
+                  <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                  <Button.Flyout><MenuFlyout Placement="Right">
+                    <MenuFlyoutItem Text="复制" Tag="{x:Bind Item}" Click="RowCopy_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+                    <MenuFlyoutItem Text="预览" Tag="{x:Bind Item}" Click="RowPreview_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE890;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+                    <MenuFlyoutItem Text="{x:Bind FavoriteActionText}" Tag="{x:Bind Item}" Click="RowFavorite_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE734;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+                    <MenuFlyoutSeparator/>
+                    <MenuFlyoutItem Text="切换所选内容的收藏状态" Click="FavoriteSelection_Click"/>
+                    <MenuFlyoutItem Text="删除所选内容…" Click="DeleteSelection_Click"/>
+                  </MenuFlyout></Button.Flyout>
+                </Button>
+              </StackPanel>
             </Grid>
           </Border>
         </DataTemplate></ListView.ItemTemplate>
@@ -46,19 +63,9 @@
         <TextBlock Text="复制文本或图片，就会出现在这里" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center"/>
       </StackPanel>
     </Grid>
-    <Grid Grid.Row="5" RowSpacing="10">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <Button x:Name="PasteButton" Content="粘贴 ↵" Style="{ThemeResource AccentButtonStyle}" Click="Paste_Click" IsEnabled="False"/>
-        <Button x:Name="CopyButton" Content="复制" Click="Copy_Click" IsEnabled="False"/>
-        <Button x:Name="PreviewButton" Click="Preview_Click" IsEnabled="False" ToolTipService.ToolTip="预览内容" AutomationProperties.Name="预览内容"><FontIcon Glyph="&#xE890;" FontSize="16"/></Button>
-        <Button x:Name="FavoriteButton" Click="Favorite_Click" ToolTipService.ToolTip="收藏或取消收藏" AutomationProperties.Name="收藏或取消收藏"><FontIcon x:Name="FavoriteIcon" Glyph="&#xE734;" FontSize="16"/></Button>
-        <Button x:Name="DeleteButton" Click="Delete_Click" ToolTipService.ToolTip="删除所选（Ctrl / Shift 多选）" AutomationProperties.Name="删除所选"><FontIcon Glyph="&#xE74D;" FontSize="16"/></Button>
-      </StackPanel>
-      <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Grid Grid.Row="5"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <TextBlock x:Name="StatusText" Text="● 本地保存 · 正在捕获" VerticalAlignment="Center" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
         <Button Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="设置" AutomationProperties.Name="设置"><FontIcon Glyph="&#xE713;" FontSize="14"/></Button>
-      </Grid>
     </Grid>
   </Grid>
 </Window>

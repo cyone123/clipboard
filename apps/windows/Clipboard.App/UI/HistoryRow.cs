@@ -7,6 +7,7 @@ public sealed class HistoryRow(HistoryItem item)
 {
     public HistoryItem Item { get; } = item;
     public string Title => (Item.Favorite ? "★  " : "") + Item.Title;
+    public string FavoriteActionText => Item.Favorite ? "取消收藏" : "收藏";
     public string Detail => Item.Detail + $" · 复制 {Item.CopyCount} 次";
     public string TimeLabel => Item.TimeLabel;
     public Visibility ImageVisibility => Item.Kind == "image" ? Visibility.Visible : Visibility.Collapsed;

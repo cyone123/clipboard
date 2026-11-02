@@ -80,7 +80,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
             await saveSettings(value);
             if (!IsDisposed) close?.Invoke();
         }
-        catch (HotkeyConflictException) { Show("这个快捷键已被其他应用占用，请更换。原快捷键保持可用。"); }
+        catch (HotkeyConflictException) { Show("该快捷键已被其他应用占用，请更换。原快捷键仍然有效。"); }
         catch (Exception ex) { Diagnostics.Log("settings-save", ex); Show("保存失败，请检查数据目录或磁盘空间。"); }
         finally { if (!IsDisposed) SaveButton.IsEnabled = true; }
     }
@@ -100,7 +100,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         {
             XamlRoot = Root.XamlRoot,
             Title = "清空全部历史？",
-            Content = "这会删除本机所有历史和收藏及其图片文件，无法撤销。当前系统剪贴板不受影响。",
+            Content = "将删除本机全部历史记录、收藏及相关图片文件，无法撤销。当前系统剪贴板内容不受影响。",
             PrimaryButtonText = "清空历史",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close

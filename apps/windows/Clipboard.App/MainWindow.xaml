@@ -12,10 +12,7 @@
       <Border Width="34" Height="34" CornerRadius="10" Background="{ThemeResource AccentFillColorDefaultBrush}">
         <FontIcon Glyph="&#xE8C8;" FontSize="18" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
       </Border>
-      <StackPanel Grid.Column="1" VerticalAlignment="Center">
-        <TextBlock Text="Clip" FontSize="18" FontWeight="SemiBold" />
-        <TextBlock Text="每一份灵感，都在这里" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-      </StackPanel>
+      <TextBlock Grid.Column="1" Text="Clip" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
     </Grid>
     <ContentControl x:Name="PageHost" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
       <ContentControl.ContentTransitions>
@@ -31,16 +28,7 @@
           <RowDefinition Height="*" />
           <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Grid Grid.Row="0" ColumnSpacing="10">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索剪贴板历史" QueryIcon="Find" TextChanged="Search_TextChanged" AutomationProperties.Name="搜索历史" />
-          <Button Grid.Column="1" Click="Pause_Click" ToolTipService.ToolTip="暂停或恢复捕获" AutomationProperties.Name="暂停或恢复捕获">
-            <FontIcon x:Name="PauseIcon" Glyph="&#xE769;" FontSize="16" />
-          </Button>
-        </Grid>
+        <AutoSuggestBox x:Name="SearchBox" Grid.Row="0" PlaceholderText="搜索剪贴板历史" QueryIcon="Find" TextChanged="Search_TextChanged" AutomationProperties.Name="搜索历史" />
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
@@ -101,7 +89,7 @@
                       </Border>
                     </Grid>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Top">
-                      <Button Tag="{x:Bind Item}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除这条内容" AutomationProperties.Name="删除这条内容">
+                      <Button Tag="{x:Bind Item}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
                         <FontIcon Glyph="&#xE74D;" FontSize="14" />
                       </Button>
                       <Button Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
@@ -137,20 +125,13 @@
           </ListView>
           <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" IsHitTestVisible="False">
             <FontIcon Glyph="&#xE8C8;" FontSize="36" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-            <TextBlock x:Name="EmptyTitle" Text="你的剪贴板，有了记忆" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" />
-            <TextBlock Text="复制文本或图片，就会出现在这里" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+            <TextBlock x:Name="EmptyTitle" Text="暂无历史记录" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            <TextBlock x:Name="EmptyDescription" Text="复制的文本和图片将自动保存到历史记录。" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
           </StackPanel>
         </Grid>
-        <Grid Grid.Row="4">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <TextBlock x:Name="StatusText" Text="● 本地保存 · 正在捕获" VerticalAlignment="Center" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-          <Button Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="设置" AutomationProperties.Name="设置">
-            <FontIcon Glyph="&#xE713;" FontSize="14" />
-          </Button>
-        </Grid>
+        <Button Grid.Row="4" HorizontalAlignment="Right" Style="{ThemeResource SubtleButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="设置" AutomationProperties.Name="设置">
+          <FontIcon Glyph="&#xE713;" FontSize="14" />
+        </Button>
       </Grid>
     </ContentControl>
   </Grid>

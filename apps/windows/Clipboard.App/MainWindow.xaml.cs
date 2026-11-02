@@ -107,7 +107,12 @@ public sealed partial class MainWindow : Window
             if (HistoryList.SelectedItems.Count == 0 && rows.Count > 0) HistoryList.SelectedItem = rows[0];
             LoadMoreButton.Visibility = items.Count == PageSize ? Visibility.Visible : Visibility.Collapsed;
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            EmptyTitle.Text = query.Length > 0 ? "没有找到匹配内容" : favorites ? "把常用内容收藏在这里" : "你的剪贴板，有了记忆";
+            var filtered = query.Length > 0 || kind.Length > 0;
+            EmptyTitle.Text = filtered ? "未找到匹配内容" : onlyFavorites ? "暂无收藏内容" : "暂无历史记录";
+            EmptyDescription.Text = filtered ? "请调整搜索关键词或内容类型。"
+                : onlyFavorites ? "可通过记录的更多操作菜单添加收藏。"
+                : service.Paused ? "捕获已暂停，可在设置中恢复。"
+                : "复制的文本和图片将自动保存到历史记录。";
         }
         catch (Exception ex) { Diagnostics.Log("search", ex); ShowStatus("读取历史失败，请重试。"); }
         finally { if (version == searchVersion) LoadMoreButton.IsEnabled = true; }
@@ -304,7 +309,7 @@ public sealed partial class MainWindow : Window
         var item = await Task.Run(() => service.Repository.GetActive(id));
         if (item is null)
         {
-            ShowStatus("这条历史已被删除或清理，请重新选择。");
+            ShowStatus("该记录已删除或清理，请重新选择。");
             await RefreshAsync();
         }
         return item;
@@ -361,7 +366,6 @@ public sealed partial class MainWindow : Window
             dialogOpen = false;
         }
     }
-    private void Pause_Click(object sender, RoutedEventArgs e) => ToggleCapture();
     internal async void ToggleCapture()
     {
         try { await service.SaveSettingsAsync(service.Settings with { Paused = !service.Paused }); UpdateCaptureStatus(); }
@@ -369,9 +373,8 @@ public sealed partial class MainWindow : Window
     }
     private void UpdateCaptureStatus()
     {
-        PauseIcon.Glyph = service.Paused ? "\uE768" : "\uE769";
-        StatusText.Text = service.Paused ? "○ 捕获已暂停 · 仍可查看历史" : "● 本地保存 · 正在捕获";
         host.UpdateTray();
+        _ = RefreshAsync();
     }
     private void ShowStatus(string text) { Notice.Message = text; Notice.IsOpen = true; }
     private void ApplyAppearance()

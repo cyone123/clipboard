@@ -6,19 +6,19 @@
       <StackPanel Spacing="20" Padding="0,0,12,4">
         <StackPanel Spacing="10"><TextBlock Text="通用" FontWeight="SemiBold"/>
           <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="16">
-            <ToggleSwitch x:Name="PausedToggle" Header="暂停捕获" OffContent="自动保存新复制的内容" OnContent="只浏览历史，不保存新内容"/>
+            <ToggleSwitch x:Name="PausedToggle" Header="暂停捕获" OffContent="自动保存复制内容" OnContent="已暂停保存新内容"/>
             <ComboBox x:Name="ThemeBox" Header="外观" HorizontalAlignment="Stretch"><ComboBoxItem Content="跟随系统" Tag="System"/><ComboBoxItem Content="浅色" Tag="Light"/><ComboBoxItem Content="深色" Tag="Dark"/></ComboBox>
             <ToggleSwitch x:Name="EffectsToggle" Header="半透明背景效果" OffContent="关闭" OnContent="开启"/>
-            <ComboBox x:Name="HotkeyBox" Header="唤出快捷键 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
+            <ComboBox x:Name="HotkeyBox" Header="打开面板快捷键 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
           </StackPanel></Border>
         </StackPanel>
-        <StackPanel Spacing="10"><TextBlock Text="历史与空间" FontWeight="SemiBold"/>
+        <StackPanel Spacing="10"><TextBlock Text="历史记录与存储" FontWeight="SemiBold"/>
           <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="14">
             <TextBlock x:Name="UsageText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             <NumberBox x:Name="CountBox" Header="非收藏历史上限（条）" Minimum="1" Maximum="100000" SpinButtonPlacementMode="Compact"/>
             <NumberBox x:Name="BudgetBox" Header="图片总容量上限（MiB）" Minimum="1" Maximum="102400" SpinButtonPlacementMode="Compact"/>
             <NumberBox x:Name="SingleBox" Header="单张图片上限（MiB）" Minimum="1" Maximum="100" SpinButtonPlacementMode="Compact"/>
-            <TextBlock Text="收藏不参与自动淘汰。解码图片最多 4,000 万像素；磁盘不足时暂停保存新图片。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <TextBlock Text="收藏内容不会自动清理。支持最高 4,000 万像素的图片；磁盘空间不足时暂停保存新图片。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           </StackPanel></Border>
         </StackPanel>
         <StackPanel Spacing="10"><TextBlock Text="隐私" FontWeight="SemiBold"/>
@@ -28,7 +28,7 @@
             <Button Content="清空全部历史…" Click="Clear_Click" HorizontalAlignment="Left"/>
           </StackPanel></Border>
         </StackPanel>
-        <StackPanel Spacing="10"><TextBlock Text="关于 Clip" FontWeight="SemiBold"/><TextBlock Text="Windows 本地 MVP · 数据仅保存在这台设备。P1 不包含队列、云端或跨设备同步。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        <StackPanel Spacing="10"><TextBlock Text="关于 Clip" FontWeight="SemiBold"/><TextBlock Text="本地剪贴板历史工具。数据仅保存在本机，不上传云端。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           <StackPanel Orientation="Horizontal" Spacing="8"><Button Content="打开数据目录" Click="OpenData_Click"/><Button Content="导出诊断日志" Click="Export_Click"/></StackPanel>
         </StackPanel>
       </StackPanel>

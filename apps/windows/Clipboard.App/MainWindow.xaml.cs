@@ -23,11 +23,17 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<HistoryRow> rows = new();
     private readonly Windows.UI.ViewManagement.AccessibilitySettings accessibility = new();
     private bool quitting;
+    private bool panelHidden;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer idleReleaseTimer;
     internal bool CapturePaused => service?.Paused ?? false;
 
     public MainWindow()
     {
         InitializeComponent();
+        idleReleaseTimer = DispatcherQueue.CreateTimer();
+        idleReleaseTimer.Interval = TimeSpan.FromSeconds(15);
+        idleReleaseTimer.IsRepeating = false;
+        idleReleaseTimer.Tick += (_, _) => ReleaseHiddenRows();
         Title = "Clip";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
@@ -67,7 +73,7 @@ public sealed partial class MainWindow : Window
     private HistoryItem[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
     private async Task RefreshAsync(bool append = false)
     {
-        if (!ready) return;
+        if (!ready || panelHidden || quitting) return;
         var version = ++searchVersion;
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
@@ -101,6 +107,8 @@ public sealed partial class MainWindow : Window
     internal void ShowPanel()
     {
         host.RememberTarget();
+        idleReleaseTimer.Stop();
+        panelHidden = false;
         ClampBounds();
         Activate();
         host.BringPanelToFront();
@@ -108,7 +116,22 @@ public sealed partial class MainWindow : Window
         SearchBox.Focus(FocusState.Programmatic);
     }
     internal void Toggle() { if (AppWindow.IsVisible && host.IsPanelForeground) HidePanel(); else ShowPanel(); }
-    private void HidePanel() { if (!AppWindow.IsVisible) return; SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost(); }
+    private void HidePanel()
+    {
+        if (!AppWindow.IsVisible) return;
+        SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost();
+        panelHidden = true;
+        ++searchVersion; // Discard both pending queries and search debounce callbacks.
+        idleReleaseTimer.Start();
+    }
+    private void ReleaseHiddenRows()
+    {
+        if (!panelHidden || AppWindow.IsVisible || quitting) return;
+        ++searchVersion;
+        HistoryList.SelectedItems.Clear();
+        rows.Clear();
+        LoadMoreButton.Visibility = Visibility.Collapsed;
+    }
     private void SaveBounds()
     {
         var p = AppWindow.Position; var s = AppWindow.Size;
@@ -305,6 +328,7 @@ public sealed partial class MainWindow : Window
     internal async void Quit()
     {
         if (quitting) return; quitting = true;
+        idleReleaseTimer.Stop(); ++searchVersion;
         SaveBounds(); host.Dispose();
         await service.DrainAsync();
         Application.Current.Exit();

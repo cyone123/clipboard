@@ -17,6 +17,18 @@ data class HistorySummary(val id: String, val kind: String, val summary: String?
 
 @Dao
 interface HistoryDao {
+    @Query("SELECT id,kind,substr(text,1,240) AS summary,blobId,mime,width,height,bytes,lastAt,favorite,thumbnail,length(COALESCE(text,'')) AS textLength FROM items WHERE state='active' AND (:kind='' OR kind=:kind) AND (:favorites=0 OR favorite=1) AND (:query='' OR text LIKE :query ESCAPE '\\') ORDER BY lastAt DESC,id DESC LIMIT :limit")
+    fun search(query: String, kind: String, favorites: Boolean, limit: Int): Flow<List<HistorySummary>>
+    @Query("SELECT count(*) FROM items WHERE state='active' AND (:kind='' OR kind=:kind) AND (:favorites=0 OR favorite=1) AND (:query='' OR text LIKE :query ESCAPE '\\')")
+    fun count(query: String, kind: String, favorites: Boolean): Flow<Int>
+    @Query("SELECT count(*) FROM items WHERE state='active'") suspend fun activeCount(): Int
+    @Query("SELECT count(*) FROM items WHERE state='active' AND favorite=1") suspend fun favoriteCount(): Int
+    @Query("SELECT id FROM items WHERE state='active' AND favorite=0 ORDER BY lastAt,id") suspend fun evictable(): List<String>
+    @Query("SELECT id FROM items WHERE state='active' AND favorite=0 AND kind='image' ORDER BY lastAt,id") suspend fun evictableImages(): List<String>
+    @Query("UPDATE items SET state='evicted',text=NULL,blobId=NULL,thumbnail=NULL,compatible=NULL WHERE id=:id AND favorite=0") suspend fun evict(id: String)
+    @Query("UPDATE items SET state='deleted',liveKey=NULL,text=NULL,blobId=NULL,thumbnail=NULL,compatible=NULL,deletedAt=:now WHERE id IN (:ids)") suspend fun delete(ids: List<String>, now: Long)
+    @Query("SELECT id FROM items WHERE state!='deleted'") suspend fun liveIds(): List<String>
+    @Query("UPDATE items SET favorite=:value WHERE id IN (:ids) AND state='active'") suspend fun favorite(ids: List<String>, value: Boolean)
     @Query("SELECT * FROM items WHERE state='active' AND kind='image'") suspend fun images(): List<HistoryEntity>
     @Query("SELECT * FROM items WHERE liveKey = :content LIMIT 1") suspend fun live(content: String): HistoryEntity?
     @Query("SELECT * FROM items WHERE id = :id") suspend fun item(id: String): HistoryEntity?

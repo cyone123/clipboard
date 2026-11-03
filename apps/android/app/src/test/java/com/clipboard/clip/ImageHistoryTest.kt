@@ -105,4 +105,17 @@ class ImageHistoryTest {
         src.delete()
         try { store.import(clipboard.uri(src), 1024); fail("Missing source accepted") } catch (_: UserFacingException) { }
     }
+    @Test fun imageBudgetEvictsOnlyLocalNonFavoritesAndRetainsProtectedOriginal() = runBlocking {
+        val first = repo.saveImage(store.import(clipboard.uri(source("transparent.png")), 1024))
+        repo.favorite(listOf(first.id), true)
+        val other = repo.saveImage(store.import(clipboard.uri(source("static.webp")), 1024))
+        repo.trim(AppConfig(imageBudget = 1)) { db.history().images().sumOf { store.file(it.blobId!!, it.mime!!).length() } }
+        assertEquals("active", repo.item(first.id)!!.state)
+        assertEquals("evicted", repo.item(other.id)!!.state)
+        assertNull(repo.item(other.id)!!.deletedAt)
+        val retained = db.history().images()
+        store.recover(retained.map { store.file(it.blobId!!, it.mime!!).name }.toSet(), retained.mapNotNull { it.thumbnail }.toSet())
+        assertTrue(store.file(first.blobId!!, first.mime!!).exists())
+        assertFalse(store.file(other.blobId!!, other.mime!!).exists())
+    }
 }

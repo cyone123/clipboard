@@ -16,3 +16,4 @@ data class AppConfig(val paused: Boolean = false, val dynamicColor: Boolean = tr
     val queueStart: String = "append", val introduced: Boolean = false)
 class UserFacingException(val notice: String) : Exception()
 const val MAX_TEXT_BYTES = 1024 * 1024
+data class StorageUsage(val items: Int = 0, val favorites: Int = 0, val imageBytes: Long = 0, val favoriteBytes: Long = 0, val queueBytes: Long = 0, val overBudget: Boolean = false)

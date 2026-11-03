@@ -31,7 +31,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [当前版本内存测量基线](docs/windows-memory-baseline-2026-11-02.md)
 - [使用与验收说明](docs/windows-mvp-user-guide.md)
 
-当前 Windows 版本不包含跨端同步或 Android。
+当前 Windows 版本不包含跨端同步；Android 普通模式本地 MVP 正按 P3 计划开发，构建与测试包说明见上方 Android 文档。
 
 ## 测试包
 

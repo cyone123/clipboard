@@ -9,15 +9,23 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.clipboard.clip.domain.*
 import com.clipboard.clip.ui.*
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.activity.viewModels
+import com.clipboard.clip.platform.IncomingShare
+import com.clipboard.clip.platform.SharedContent
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ClipApplication
     private val listener = ClipboardManager.OnPrimaryClipChangedListener { capture(false) }
     private var pendingCapture = false
+    private val model by viewModels<ClipViewModel> { object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = ClipViewModel(app.service) as T
+    } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ClipTheme { ClipScreen(app.service, ::capture) } }
+        setContent { ClipScreen(model, ::capture) }
         if (savedInstanceState == null) receive(intent)
     }
     override fun onStart() { super.onStart(); app.clipboard.listen(listener) }
@@ -28,22 +36,19 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) { capture(pendingCapture); pendingCapture = false }
     }
     private fun receive(intent: Intent) {
-        val sensitive = intent.clipData?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
-        if (intent.action == Intent.ACTION_SEND_MULTIPLE) { app.service.notices.tryEmit("暂时仅支持一次分享一个文本或一张图片"); return }
         if (intent.getBooleanExtra("capture", false)) {
             pendingCapture = true
             if (hasWindowFocus()) { capture(true); pendingCapture = false }
         }
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: return
-            app.service.capture(TextCapture(text, "share:${ContentIdentity.newId()}", sensitive), explicit = true)
-        } else if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
-            @Suppress("DEPRECATION") val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri
-            if (uri != null) app.service.captureImage(ImageCapture(uri, "share:${ContentIdentity.newId()}", sensitive), true)
-            else app.service.notices.tryEmit("分享中没有可读取的图片")
+        when (val content = IncomingShare.parse(intent)) {
+            is SharedContent.Text -> app.service.capture(TextCapture(content.value, "share:${ContentIdentity.newId()}", content.sensitive), true)
+            is SharedContent.Image -> app.service.captureImage(ImageCapture(content.uri, "share:${ContentIdentity.newId()}", content.sensitive), true)
+            is SharedContent.Rejected -> app.service.notices.tryEmit(content.reason)
+            SharedContent.None -> Unit
         }
     }
     private fun capture(explicit: Boolean) {
+        if (!explicit && app.service.config.value.paused) return
         try {
             val clip = app.clipboard.read(hasWindowFocus())
             if (clip == null) { if (explicit) app.service.notices.tryEmit("当前剪贴板不可读取或为空"); return }

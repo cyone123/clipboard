@@ -20,6 +20,9 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 ## 规划
 
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
+- [P3 Android 本地 MVP 分阶段开发计划](docs/android-p3-development-plan.md)
+- [Android 开发与验证记录](docs/android-p3-progress.md)
+- [Android 构建与使用](docs/android-mvp-user-guide.md)
 - [P1 开发计划](docs/windows-p1-development-plan.md)
 - [P2 队列开发与验证记录](docs/windows-p2-progress.md)
 - [自动队列收集与恢复](docs/windows-automatic-queue.md)

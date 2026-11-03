@@ -406,6 +406,8 @@ WebDAV 使用 HTTPS（不允许默认明文 HTTP 到公网），凭证分别存�
 
 P1 的逐次开发范围、验收条件与交付边界见 [Windows P1 分阶段开发计划](windows-p1-development-plan.md)。
 
+P3 的逐次开发范围、任务与验收条件见 [Android P3 分阶段开发计划](android-p3-development-plan.md)。P3 仅交付普通模式本地 MVP；LAN 在 P4、WebDAV 与 Shizuku 增强在 P5 实现。该计划同时明确衔接当前 Windows 实现时不再记录复制次数。
+
 | 阶段 | 重点工作 | 退出标准 |
 | --- | --- | --- |
 | P1：Windows 本地 MVP | C# WinUI 3 浮窗、托盘、SQLite、文本/图片历史、搜索、收藏 | AT-01/02/07/08/09 通过 |

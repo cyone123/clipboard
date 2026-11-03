@@ -32,6 +32,8 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         CollectHotkeyBox.SelectedItem = settings.CollectHotkey;
         NextHotkeyBox.SelectedItem = settings.NextHotkey;
         BackHotkeyBox.SelectedItem = settings.BackHotkey;
+        QueueStartBehaviorBox.SelectedItem = QueueStartBehaviorBox.Items.Cast<ComboBoxItem>()
+            .First(item => item.Tag?.ToString() == settings.QueueStartBehavior);
         CountBox.Value = settings.HistoryLimit; BudgetBox.Value = settings.ImageBudgetMiB;
         SingleBox.Value = settings.SingleImageMiB; ExclusionsBox.Text = settings.Exclusions;
         Loaded += Page_Loaded;
@@ -79,6 +81,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
                 CollectHotkey = CollectHotkeyBox.SelectedItem?.ToString() ?? "Q",
                 NextHotkey = NextHotkeyBox.SelectedItem?.ToString() ?? "J",
                 BackHotkey = BackHotkeyBox.SelectedItem?.ToString() ?? "K",
+                QueueStartBehavior = (QueueStartBehaviorBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Append",
                 HistoryLimit = (int)CountBox.Value,
                 ImageBudgetMiB = (int)BudgetBox.Value,
                 SingleImageMiB = (int)SingleBox.Value,

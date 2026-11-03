@@ -26,7 +26,7 @@ public partial class App : Application
             if (IsSmokeTest)
             {
                 await window.SmokeCheckAsync();
-                await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), "{\"passed\":true,\"checks\":[\"WinUI shell\",\"settings XAML\",\"settings lazy creation and disposal\",\"queue navigation and bindings\",\"queue collection controls\",\"queue cursor and empty state\",\"theme resources\",\"native listener\",\"SQLite\"]}");
+                await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), "{\"passed\":true,\"checks\":[\"WinUI shell\",\"settings XAML\",\"settings lazy creation and disposal\",\"queue navigation and bindings\",\"queue collection controls\",\"automatic collection stop before paste\",\"queue collection preference binding and behavior\",\"queue cursor and empty state\",\"theme resources\",\"native listener\",\"SQLite\"]}");
                 window.Quit();
             }
             else window.ShowPanel();

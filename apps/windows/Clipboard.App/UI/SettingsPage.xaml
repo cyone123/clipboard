@@ -15,6 +15,16 @@
             <ComboBox x:Name="BackHotkeyBox" Header="回退队列一项 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
           </StackPanel></Border>
         </StackPanel>
+        <StackPanel Spacing="10"><TextBlock Text="队列" FontWeight="SemiBold"/>
+          <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="12">
+            <ComboBox x:Name="QueueStartBehaviorBox" Header="队列非空时开始收集" HorizontalAlignment="Stretch">
+              <ComboBoxItem Content="清空队列并新建" Tag="Replace"/>
+              <ComboBoxItem Content="追加到当前队列" Tag="Append"/>
+              <ComboBoxItem Content="每次询问" Tag="Ask"/>
+            </ComboBox>
+            <TextBlock Text="收集中粘贴下一项时，将自动结束收集并粘贴。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          </StackPanel></Border>
+        </StackPanel>
         <StackPanel Spacing="10"><TextBlock Text="历史记录与存储" FontWeight="SemiBold"/>
           <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="14">
             <TextBlock x:Name="UsageText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

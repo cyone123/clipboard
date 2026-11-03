@@ -11,6 +11,7 @@ internal sealed record AppSettings
     public string CollectHotkey { get; init; } = "Q";
     public string NextHotkey { get; init; } = "J";
     public string BackHotkey { get; init; } = "K";
+    public string QueueStartBehavior { get; init; } = "Append";
     public int HistoryLimit { get; init; } = 5000;
     public int ImageBudgetMiB { get; init; } = 1024;
     public int SingleImageMiB { get; init; } = 25;
@@ -31,6 +32,7 @@ internal sealed record AppSettings
         CollectHotkey = ValidLetter(CollectHotkey, "Q"),
         NextHotkey = ValidLetter(NextHotkey, "J"),
         BackHotkey = ValidLetter(BackHotkey, "K"),
+        QueueStartBehavior = QueueStartBehavior is "Replace" or "Ask" ? QueueStartBehavior : "Append",
         Theme = Theme is "Light" or "Dark" ? Theme : "System",
         Exclusions = Exclusions ?? ""
     };

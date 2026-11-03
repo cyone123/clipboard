@@ -142,6 +142,15 @@ internal sealed class HistoryService
         }
         await ChangeQueueAsync(r => r.SetQueueCollecting(collecting, reset));
     }
+    internal async Task<QueuePasteLease?> BeginQueuePasteAsync()
+    {
+        // Closing collection drains copies already admitted, including slow image imports,
+        // before selecting the next snapshot. No new external copy joins this session.
+        if (QueueCollecting) await SetQueueCollectingAsync(false);
+        QueuePasteLease? lease = null;
+        await ChangeQueueAsync(r => lease = r.BeginQueuePaste());
+        return lease;
+    }
     internal async Task ChangeQueueAsync(Action<HistoryRepository> change)
     {
         await MutateAsync(r =>

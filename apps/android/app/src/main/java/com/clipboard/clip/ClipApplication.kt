@@ -15,5 +15,6 @@ class ClipApplication : Application() {
     val database by lazy { ClipDatabase.open(this) }
     val clipboard by lazy { AndroidClipboard(this) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val service by lazy { ClipService(LocalHistoryRepository(database), clipboard, scope, com.clipboard.clip.platform.Diagnostics(this)) }
+    val blobs by lazy { com.clipboard.clip.data.PrivateBlobStore(this) }
+    val service by lazy { ClipService(LocalHistoryRepository(database), clipboard, scope, com.clipboard.clip.platform.Diagnostics(this), blobs) }
 }

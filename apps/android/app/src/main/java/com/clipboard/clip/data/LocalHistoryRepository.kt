@@ -10,6 +10,17 @@ interface HistoryRepository {
     suspend fun item(id: String): HistoryEntity?
 }
 class LocalHistoryRepository(val db: ClipDatabase, private val clock: () -> Long = System::currentTimeMillis) : HistoryRepository {
+    suspend fun saveImage(image: PreparedImage): HistoryEntity = db.withTransaction {
+        val content = "image:${image.hash}"
+        val old = db.history().live(content)
+        val now = clock()
+        val item = HistoryEntity(old?.id ?: ContentIdentity.newId(), content, content, "image", blobId = image.hash,
+            mime = image.mime, width = image.width, height = image.height, bytes = image.bytes,
+            firstAt = old?.firstAt ?: now, lastAt = now, favorite = old?.favorite ?: false,
+            assetId = old?.assetId ?: ContentIdentity.newId(), thumbnail = image.thumbnail)
+        db.history().put(item)
+        item
+    }
     override fun recent() = db.history().recent()
     override suspend fun item(id: String) = db.history().item(id)
     override suspend fun saveText(text: String): HistoryEntity = db.withTransaction {

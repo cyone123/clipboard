@@ -57,5 +57,13 @@ class AndroidClipboard(private val context: Context) : ClipboardCaptureProvider,
             clip.description.extras?.getString(SELF_MARKER) == token ||
                 (lastWrittenTimestamp > 0 && clip.description.timestamp == lastWrittenTimestamp && text == lastWrittenText && android.os.SystemClock.elapsedRealtime() - writtenAt < 5000))
     }
+    fun imageInput(clip: ClipData): ImageCapture? {
+        if (clip.itemCount == 0) return null
+        val uri = clip.getItemAt(0).uri ?: return null
+        if (uri.scheme != "content" || !clip.description.hasMimeType("image/*")) return null
+        return ImageCapture(uri, "clipboard:${clip.description.timestamp}",
+            clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true,
+            clip.description.extras?.getString(SELF_MARKER) == token || uri.authority == "${context.packageName}.images")
+    }
     companion object { const val SELF_MARKER = "com.clipboard.clip.SELF" }
 }

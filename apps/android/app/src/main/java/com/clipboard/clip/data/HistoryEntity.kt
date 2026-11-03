@@ -17,6 +17,7 @@ data class HistorySummary(val id: String, val kind: String, val summary: String?
 
 @Dao
 interface HistoryDao {
+    @Query("SELECT * FROM items WHERE state='active' AND kind='image'") suspend fun images(): List<HistoryEntity>
     @Query("SELECT * FROM items WHERE liveKey = :content LIMIT 1") suspend fun live(content: String): HistoryEntity?
     @Query("SELECT * FROM items WHERE id = :id") suspend fun item(id: String): HistoryEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(item: HistoryEntity)

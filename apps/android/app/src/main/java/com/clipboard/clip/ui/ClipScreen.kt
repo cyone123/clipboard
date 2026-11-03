@@ -16,6 +16,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.clipboard.clip.application.ClipService
 import java.text.SimpleDateFormat
 import java.util.*
+import com.clipboard.clip.data.HistoryEntity
+import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -23,6 +26,9 @@ fun ClipScreen(service: ClipService, capture: (Boolean) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val history by remember(service) { service.repository.recent() }.collectAsStateWithLifecycle(emptyList())
     val snack = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var preview by remember { mutableStateOf<HistoryEntity?>(null) }
+    preview?.let { ContentPreview(it, service) { preview = null } }
     LaunchedEffect(service) { service.notices.collect { snack.showSnackbar(it) } }
     val names = listOf("历史", "队列", "设备")
     val icons = listOf(Icons.Outlined.History, Icons.Outlined.Queue, Icons.Outlined.Devices)
@@ -55,11 +61,15 @@ fun ClipScreen(service: ClipService, capture: (Boolean) -> Unit) {
                     Card(onClick = { service.copy(row.id) }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("文本", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(if (row.kind == "image") "图片" else "文本", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                 Text(SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(row.lastAt)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text(row.summary.orEmpty(), style = MaterialTheme.typography.bodyLarge, maxLines = 5, overflow = TextOverflow.Ellipsis)
-                            Text("${row.textLength} 字符 · 轻点复制", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (row.kind == "image" && row.thumbnail != null) LocalImage(File(service.blobs!!.thumbnails, row.thumbnail), "${row.width} × ${row.height} 图片", Modifier.fillMaxWidth().height(164.dp))
+                            else Text(row.summary.orEmpty(), style = MaterialTheme.typography.bodyLarge, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (row.kind == "image") "${row.width} × ${row.height} · ${formatBytes(row.bytes)}" else "${row.textLength} 字符 · 轻点复制", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                IconButton(onClick = { scope.launch { preview = service.repository.item(row.id) } }) { Icon(Icons.Outlined.OpenInFull, "预览") }
+                            }
                         }
                     }
                 }

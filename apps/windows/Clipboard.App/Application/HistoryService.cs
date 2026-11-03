@@ -155,7 +155,8 @@ internal sealed class HistoryService
     internal Task SetQueueCollectingAsync(bool collecting, bool reset = false)
     {
         if (!collecting) collectionSession = null;
-        return ChangeQueueAsync(r => r.SetQueueCollecting(collecting, reset));
+        return ChangeQueueAsync(r => r.SetQueueCollecting(collecting, reset,
+            automaticStart: Settings.QueueStartBehavior == "Auto"));
     }
     internal async Task<QueuePasteLease?> BeginQueuePasteAsync()
     {

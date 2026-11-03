@@ -36,8 +36,8 @@
           </Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <ToggleButton x:Name="HistoryTab" Content="历史" IsChecked="True" Click="HistoryTab_Click" />
-            <ToggleButton x:Name="QueueTab" Content="队列" Click="QueueTab_Click" />
             <ToggleButton x:Name="FavoritesTab" Content="收藏" Click="FavoritesTab_Click" />
+            <ToggleButton x:Name="QueueTab" Content="队列" Click="QueueTab_Click" />
           </StackPanel>
           <ComboBox x:Name="TypeFilter" Grid.Column="1" SelectedIndex="0" SelectionChanged="Filter_Changed" MinWidth="100" AutomationProperties.Name="内容类型">
             <ComboBoxItem Content="全部类型" Tag="" />

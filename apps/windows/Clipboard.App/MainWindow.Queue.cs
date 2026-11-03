@@ -51,6 +51,7 @@ public sealed partial class MainWindow
         var state = result.State;
         QueueStatus.Text = state.Collecting ? "正在收集" : state.Busy ? "正在请求粘贴" : state.State == "Completed" ? "队列已完成" : state.Count == 0 ? "队列为空" : "待粘贴";
         CollectButton.Content = state.Collecting ? "结束收集" : "开始收集";
+        CollectButton.Visibility = service.Settings.QueueCollectionMode == "Automatic" ? Visibility.Collapsed : Visibility.Visible;
         QueueProgress.Text = $"已触发 {state.Cursor} / {state.Count} 项。" + (state.Collecting ? "粘贴下一项时将自动结束收集。" : "");
         QueueEmpty.Visibility = state.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         RestoreQueueButton.Visibility = state.HasPrevious ? Visibility.Visible : Visibility.Collapsed;
@@ -225,12 +226,12 @@ public sealed partial class MainWindow
         var savedSettings = service.Settings;
         try
         {
-            foreach (var behavior in new[] { "Replace", "Append", "Ask" })
+            foreach (var behavior in new[] { "Auto", "Replace", "Append", "Ask" })
             {
                 await service.SaveSettingsAsync(savedSettings with { QueueStartBehavior = behavior, Paused = false });
                 OpenSettings();
                 var box = settingsPage?.FindName("QueueStartBehaviorBox") as ComboBox;
-                if (box?.Items.Count != 3 || (box.SelectedItem as ComboBoxItem)?.Tag?.ToString() != behavior)
+                if (box?.Items.Count != 4 || (box.SelectedItem as ComboBoxItem)?.Tag?.ToString() != behavior)
                     throw new InvalidOperationException("Queue collection preference binding failed");
                 CloseSettings(restoreFocus: false);
                 if (behavior == "Ask") continue; // The interactive confirmation is not automated.

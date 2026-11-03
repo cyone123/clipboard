@@ -127,9 +127,9 @@ internal static class PasteQueueChecks
         var defaults = AppSettings.Load("{\"Hotkey\":\"X\"}");
         check(defaults.Hotkey == "X" && defaults.CollectHotkey == "Q" && defaults.NextHotkey == "J" && defaults.BackHotkey == "K",
             "legacy preferences acquire configurable queue hotkey defaults");
-        check(defaults.QueueStartBehavior == "Append" && AppSettings.Load("{\"QueueStartBehavior\":\"invalid\"}").QueueStartBehavior == "Append",
-            "legacy or invalid queue collection preference defaults to appending without a prompt");
-        foreach (var behavior in new[] { "Replace", "Append", "Ask" })
+        check(defaults.QueueStartBehavior == "Auto" && AppSettings.Load("{\"QueueStartBehavior\":\"invalid\"}").QueueStartBehavior == "Auto",
+            "legacy or invalid queue collection preference defaults to automatic selection without a prompt");
+        foreach (var behavior in new[] { "Auto", "Replace", "Append", "Ask" })
         {
             var settings = new AppSettings { QueueStartBehavior = behavior };
             migrated.SetSetting("preferences", settings.Serialize());

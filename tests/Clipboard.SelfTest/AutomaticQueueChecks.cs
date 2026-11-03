@@ -52,6 +52,32 @@ internal static class AutomaticQueueChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        check(AppSettings.Load(null).QueueStartBehavior == "Auto"
+            && AppSettings.Load("{}").QueueStartBehavior == "Auto"
+            && (new AppSettings { QueueStartBehavior = "Append" }).Validate().QueueStartBehavior == "Append",
+            "manual start defaults to Auto while preserving explicit existing preferences");
+        await using (var context = new Context(settings: new AppSettings()))
+        {
+            var emptySession = context.Repository.GetQueueState().Session;
+            await context.Service.SetQueueCollectingAsync(true);
+            check(context.Repository.GetQueueState() is { Count: 0, Cursor: 0, Collecting: true }
+                && context.Repository.GetQueueState().Session != emptySession, "Auto manual start creates a fresh empty queue");
+            await context.Copy("A", 0); await context.Copy("B", 1);
+            await context.Consume();
+            var pending = context.Repository.GetQueueState();
+            await context.Service.SetQueueCollectingAsync(true);
+            check(context.Repository.GetQueueState() is { Count: 2, Cursor: 1, Collecting: true }
+                && context.Repository.GetQueueState().Session == pending.Session, "Auto manual start preserves pending entries and consumption cursor");
+            await context.Consume(false);
+            await context.Service.SetQueueCollectingAsync(true);
+            check(context.Repository.GetQueueState().Session == pending.Session, "failed paste leaves pending content for Auto start to append");
+            await context.Consume();
+            await context.Service.SetQueueCollectingAsync(true);
+            check(context.Repository.GetQueueState() is { Count: 0, Cursor: 0, Collecting: true }
+                && context.Repository.GetQueueState().Session != pending.Session, "Auto manual start replaces a fully triggered queue");
+            await context.Copy("A", 2);
+            check(context.Titles.SequenceEqual(new[] { "A" }), "fresh manual queue accepts content consumed in the previous queue");
+        }
         check(new AppSettings().QueueCollectionMode == "Manual" && new AppSettings().AutoQueueIntervalSeconds == 30,
             "automatic queues are opt-in with a 30-second default interval");
         var invalid = AppSettings.Load("{\"QueueCollectionMode\":\"invalid\",\"AutoQueueIntervalSeconds\":0}");

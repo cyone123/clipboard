@@ -50,9 +50,10 @@ internal sealed partial class HistoryRepository
     private static void RequireEditable(PasteQueueState state)
     { if (state.Busy) throw new InvalidOperationException("正在请求粘贴，请稍后操作。"); }
 
-    internal void SetQueueCollecting(bool collecting, bool reset = false) => QueueTransaction((db, tx, state) =>
+    internal void SetQueueCollecting(bool collecting, bool reset = false, bool automaticStart = false) => QueueTransaction((db, tx, state) =>
     {
         RequireEditable(state);
+        reset |= collecting && automaticStart && state.Cursor >= state.Count;
         if (reset) QueueCommand(db, tx, "DELETE FROM queue_entries; DELETE FROM previous_queue_entries; DELETE FROM previous_queue; UPDATE paste_queue SET session=$session,cursor=0 WHERE singleton=1", ("$session", Guid.NewGuid().ToString("N")));
         var count = reset ? 0 : state.Count; var cursor = reset ? 0 : state.Cursor;
         QueueCommand(db, tx, "UPDATE paste_queue SET state=$state,revision=revision+1 WHERE singleton=1",

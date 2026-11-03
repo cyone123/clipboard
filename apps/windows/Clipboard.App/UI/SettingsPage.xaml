@@ -9,7 +9,11 @@
             <ToggleSwitch x:Name="PausedToggle" Header="暂停捕获" OffContent="自动保存复制内容" OnContent="已暂停保存新内容"/>
             <ComboBox x:Name="ThemeBox" Header="外观" HorizontalAlignment="Stretch"><ComboBoxItem Content="跟随系统" Tag="System"/><ComboBoxItem Content="浅色" Tag="Light"/><ComboBoxItem Content="深色" Tag="Dark"/></ComboBox>
             <ToggleSwitch x:Name="EffectsToggle" Header="半透明背景效果" OffContent="关闭" OnContent="开启"/>
-            <ComboBox x:Name="HotkeyBox" Header="打开面板快捷键 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
+          </StackPanel></Border>
+        </StackPanel>
+        <StackPanel Spacing="10"><TextBlock Text="快捷键" FontWeight="SemiBold"/>
+          <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="16">
+            <ComboBox x:Name="HotkeyBox" Header="打开面板 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
             <ComboBox x:Name="CollectHotkeyBox" Header="开始 / 结束队列收集 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
             <ComboBox x:Name="NextHotkeyBox" Header="粘贴队列下一项 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
             <ComboBox x:Name="BackHotkeyBox" Header="回退队列一项 · Ctrl + Alt +" HorizontalAlignment="Stretch"/>
@@ -22,13 +26,19 @@
               <ComboBoxItem Content="自动收集" Tag="Automatic"/>
             </ComboBox>
             <NumberBox x:Name="AutoQueueIntervalBox" Header="自动收集间隔（秒）" Minimum="1" Maximum="86400" Value="30" SpinButtonPlacementMode="Compact" Visibility="Collapsed"/>
-            <ComboBox x:Name="QueueStartBehaviorBox" Header="手动开始收集时，队列非空的处理" HorizontalAlignment="Stretch">
+            <ComboBox x:Name="QueueStartBehaviorBox" Header="开始收集时，队列非空的处理" HorizontalAlignment="Stretch">
+              <ComboBoxItem Tag="Auto" AutomationProperties.Name="自动">
+                <StackPanel Orientation="Horizontal" Spacing="8" ToolTipService.ToolTip="开始收集时，队列中还有未触发粘贴的内容则追加，并保留消费进度；队列为空或全部已触发粘贴时，新建队列。">
+                  <TextBlock Text="自动" VerticalAlignment="Center"/>
+                  <FontIcon Glyph="&#xE946;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.Name="自动处理规则说明"/>
+                </StackPanel>
+              </ComboBoxItem>
               <ComboBoxItem Content="清空队列并新建" Tag="Replace"/>
               <ComboBoxItem Content="追加到当前队列" Tag="Append"/>
               <ComboBoxItem Content="每次询问" Tag="Ask"/>
             </ComboBox>
-            <TextBlock Text="收集中粘贴下一项时，将自动结束收集并粘贴。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-            <TextBlock Text="自动收集按相邻复制的间隔分组，超时后再次复制会新建队列；可在队列页恢复上一队列。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <TextBlock x:Name="ManualQueueHelp" Text="收集中粘贴下一项时，将自动结束收集并粘贴。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <TextBlock x:Name="AutomaticQueueHelp" Text="自动收集按相邻复制的间隔分组，超时后再次复制会新建队列；可在队列页恢复上一队列。" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           </StackPanel></Border>
         </StackPanel>
         <StackPanel Spacing="10"><TextBlock Text="历史记录与存储" FontWeight="SemiBold"/>

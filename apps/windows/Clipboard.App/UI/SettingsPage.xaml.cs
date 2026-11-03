@@ -52,8 +52,11 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     internal void FocusBack() { if (!IsDisposed) BackButton.Focus(FocusState.Programmatic); }
     private void QueueCollectionMode_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (AutoQueueIntervalBox is not null) AutoQueueIntervalBox.Visibility =
-            (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic" ? Visibility.Visible : Visibility.Collapsed;
+        var automatic = (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic";
+        if (AutoQueueIntervalBox is not null) AutoQueueIntervalBox.Visibility = automatic ? Visibility.Visible : Visibility.Collapsed;
+        if (QueueStartBehaviorBox is not null) QueueStartBehaviorBox.Visibility = automatic ? Visibility.Collapsed : Visibility.Visible;
+        if (ManualQueueHelp is not null) ManualQueueHelp.Visibility = automatic ? Visibility.Collapsed : Visibility.Visible;
+        if (AutomaticQueueHelp is not null) AutomaticQueueHelp.Visibility = automatic ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task UpdateUsageAsync()
@@ -92,7 +95,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
                 CollectHotkey = CollectHotkeyBox.SelectedItem?.ToString() ?? "Q",
                 NextHotkey = NextHotkeyBox.SelectedItem?.ToString() ?? "J",
                 BackHotkey = BackHotkeyBox.SelectedItem?.ToString() ?? "K",
-                QueueStartBehavior = (QueueStartBehaviorBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Append",
+                QueueStartBehavior = (QueueStartBehaviorBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Auto",
                 QueueCollectionMode = automatic ? "Automatic" : "Manual",
                 AutoQueueIntervalSeconds = double.IsFinite(AutoQueueIntervalBox.Value) ? (int)AutoQueueIntervalBox.Value : current.Settings.AutoQueueIntervalSeconds,
                 HistoryLimit = (int)CountBox.Value,

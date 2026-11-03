@@ -11,7 +11,7 @@ internal sealed record AppSettings
     public string CollectHotkey { get; init; } = "Q";
     public string NextHotkey { get; init; } = "J";
     public string BackHotkey { get; init; } = "K";
-    public string QueueStartBehavior { get; init; } = "Append";
+    public string QueueStartBehavior { get; init; } = "Auto";
     public string QueueCollectionMode { get; init; } = "Manual";
     public int AutoQueueIntervalSeconds { get; init; } = 30;
     public int HistoryLimit { get; init; } = 5000;
@@ -34,7 +34,7 @@ internal sealed record AppSettings
         CollectHotkey = ValidLetter(CollectHotkey, "Q"),
         NextHotkey = ValidLetter(NextHotkey, "J"),
         BackHotkey = ValidLetter(BackHotkey, "K"),
-        QueueStartBehavior = QueueStartBehavior is "Replace" or "Ask" ? QueueStartBehavior : "Append",
+        QueueStartBehavior = QueueStartBehavior is "Replace" or "Append" or "Ask" ? QueueStartBehavior : "Auto",
         QueueCollectionMode = QueueCollectionMode == "Automatic" ? "Automatic" : "Manual",
         AutoQueueIntervalSeconds = Math.Clamp(AutoQueueIntervalSeconds, 1, 86400),
         Theme = Theme is "Light" or "Dark" ? Theme : "System",

@@ -48,13 +48,13 @@ public sealed partial class MainWindow : Window
         host = new Native(this);
         AppWindow.Resize(new SizeInt32((int)(480 * host.Scale), (int)(680 * host.Scale)));
         host.RememberTarget();
-        clipboard = new ClipboardAccess(host.Hwnd);
-        service = new HistoryService(clipboard, new HistoryRepository());
+        clipboard = new ClipboardAccess(host.Hwnd, Native.ClipboardSource);
+        service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
         thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
         var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
         ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
-        service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (AppWindow.IsVisible && !quitting) await RefreshAsync(); });
+        service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (quitting) return; host.UpdateTray(); if (AppWindow.IsVisible) await RefreshAsync(); });
         service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
         host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
         Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };

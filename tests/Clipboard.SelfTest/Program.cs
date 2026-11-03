@@ -1,5 +1,11 @@
 using Clip;
 
+if (args.Contains("--native-clipboard-test"))
+{
+    NativeClipboardChecks.Run();
+    return;
+}
+
 var directory = Path.Combine(Path.GetTempPath(), "ClipSelfTest", Guid.NewGuid().ToString("N"));
 var repository = new HistoryRepository(directory);
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine("PASS " + message); }
@@ -88,6 +94,7 @@ images.CollectOrphans(new HashSet<string>());
 Check(!File.Exists(images.OriginalPath(imported.Hash)) && !File.Exists(images.ThumbnailPath(imported.Hash)), "orphan collection reclaims originals and derived caches");
 await CaptureQueueChecks.RunAsync(Check);
 await PasteQueueChecks.RunAsync(Check);
+await AutomaticQueueChecks.RunAsync(Check);
 PasteInputChecks.Run(Check);
 var thumbnailCache = new BoundedLruCache<string, object>(2, 10);
 var cachedA = new object(); var cachedB = new object();

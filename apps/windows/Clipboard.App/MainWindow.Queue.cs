@@ -53,6 +53,7 @@ public sealed partial class MainWindow
         CollectButton.Content = state.Collecting ? "结束收集" : "开始收集";
         QueueProgress.Text = $"已触发 {state.Cursor} / {state.Count} 项。" + (state.Collecting ? "粘贴下一项时将自动结束收集。" : "");
         QueueEmpty.Visibility = state.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RestoreQueueButton.Visibility = state.HasPrevious ? Visibility.Visible : Visibility.Collapsed;
         QueueList.CanDragItems = QueueList.CanReorderItems = !state.Busy && !queueOperation;
     }
     private async Task<bool> QueueActionAsync(Action<HistoryRepository> action)
@@ -122,7 +123,7 @@ public sealed partial class MainWindow
         {
             var dialog = new ContentDialog
             {
-                XamlRoot = Root.XamlRoot, Title = "清空队列？", Content = "将移除全部队列条目并结束收集。历史记录不受影响。",
+                XamlRoot = Root.XamlRoot, Title = "清空队列？", Content = "将清空当前队列和上一队列恢复记录，并结束收集。清空后无法恢复队列，历史记录不受影响。",
                 PrimaryButtonText = "清空", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
             };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -132,6 +133,8 @@ public sealed partial class MainWindow
         host.UpdateTray();
     }
     internal async void BackQueue() => await QueueActionAsync(r => r.BackQueue());
+    private async void RestorePreviousQueue_Click(object sender, RoutedEventArgs e) =>
+        await QueueActionAsync(r => r.RestorePreviousQueue());
     private async void QueueRemove_Click(object sender, RoutedEventArgs e)
     { if ((sender as FrameworkElement)?.Tag is string id) await QueueActionAsync(r => r.RemoveQueueEntry(id)); }
     private async void QueueUp_Click(object sender, RoutedEventArgs e) => await MoveQueueAsync(sender, -1);
@@ -189,7 +192,7 @@ public sealed partial class MainWindow
         catch (Exception ex) { Diagnostics.Log("queue-paste", ex); ShowPanel(); ShowStatus("队列粘贴失败，游标未推进。请检查内容后重试。"); }
         finally
         {
-            try { if (lease is not null) await service.ChangeQueueAsync(r => r.FinishQueuePaste(lease, triggered)); }
+            try { if (lease is not null) await service.FinishQueuePasteAsync(lease, triggered); }
             catch (Exception ex) { Diagnostics.Log("queue-cursor", ex); ShowPanel(); ShowStatus("队列进度保存失败。请重新启动应用并确认游标后重试。"); }
             pasting = false;
             await RefreshAsync();
@@ -211,7 +214,7 @@ public sealed partial class MainWindow
         var lease = await service.BeginQueuePasteAsync();
         if (lease?.Item.Text != item.Text || QueueCollecting || service.Repository.GetQueueState().State != "Pasting")
             throw new InvalidOperationException("Automatic end of collection before paste failed");
-        await service.ChangeQueueAsync(r => r.FinishQueuePaste(lease!, true));
+        await service.FinishQueuePasteAsync(lease!, true);
         await RefreshQueueAsync();
         if (!QueueProgress.Text.Contains("1 / 2") || queueRows.First().Progress != "已触发")
             throw new InvalidOperationException("Queue cursor binding failed");
@@ -240,9 +243,34 @@ public sealed partial class MainWindow
                 var next = await service.BeginQueuePasteAsync();
                 if (QueueCollecting || (next is not null) != (expectedCount > 0))
                     throw new InvalidOperationException("Automatic collection stop with empty or appended queue failed");
-                if (next is not null) await service.ChangeQueueAsync(r => r.FinishQueuePaste(next, false));
+                if (next is not null) await service.FinishQueuePasteAsync(next, false);
                 await service.ChangeQueueAsync(r => r.ClearQueue());
             }
+            await service.SaveSettingsAsync(savedSettings with { QueueCollectionMode = "Automatic", AutoQueueIntervalSeconds = 30 });
+            OpenSettings();
+            var modeBox = settingsPage?.FindName("QueueCollectionModeBox") as ComboBox;
+            var intervalBox = settingsPage?.FindName("AutoQueueIntervalBox") as NumberBox;
+            if (modeBox?.SelectedIndex != 1 || intervalBox?.Visibility != Visibility.Visible || intervalBox.Value != 30)
+                throw new InvalidOperationException("Automatic queue settings binding failed");
+            modeBox.SelectedIndex = 0;
+            if (intervalBox.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Manual mode interval visibility failed");
+            CloseSettings(restoreFocus: false);
+            await service.ChangeQueueAsync(r =>
+            {
+                r.ClearQueue();
+                r.Upsert("text:" + HistoryRepository.Hash(System.Text.Encoding.UTF8.GetBytes("previous")), "text", "previous",
+                    null, null, 0, 0, 0, null, "original", null, automatic: new(0, 30));
+                r.Upsert("text:" + HistoryRepository.Hash(System.Text.Encoding.UTF8.GetBytes("current")), "text", "current",
+                    null, null, 0, 0, 0, null, "original", null, automatic: new(31000, 30));
+            });
+            await RefreshQueueAsync();
+            if (RestoreQueueButton.Visibility != Visibility.Visible || queueRows.Single().Title != "current")
+                throw new InvalidOperationException("Previous queue recovery entry failed");
+            await service.RestorePreviousQueueAsync();
+            await RefreshQueueAsync();
+            if (RestoreQueueButton.Visibility != Visibility.Collapsed || queueRows.Single().Title != "previous")
+                throw new InvalidOperationException("Previous queue restore binding failed");
+            await service.ChangeQueueAsync(r => r.ClearQueue());
         }
         finally { CloseSettings(restoreFocus: false); await service.SaveSettingsAsync(savedSettings); }
         SetQueueVisible(false);

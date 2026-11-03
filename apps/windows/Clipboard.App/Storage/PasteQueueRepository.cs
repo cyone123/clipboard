@@ -8,9 +8,9 @@ internal sealed partial class HistoryRepository
     private static PasteQueueState ReadQueue(SqliteConnection db, SqliteTransaction? tx = null)
     {
         using var cmd = db.CreateCommand(); cmd.Transaction = tx;
-        cmd.CommandText = "SELECT session,state,cursor,revision,(SELECT count(*) FROM queue_entries) FROM paste_queue WHERE singleton=1";
+        cmd.CommandText = "SELECT session,state,cursor,revision,(SELECT count(*) FROM queue_entries),EXISTS(SELECT 1 FROM previous_queue) FROM paste_queue WHERE singleton=1";
         using var r = cmd.ExecuteReader(); r.Read();
-        return new(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3), r.GetInt32(4));
+        return new(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3), r.GetInt32(4), r.GetBoolean(5));
     }
     internal PasteQueueState GetQueueState()
     { lock (gate) { using var db = Open(); return ReadQueue(db); } }
@@ -18,17 +18,18 @@ internal sealed partial class HistoryRepository
     {
         lock (gate) return (GetQueueState(), GetQueueRows());
     }
-    internal (int Count, long ImageBytes) QueueStatistics()
+    internal (int Count, long ImageBytes, int PreviousCount) QueueStatistics()
     {
         lock (gate)
         {
             using var db = Open(); using var cmd = db.CreateCommand();
             cmd.CommandText = """
-                SELECT (SELECT count(*) FROM queue_entries),coalesce(sum(bytes),0)
+                SELECT (SELECT count(*) FROM queue_entries),coalesce(sum(bytes),0),(SELECT count(*) FROM previous_queue_entries)
                 FROM (SELECT blob_id,max(json_extract(snapshot,'$.Bytes')) AS bytes
-                  FROM queue_entries WHERE blob_id IS NOT NULL GROUP BY blob_id)
+                  FROM (SELECT blob_id,snapshot FROM queue_entries UNION ALL SELECT blob_id,snapshot FROM previous_queue_entries)
+                  WHERE blob_id IS NOT NULL GROUP BY blob_id)
                 """;
-            using var r = cmd.ExecuteReader(); r.Read(); return (r.GetInt32(0), r.GetInt64(1));
+            using var r = cmd.ExecuteReader(); r.Read(); return (r.GetInt32(0), r.GetInt64(1), r.GetInt32(2));
         }
     }
 
@@ -52,7 +53,7 @@ internal sealed partial class HistoryRepository
     internal void SetQueueCollecting(bool collecting, bool reset = false) => QueueTransaction((db, tx, state) =>
     {
         RequireEditable(state);
-        if (reset) QueueCommand(db, tx, "DELETE FROM queue_entries; UPDATE paste_queue SET session=$session,cursor=0 WHERE singleton=1", ("$session", Guid.NewGuid().ToString("N")));
+        if (reset) QueueCommand(db, tx, "DELETE FROM queue_entries; DELETE FROM previous_queue_entries; DELETE FROM previous_queue; UPDATE paste_queue SET session=$session,cursor=0 WHERE singleton=1", ("$session", Guid.NewGuid().ToString("N")));
         var count = reset ? 0 : state.Count; var cursor = reset ? 0 : state.Cursor;
         QueueCommand(db, tx, "UPDATE paste_queue SET state=$state,revision=revision+1 WHERE singleton=1",
             ("$state", collecting ? "Collecting" : count == 0 ? "Idle" : cursor >= count ? "Completed" : "Ready"));
@@ -74,6 +75,62 @@ internal sealed partial class HistoryRepository
         if (Convert.ToInt32(cmd.ExecuteScalar()) > 0) return;
         InsertQueueEntry(db, tx, item, state.Count);
         QueueCommand(db, tx, "UPDATE paste_queue SET revision=revision+1 WHERE singleton=1");
+    }
+
+    internal void ResetAutomaticGrouping()
+    { lock (gate) lastAutomaticCopyAt = null; }
+    internal bool TakeQueueCleanupRequest()
+    { lock (gate) { var requested = queueCleanupRequested; queueCleanupRequested = false; return requested; } }
+
+    private bool AppendAutomatic(SqliteConnection db, SqliteTransaction tx, HistoryItem item, AutomaticQueueCapture capture)
+    {
+        var state = ReadQueue(db, tx); RequireEditable(state);
+        var cleanup = false;
+        if (lastAutomaticCopyAt is { } last && capture.CopiedAtMilliseconds - last > capture.IntervalSeconds * 1000L)
+        {
+            cleanup = state.HasPrevious;
+            // Replace only on a successful copy, in the same transaction as its history record.
+            // Keep exactly one previous snapshot; an empty current queue does not erase recovery.
+            if (state.Count > 0)
+                QueueCommand(db, tx, """
+                    DELETE FROM previous_queue_entries; DELETE FROM previous_queue;
+                    INSERT INTO previous_queue VALUES(1,$cursor);
+                    INSERT INTO previous_queue_entries SELECT * FROM queue_entries;
+                    """, ("$cursor", state.Cursor));
+            QueueCommand(db, tx, "DELETE FROM queue_entries; UPDATE paste_queue SET session=$session,cursor=0 WHERE singleton=1",
+                ("$session", Guid.NewGuid().ToString("N")));
+            state = ReadQueue(db, tx);
+        }
+        using var cmd = db.CreateCommand(); cmd.Transaction = tx;
+        // Automatic mode deduplicates only the unconsumed suffix; manual collection is unchanged.
+        cmd.CommandText = "SELECT count(*) FROM queue_entries WHERE content_id=$content AND position >= $cursor";
+        cmd.Parameters.AddWithValue("$content", item.ContentId); cmd.Parameters.AddWithValue("$cursor", state.Cursor);
+        if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) InsertQueueEntry(db, tx, item, state.Count);
+        QueueCommand(db, tx, "UPDATE paste_queue SET state='Collecting',revision=revision+1 WHERE singleton=1");
+        return cleanup;
+    }
+
+    internal bool RestorePreviousQueue()
+    {
+        lock (gate)
+        {
+            var restored = QueueTransaction((db, tx, state) =>
+            {
+                RequireEditable(state);
+                if (!state.HasPrevious) return false;
+                QueueCommand(db, tx, """
+                    DELETE FROM queue_entries;
+                    INSERT INTO queue_entries SELECT * FROM previous_queue_entries;
+                    UPDATE paste_queue SET session=$session,cursor=(SELECT cursor FROM previous_queue),
+                      state=CASE WHEN (SELECT cursor FROM previous_queue)>=(SELECT count(*) FROM queue_entries) THEN 'Completed' ELSE 'Ready' END,
+                      revision=revision+1 WHERE singleton=1;
+                    DELETE FROM previous_queue_entries; DELETE FROM previous_queue;
+                    """, ("$session", Guid.NewGuid().ToString("N")));
+                return true;
+            });
+            if (restored) lastAutomaticCopyAt = null;
+            return restored;
+        }
     }
 
     internal void AddToQueue(IEnumerable<string> itemIds) => QueueTransaction((db, tx, state) =>
@@ -143,12 +200,19 @@ internal sealed partial class HistoryRepository
             ("$cursor", cursor), ("$state", state.Collecting ? "Collecting" : count == 0 ? "Idle" : cursor >= count ? "Completed" : "Ready"));
         return true;
     });
-    internal void ClearQueue() => QueueTransaction((db, tx, state) =>
+    internal void ClearQueue()
     {
-        RequireEditable(state);
-        QueueCommand(db, tx, "DELETE FROM queue_entries; UPDATE paste_queue SET session=$session,state='Idle',cursor=0,revision=revision+1 WHERE singleton=1", ("$session", Guid.NewGuid().ToString("N")));
-        return true;
-    });
+        lock (gate)
+        {
+            QueueTransaction((db, tx, state) =>
+            {
+                RequireEditable(state);
+                QueueCommand(db, tx, "DELETE FROM queue_entries; DELETE FROM previous_queue_entries; DELETE FROM previous_queue; UPDATE paste_queue SET session=$session,state='Idle',cursor=0,revision=revision+1 WHERE singleton=1", ("$session", Guid.NewGuid().ToString("N")));
+                return true;
+            });
+            lastAutomaticCopyAt = null;
+        }
+    }
     internal void BackQueue() => QueueTransaction((db, tx, state) =>
     {
         RequireEditable(state);

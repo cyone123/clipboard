@@ -4,23 +4,27 @@ using System.Text;
 
 namespace Clip;
 
-internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboardWriter
+internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Path)> getSource) : IClipboardCapture, IClipboardWriter
 {
     private readonly uint marker = RegisterClipboardFormat("Clip.Desktop.OwnWrite");
     private readonly string token = Guid.NewGuid().ToString("N");
     private uint ownSequence;
-    private long ownWrittenAt;
-    internal int MaxImageBytes { get; set; } = ImageStore.MaxBytes;
+    public int MaxImageBytes { get; set; } = ImageStore.MaxBytes;
     internal static uint Sequence => GetClipboardSequenceNumber();
+    public uint CurrentSequence => Sequence;
     public ClipboardPayload? Read(int maxPayloadBytes)
     {
         if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
+            // CloseClipboard and Windows format synthesis may advance the sequence
+            // after SetClipboardData. Our own HWND remains the clipboard owner, so
+            // don't require an exact pre-close sequence match for these notifications.
+            if (GetClipboardOwner() == hwnd) return null;
             var seq = Sequence;
             var stamp = ReadBytes(marker, 256);
-            if (seq == ownSequence && Environment.TickCount64 - ownWrittenAt < 5000 && stamp is not null && Encoding.Unicode.GetString(stamp).TrimEnd('\0') == token) return null;
-            var source = Native.ClipboardSource();
+            if (seq == ownSequence && stamp is not null && Encoding.Unicode.GetString(stamp).TrimEnd('\0') == token) return null;
+            var source = getSource();
             ClipboardPayload Payload(string? text, byte[]? image = null, string? format = null) => new(seq, text, image, format, source.Name, source.Path);
             foreach (var name in new[] { "PNG", "image/png", "JFIF", "JPEG", "image/jpeg", "WebP", "image/webp" })
             {
@@ -47,7 +51,7 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
             if (!EmptyClipboard()) throw new Win32Exception();
             Put(RegisterClipboardFormat("PNG"), png); Put(17, dib);
             Put(marker, Encoding.Unicode.GetBytes(token + '\0'));
-            ownSequence = Sequence; ownWrittenAt = Environment.TickCount64;
+            ownSequence = Sequence;
         }
         finally { CloseClipboard(); }
     }
@@ -82,7 +86,7 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
         {
             if (!EmptyClipboard()) throw new Win32Exception();
             Put(13, Encoding.Unicode.GetBytes(text + '\0')); Put(marker, Encoding.Unicode.GetBytes(token + '\0'));
-            ownSequence = Sequence; ownWrittenAt = Environment.TickCount64;
+            ownSequence = Sequence;
         }
         finally { CloseClipboard(); }
     }
@@ -107,6 +111,7 @@ internal sealed class ClipboardAccess(nint hwnd) : IClipboardCapture, IClipboard
     [DllImport("user32.dll")] private static extern bool CloseClipboard();
     [DllImport("user32.dll")] private static extern bool EmptyClipboard();
     [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
+    [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
     [DllImport("user32.dll")] private static extern nint SetClipboardData(uint format, nint memory);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();

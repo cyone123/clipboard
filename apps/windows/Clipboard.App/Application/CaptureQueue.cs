@@ -6,12 +6,37 @@ internal sealed class CaptureQueueFullException : Exception { }
 // Decode/encode scratch buffers are separate and only one processor can allocate them.
 internal sealed class CaptureQueue(Func<ClipboardPayload, Task> process, int maxEntries = 8, int maxBytes = 192 * 1024 * 1024)
 {
-    private sealed class Work(ClipboardPayload payload, long bytes)
+    private sealed class Work(ClipboardPayload? payload, long bytes, Func<Task>? operation = null)
     {
         internal ClipboardPayload? Payload = payload;
         internal readonly long Bytes = bytes;
+        internal readonly Func<Task>? Operation = operation;
         internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
+
+    // Commands share FIFO ordering with copies. They do not retain clipboard data or
+    // consume the bounded payload budget, and may serve as a fence for a paste lease.
+    internal Task RunAsync(Func<Task> operation)
+    {
+        lock (gate)
+        {
+            if (stopped) throw new OperationCanceledException("Capture queue stopped");
+            var work = new Work(null, 0, operation);
+            pending.Enqueue(work); worker ??= Task.Run(ConsumeAsync);
+            return work.Completion.Task;
+        }
+    }
+
+    internal async Task<IDisposable> PauseAfterPendingAsync()
+    {
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = RunAsync(async () => { ready.SetResult(); await release.Task.ConfigureAwait(false); });
+        await ready.Task.ConfigureAwait(false);
+        return new Pause(release);
+    }
+    private sealed class Pause(TaskCompletionSource release) : IDisposable
+    { public void Dispose() => release.TrySetResult(); }
     private readonly object gate = new();
     private readonly Queue<Work> pending = new();
     private int entries;
@@ -49,12 +74,16 @@ internal sealed class CaptureQueue(Func<ClipboardPayload, Task> process, int max
                 if (!pending.TryDequeue(out work!)) { worker = null; return; }
             }
             Exception? error = null;
-            try { await process(work.Payload!).ConfigureAwait(false); }
+            try
+            {
+                if (work.Operation is not null) await work.Operation().ConfigureAwait(false);
+                else await process(work.Payload!).ConfigureAwait(false);
+            }
             catch (Exception ex) { error = ex; }
             finally
             {
                 work.Payload = null;
-                lock (gate) { entries--; bytes -= work.Bytes; }
+                if (work.Operation is null) lock (gate) { entries--; bytes -= work.Bytes; }
             }
             if (error is null) work.Completion.TrySetResult();
             else work.Completion.TrySetException(error);

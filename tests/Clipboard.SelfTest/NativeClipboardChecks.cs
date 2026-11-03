@@ -1,0 +1,115 @@
+using Clip;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+// Opt-in, separate process. A private noninteractive window station has its own
+// clipboard: these tests never open the user's interactive clipboard or send input.
+internal static class NativeClipboardChecks
+{
+    internal static void Run()
+    {
+        var originalStation = GetProcessWindowStation();
+        var originalDesktop = GetThreadDesktop(GetCurrentThreadId());
+        var station = CreateWindowStation("ClipClipboardTest_" + Guid.NewGuid().ToString("N"), 0, 0x000F037F, 0);
+        if (station == 0 || station == originalStation) throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot isolate the clipboard test");
+        nint desktop = 0, first = 0, second = 0;
+        try
+        {
+            Require(SetProcessWindowStation(station));
+            desktop = CreateDesktop("ClipTest", null, 0, 0, 0x000F01FF, 0);
+            Require(desktop != 0 && SetThreadDesktop(desktop));
+            first = CreateWindowEx(0, "STATIC", "Clip test", 0, 0, 0, 1, 1, 0, 0, 0, 0);
+            second = CreateWindowEx(0, "STATIC", "External copy test", 0, 0, 0, 1, 1, 0, 0, 0, 0);
+            Require(first != 0 && second != 0);
+            var clipboard = new ClipboardAccess(first, () => ("test", null));
+            var external = new ClipboardAccess(second, () => ("external-test", null));
+            for (var i = 0; i < 8; i++)
+            {
+                clipboard.WriteText("synthetic queue item " + i);
+                Check(clipboard.Read(4096) is null, "native text self-write is suppressed after CloseClipboard " + i);
+            }
+            var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=");
+            var dib = new byte[128];
+            BitConverter.GetBytes(124).CopyTo(dib, 0); BitConverter.GetBytes(1).CopyTo(dib, 4); BitConverter.GetBytes(-1).CopyTo(dib, 8);
+            BitConverter.GetBytes((ushort)1).CopyTo(dib, 12); BitConverter.GetBytes((ushort)32).CopyTo(dib, 14);
+            for (var i = 0; i < 3; i++)
+            {
+                clipboard.WriteImage(png, dib);
+                Check(clipboard.Read(4096) is null, "native image self-write is suppressed after CloseClipboard " + i);
+            }
+            external.WriteText("synthetic queue item 7");
+            Check(clipboard.Read(4096)?.Text == "synthetic queue item 7", "real external recopy of identical text is accepted");
+            clipboard.WriteText("synthetic queue item 7");
+            Check(clipboard.Read(4096) is null, "self-write after external recopy stays suppressed");
+            Require(OpenClipboard(second));
+            try { Require(GetClipboardData(1) != 0); } // Ask Windows to synthesize ANSI text.
+            finally { CloseClipboard(); }
+            Check(clipboard.Read(4096) is null, "Windows-synthesized text formats do not turn an own write into an external copy");
+            CheckQueueConsumption(clipboard, external);
+        }
+        finally
+        {
+            if (second != 0) DestroyWindow(second);
+            if (first != 0) DestroyWindow(first);
+            SetProcessWindowStation(originalStation); SetThreadDesktop(originalDesktop);
+            if (desktop != 0) CloseDesktop(desktop);
+            CloseWindowStation(station);
+        }
+    }
+    private static void CheckQueueConsumption(ClipboardAccess clipboard, ClipboardAccess external)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "ClipNativeQueueTest", Guid.NewGuid().ToString("N"));
+        var repository = new HistoryRepository(directory);
+        repository.SetSetting("preferences", new AppSettings { QueueCollectionMode = "Automatic" }.Serialize());
+        long now = 0;
+        var service = new HistoryService(clipboard, repository, new ImageStore(directory), () => now,
+            log: (_, error) => throw new Exception("Native queue test failed", error));
+        void Complete(Task task) => task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        try
+        {
+            external.WriteText("A"); Complete(service.CaptureAsync());
+            now = 1000; external.WriteText("B"); Complete(service.CaptureAsync());
+            for (var i = 0; i < 2; i++)
+            {
+                var lease = service.BeginQueuePasteAsync().GetAwaiter().GetResult() ?? throw new Exception("Expected native paste lease");
+                clipboard.WriteText(lease.Item.Text!);
+                var ownNotification = service.CaptureAsync();
+                Complete(service.FinishQueuePasteAsync(lease, true));
+                Complete(ownNotification);
+                Complete(service.CaptureAsync()); // Repeated notifications must remain ignored.
+                Check(repository.GetQueueState().Count == 2 && repository.GetQueueState().Cursor == i + 1,
+                    "real native own-write notification does not append consumed queue item " + i);
+            }
+            Check(service.BeginQueuePasteAsync().GetAwaiter().GetResult() is null && repository.GetQueueState().State == "Completed",
+                "native automatic queue finishes after its original two entries instead of growing indefinitely");
+            Check(repository.Search().All(item => item.CopyCount == 1), "native queue paste does not increment history copy counts");
+            now = 2000; external.WriteText("A"); Complete(service.CaptureAsync());
+            Check(repository.GetQueueState() is { Count: 3, Cursor: 2 }, "real external recopy of a consumed item still appends normally");
+            var retry = service.BeginQueuePasteAsync().GetAwaiter().GetResult() ?? throw new Exception("Expected recopy lease");
+            now = 100000; clipboard.WriteText(retry.Item.Text!);
+            var ownCopy = service.CaptureAsync();
+            Complete(service.FinishQueuePasteAsync(retry, true)); Complete(ownCopy);
+            now = 101000; external.WriteText("C"); Complete(service.CaptureAsync());
+            Check(repository.GetQueueRows().Select(row => row.Title).SequenceEqual(new[] { "C" }) && repository.GetQueueState().HasPrevious,
+                "native own-write notifications do not refresh automatic grouping time");
+        }
+        finally { Complete(service.DrainAsync()); }
+    }
+    private static void Check(bool value, string message)
+    { if (!value) throw new Exception(message); Console.WriteLine("PASS " + message); }
+    private static void Require(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    [DllImport("user32.dll")] private static extern nint GetProcessWindowStation();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint CreateWindowStation(string name, uint flags, uint access, nint security);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetProcessWindowStation(nint station);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint CreateDesktop(string name, string? device, nint mode, uint flags, uint access, nint security);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(nint desktop);
+    [DllImport("user32.dll")] private static extern nint GetThreadDesktop(uint thread);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint CreateWindowEx(uint extended, string className, string title, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint data);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(nint window);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(nint desktop);
+    [DllImport("user32.dll")] private static extern bool CloseWindowStation(nint station);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(nint window);
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
+    [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
+}

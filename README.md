@@ -4,6 +4,8 @@ Windows 11 原生剪贴板历史工具。C# / WinUI 3 / SQLite，本地优先。
 
 已实现 Windows 历史、收藏和顺序粘贴队列。默认 `Ctrl+Alt+Q` 开始/结束收集，`Ctrl+Alt+J` 粘贴下一项，`Ctrl+Alt+K` 回退一项；快捷键均可在设置中修改。
 
+设置中可选择自动收集，按相邻复制间隔分组（默认 30 秒），超时新建前保留一份可恢复的上一队列。默认仍为手动模式，详见[自动队列说明与验证](docs/windows-automatic-queue.md)。
+
 ## 开发
 
 安装 .NET SDK 8.0.427（x64）及 Windows 10/11 SDK。在 Windows 上运行：
@@ -20,6 +22,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
 - [P1 开发计划](docs/windows-p1-development-plan.md)
 - [P2 队列开发与验证记录](docs/windows-p2-progress.md)
+- [自动队列收集与恢复](docs/windows-automatic-queue.md)
 - [开发记录](docs/windows-p1-progress.md)
 - [WinUI 3 内存优化记录（待实施）](docs/windows-memory-optimization.md)
 - [当前版本内存测量基线](docs/windows-memory-baseline-2026-11-02.md)
@@ -32,3 +35,5 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 运行 `scripts/Publish-Windows.ps1`，输出自包含目录 `artifacts/Clip-Windows-x64/`。保留整个目录并启动 `Clipboard.App.exe`。默认 `Ctrl+Alt+V` 唤出浮窗，托盘右键退出。
 
 轻量自检：`dotnet run --project tests/Clipboard.SelfTest`。发布程序支持 `--smoke-test`，使用临时数据检查启动资源，不读取或修改实际剪贴板。
+
+原生剪贴板回归：`dotnet run --project tests/Clipboard.SelfTest -- --native-clipboard-test`。使用独立进程和非交互窗口站的隔离剪贴板，检查自身写回抑制及队列不会循环追加，不触碰用户桌面的剪贴板。

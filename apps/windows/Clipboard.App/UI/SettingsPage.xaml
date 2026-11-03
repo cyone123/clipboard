@@ -17,12 +17,18 @@
         </StackPanel>
         <StackPanel Spacing="10"><TextBlock Text="队列" FontWeight="SemiBold"/>
           <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="12">
-            <ComboBox x:Name="QueueStartBehaviorBox" Header="队列非空时开始收集" HorizontalAlignment="Stretch">
+            <ComboBox x:Name="QueueCollectionModeBox" Header="收集模式" HorizontalAlignment="Stretch" SelectionChanged="QueueCollectionMode_Changed">
+              <ComboBoxItem Content="手动收集" Tag="Manual"/>
+              <ComboBoxItem Content="自动收集" Tag="Automatic"/>
+            </ComboBox>
+            <NumberBox x:Name="AutoQueueIntervalBox" Header="自动收集间隔（秒）" Minimum="1" Maximum="86400" Value="30" SpinButtonPlacementMode="Compact" Visibility="Collapsed"/>
+            <ComboBox x:Name="QueueStartBehaviorBox" Header="手动开始收集时，队列非空的处理" HorizontalAlignment="Stretch">
               <ComboBoxItem Content="清空队列并新建" Tag="Replace"/>
               <ComboBoxItem Content="追加到当前队列" Tag="Append"/>
               <ComboBoxItem Content="每次询问" Tag="Ask"/>
             </ComboBox>
             <TextBlock Text="收集中粘贴下一项时，将自动结束收集并粘贴。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <TextBlock Text="自动收集按相邻复制的间隔分组，超时后再次复制会新建队列；可在队列页恢复上一队列。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           </StackPanel></Border>
         </StackPanel>
         <StackPanel Spacing="10"><TextBlock Text="历史记录与存储" FontWeight="SemiBold"/>

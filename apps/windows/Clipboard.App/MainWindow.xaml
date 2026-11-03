@@ -141,7 +141,11 @@
             <Button x:Name="CollectButton" Grid.Column="1" Content="开始收集" Click="Collect_Click" />
             <Button Grid.Column="2" Content="清空" Click="ClearQueue_Click" />
           </Grid>
-          <TextBlock x:Name="QueueProgress" Grid.Row="1" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+          <Grid Grid.Row="1" ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="QueueProgress" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Button x:Name="RestoreQueueButton" Grid.Column="1" Content="恢复上一队列" Visibility="Collapsed" Click="RestorePreviousQueue_Click" Style="{ThemeResource SubtleButtonStyle}" ToolTipService.ToolTip="替换当前队列，保留原顺序和进度，不自动粘贴" />
+          </Grid>
           <Grid Grid.Row="2">
             <ListView x:Name="QueueList" SelectionMode="Single" AllowDrop="True" CanDragItems="True" CanReorderItems="True" DragItemsStarting="Queue_DragItemsStarting" DragItemsCompleted="Queue_DragItemsCompleted" AutomationProperties.Name="粘贴队列，可拖动排序">
               <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/></Style></ListView.ItemContainerStyle>

@@ -34,6 +34,8 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         BackHotkeyBox.SelectedItem = settings.BackHotkey;
         QueueStartBehaviorBox.SelectedItem = QueueStartBehaviorBox.Items.Cast<ComboBoxItem>()
             .First(item => item.Tag?.ToString() == settings.QueueStartBehavior);
+        AutoQueueIntervalBox.Value = settings.AutoQueueIntervalSeconds;
+        QueueCollectionModeBox.SelectedIndex = settings.QueueCollectionMode == "Automatic" ? 1 : 0;
         CountBox.Value = settings.HistoryLimit; BudgetBox.Value = settings.ImageBudgetMiB;
         SingleBox.Value = settings.SingleImageMiB; ExclusionsBox.Text = settings.Exclusions;
         Loaded += Page_Loaded;
@@ -48,6 +50,11 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     }
 
     internal void FocusBack() { if (!IsDisposed) BackButton.Focus(FocusState.Programmatic); }
+    private void QueueCollectionMode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (AutoQueueIntervalBox is not null) AutoQueueIntervalBox.Visibility =
+            (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic" ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private async Task UpdateUsageAsync()
     {
@@ -58,7 +65,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
             var stats = await Task.Run(() => current.Repository.Statistics(), token);
             var queueStats = await Task.Run(() => current.Repository.QueueStatistics(), token);
             if (IsDisposed || token.IsCancellationRequested) return;
-            UsageText.Text = $"{stats.Total:N0} 条历史 · {stats.Favorites:N0} 条收藏\n图片 {stats.ImageBytes / 1048576d:0.#} MiB，其中收藏 {stats.FavoriteImageBytes / 1048576d:0.#} MiB\n队列 {queueStats.Count:N0} 项 · 引用图片 {queueStats.ImageBytes / 1048576d:0.#} MiB（可能与历史共用）";
+            UsageText.Text = $"{stats.Total:N0} 条历史 · {stats.Favorites:N0} 条收藏\n图片 {stats.ImageBytes / 1048576d:0.#} MiB，其中收藏 {stats.FavoriteImageBytes / 1048576d:0.#} MiB\n队列 {queueStats.Count:N0} 项 · 上一队列 {queueStats.PreviousCount:N0} 项\n当前及上一队列引用图片 {queueStats.ImageBytes / 1048576d:0.#} MiB（可能与历史共用）";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) { Diagnostics.Log("settings-usage", ex); Show("空间统计暂时不可用。"); }
@@ -69,6 +76,10 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         if (IsDisposed || service is not { } current || save is not { } saveSettings) return;
         if (!double.IsFinite(CountBox.Value) || !double.IsFinite(BudgetBox.Value) || !double.IsFinite(SingleBox.Value))
         { Show("请输入有效的容量数值。"); return; }
+        var automatic = (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic";
+        if (automatic && (!double.IsFinite(AutoQueueIntervalBox.Value) || AutoQueueIntervalBox.Value < 1
+            || AutoQueueIntervalBox.Value > 86400 || AutoQueueIntervalBox.Value != Math.Truncate(AutoQueueIntervalBox.Value)))
+        { Show("自动收集间隔请输入 1 至 86400 的整数秒数。"); return; }
         SaveButton.IsEnabled = false;
         try
         {
@@ -82,6 +93,8 @@ public sealed partial class SettingsPage : UserControl, IDisposable
                 NextHotkey = NextHotkeyBox.SelectedItem?.ToString() ?? "J",
                 BackHotkey = BackHotkeyBox.SelectedItem?.ToString() ?? "K",
                 QueueStartBehavior = (QueueStartBehaviorBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Append",
+                QueueCollectionMode = automatic ? "Automatic" : "Manual",
+                AutoQueueIntervalSeconds = double.IsFinite(AutoQueueIntervalBox.Value) ? (int)AutoQueueIntervalBox.Value : current.Settings.AutoQueueIntervalSeconds,
                 HistoryLimit = (int)CountBox.Value,
                 ImageBudgetMiB = (int)BudgetBox.Value,
                 SingleImageMiB = (int)SingleBox.Value,
@@ -112,7 +125,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         {
             XamlRoot = Root.XamlRoot,
             Title = "清空全部历史？",
-            Content = "将删除本机全部历史记录、收藏及未被队列引用的图片文件，无法撤销。队列快照和系统剪贴板内容会保留；如需移除队列内容，请单独清空队列。",
+            Content = "将删除本机全部历史记录、收藏及未被队列引用的图片文件，无法撤销。当前及上一队列快照和系统剪贴板内容会保留；如需移除队列内容，请单独清空队列。",
             PrimaryButtonText = "清空历史",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close

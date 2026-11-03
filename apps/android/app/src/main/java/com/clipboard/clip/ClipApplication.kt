@@ -3,6 +3,9 @@ package com.clipboard.clip
 import android.app.Application
 import com.clipboard.clip.data.ClipDatabase
 import com.clipboard.clip.platform.AndroidClipboard
+import com.clipboard.clip.application.ClipService
+import com.clipboard.clip.data.LocalHistoryRepository
+import kotlinx.coroutines.*
 
 class ClipApplication : Application() {
     override fun onCreate() {
@@ -11,4 +14,6 @@ class ClipApplication : Application() {
     }
     val database by lazy { ClipDatabase.open(this) }
     val clipboard by lazy { AndroidClipboard(this) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val service by lazy { ClipService(LocalHistoryRepository(database), clipboard, scope, com.clipboard.clip.platform.Diagnostics(this)) }
 }

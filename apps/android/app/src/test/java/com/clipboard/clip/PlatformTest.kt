@@ -22,7 +22,7 @@ class PlatformTest {
         clipboard.writeText(" A\n😀 ")
         assertNull(clipboard.read(false))
         assertEquals(" A\n😀 ", clipboard.read(true)!!.getItemAt(0).text.toString())
-        assertTrue(clipboard.read(true)!!.description.extras!!.getBoolean(AndroidClipboard.SELF_MARKER))
+        assertTrue(clipboard.textInput(clipboard.read(true)!!)!!.own)
     }
     @Test fun providerServesOnlyPrivateImages() {
         val image = File(context.filesDir, "blobs/sample.png").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }

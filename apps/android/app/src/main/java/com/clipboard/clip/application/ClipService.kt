@@ -90,7 +90,7 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
     fun delete(ids: List<String>) = submit { repository.delete(ids); maintain(); notices.emit("已删除所选历史") }
     fun clearHistory() = submit { repository.clear(); maintain(); notices.emit("历史已清空") }
     fun favorite(ids: List<String>, value: Boolean) = submit { repository.favorite(ids, value); maintain() }
-    fun captureImage(input: ImageCapture, explicit: Boolean = false) = submit {
+    fun captureImage(input: ImageCapture, explicit: Boolean = false, onFailure: ((String) -> Unit)? = null) = submit {
         val observation = "image:${input.uri}:${input.observation}"
         val skip = !explicit && skipObservationAfterResume && (input.observation.substringAfter("clipboard:", "0").toLongOrNull() ?: 0) <= resumedAt
         if (!explicit) skipObservationAfterResume = false
@@ -109,6 +109,13 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
                 repository.setting("lastImageObservation", observation)
             }
             if (explicit) notices.emit("图片已保存到历史")
+        } catch (error: UserFacingException) {
+            if (onFailure == null) throw error
+            onFailure(error.notice)
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            if (onFailure == null) throw error
+            onFailure("图片读取失败，请通过系统分享保存")
         } finally { maintain() }
     }
     fun copyCompatible(id: String) = submit {

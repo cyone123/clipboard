@@ -73,6 +73,7 @@ class EnhancementLifecycle(private val scope: CoroutineScope, initialWanted: Boo
             }
         }, { code -> if (attempt == epoch) failure(code) })
     }
+    fun contentProblem(message: String) { if (state.value.wanted) emit(state.value.phase, message) }
     fun failure(code: String) {
         if (!state.value.wanted || paused) return
         if (code in listOf("OVERFLOW", "TOO_LARGE", "UNSUPPORTED_CONTENT", "IMAGE_UNREADABLE")) {

@@ -1,5 +1,7 @@
 package com.clipboard.clip
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
@@ -18,13 +20,14 @@ import com.clipboard.clip.platform.SharedContent
 class MainActivity : ComponentActivity() {
     private val app get() = application as ClipApplication
     private var pendingCapture = false
+    private var enhancementSettings by androidx.compose.runtime.mutableStateOf(false)
     private val model by viewModels<ClipViewModel> { object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = ClipViewModel(app.service) as T
     } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ClipScreen(model, ::capture) }
+        setContent { ClipScreen(model, ::capture, enhancementSettings) { enhancementSettings = false } }
         if (savedInstanceState == null) receive(intent)
     }
     override fun onResume() { super.onResume(); app.enhancement.visible(true) }
@@ -38,6 +41,7 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) { capture(pendingCapture); pendingCapture = false }
     }
     private fun receive(intent: Intent) {
+        if (intent.getBooleanExtra("enhancementSettings", false)) { enhancementSettings = true; intent.removeExtra("enhancementSettings") }
         if (intent.getBooleanExtra("capture", false)) {
             pendingCapture = true
             if (hasWindowFocus()) { capture(true); pendingCapture = false }

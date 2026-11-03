@@ -13,6 +13,13 @@ class CaptureCoordinator(private val clipboard: AndroidClipboard, private val se
         if (blocked(timestamp)) return
         service.capture(com.clipboard.clip.domain.TextCapture(text, "clipboard:$timestamp", own = clipboard.isOwn(text, timestamp, marker)))
     }
+    fun enhancedImage(value: String, timestamp: Long, marker: String?, onFailure: (String) -> Unit) {
+        if (blocked(timestamp)) return
+        val uri = android.net.Uri.parse(value)
+        if (uri.scheme != "content" || value.length > 8192) { onFailure("图片来源不受支持，请通过系统分享保存"); return }
+        if (clipboard.isOwn(null, timestamp, marker, uri)) return
+        service.captureImage(com.clipboard.clip.domain.ImageCapture(uri, "clipboard:$timestamp"), onFailure = onFailure)
+    }
     fun capture(hasFocus: Boolean, explicit: Boolean) {
         if (!explicit && (service.config.value.paused || enhancedActive)) return
         try {

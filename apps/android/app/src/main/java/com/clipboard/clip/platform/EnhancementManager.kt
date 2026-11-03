@@ -17,7 +17,12 @@ class EnhancementManager(private val app: ClipApplication) {
     private lateinit var lifecycle: EnhancementLifecycle
     private var foreground = false
     private var host = false
-    private val provider = ShizukuCaptureProvider(app, app.capture, scope)
+    private val provider = ShizukuCaptureProvider(app, app.capture, scope) { uri, timestamp, marker ->
+        app.capture.enhancedImage(uri, timestamp, marker) { message -> scope.launch {
+            loaded.await(); lifecycle.contentProblem(message)
+            Diagnostics(app).record(Diagnostics.Code.EnhancementImageRejected)
+        } }
+    }
     private val received = Shizuku.OnBinderReceivedListener { scope.launch { loaded.await(); lifecycle.binderChanged() } }
     private val dead = Shizuku.OnBinderDeadListener { scope.launch { loaded.await(); lifecycle.failure("CONNECTION_FAILED") } }
     private val permission = Shizuku.OnRequestPermissionResultListener { request, result ->
@@ -42,8 +47,9 @@ class EnhancementManager(private val app: ClipApplication) {
                 { app.stopService(Intent(app, EnhancedCaptureService::class.java)) },
                 { notifications.lost(); app.service.notices.tryEmit("增强监听已中断，普通模式仍可使用"); Diagnostics(app).record(Diagnostics.Code.EnhancementLost) },
                 { value ->
+                    val wasListening = state.value.phase == EnhancementPhase.Listening
                     state.value = value; app.capture.enhancedActive = value.phase == EnhancementPhase.Listening
-                    if (value.phase == EnhancementPhase.Listening) {
+                    if (value.phase == EnhancementPhase.Listening && !wasListening) {
                         notifications.restored(); app.service.submit { app.service.repository.setting("enhancementRunning", "true") }
                     }
                     if (host) notifications.update(value)

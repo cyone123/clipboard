@@ -31,14 +31,14 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
-fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit) {
+fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit, openEnhancement: Boolean = false, consumed: () -> Unit = {}) {
     val config by model.service.config.collectAsStateWithLifecycle()
-    ClipTheme(config.dynamicColor) { ClipContent(model, config, capture) }
+    ClipTheme(config.dynamicColor) { ClipContent(model, config, capture, openEnhancement, consumed) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boolean) -> Unit) {
+private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boolean) -> Unit, openEnhancement: Boolean, consumed: () -> Unit) {
     val service = model.service
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val history by model.history.collectAsStateWithLifecycle()
@@ -46,6 +46,8 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
     val query by model.query.collectAsStateWithLifecycle()
     val ready by service.ready.collectAsStateWithLifecycle()
     var selection by remember { mutableStateOf(setOf<String>()) }
+    var enhancement by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openEnhancement) { if (openEnhancement) { enhancement = true; consumed() } }
     var settings by rememberSaveable { mutableStateOf(false) }
     var preview by remember { mutableStateOf<HistoryEntity?>(null) }
     var confirm by remember { mutableStateOf<String?>(null) }
@@ -60,7 +62,8 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
         icon = { Icon(Icons.Outlined.PrivacyTip, null) }, title = { Text("属于你的本地剪贴板") },
         text = { Text("普通模式在应用获得焦点时读取剪贴板，也可通过系统分享或快捷磁贴主动保存。后台复制不保证被记录。\n\n内容仅存在本机；敏感标记可识别时将拒绝保存。") },
         confirmButton = { TextButton(onClick = { service.updateConfig(config.copy(introduced = true)) }) { Text("开始使用") } })
-    if (settings) SettingsSheet(service, { settings = false }) { settings = false; confirm = "clear" }
+    if (enhancement) EnhancementSheet { enhancement = false }
+    if (settings && !enhancement) SettingsSheet(service, { settings = false }) { settings = false; confirm = "clear" }
     preview?.let { ContentPreview(it, service) { preview = null } }
     if (confirm != null) AlertDialog(onDismissRequest = { confirm = null }, icon = { Icon(Icons.Outlined.DeleteOutline, null) },
         title = { Text(if (confirm == "clear") "清空所有历史？" else "删除 ${selection.size} 条历史？") },
@@ -161,10 +164,15 @@ private fun HistoryCard(row: HistorySummary, service: ClipService, selected: Boo
 
 @Composable
 fun CapabilityStrip(paused: Boolean) {
+    val manager = (LocalContext.current.applicationContext as com.clipboard.clip.ClipApplication).enhancement
+    val enhanced by manager.state.collectAsStateWithLifecycle()
+    var details by remember { mutableStateOf(false) }
+    if (details) EnhancementSheet { details = false }
+    val listening = enhanced.phase == com.clipboard.clip.platform.EnhancementPhase.Listening
     Surface(color = if (paused) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.small) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable { details = true }.padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (paused) Icons.Outlined.PauseCircleOutline else Icons.Outlined.Shield, null, Modifier.size(18.dp))
-            Text(if (paused) "自动捕获已暂停 · 仍可主动保存" else "普通模式 · 仅在获得焦点时读取", style = MaterialTheme.typography.labelMedium)
+            Text(if (paused) "自动捕获已暂停 · 仍可主动保存" else if (listening) "Shizuku 增强 · 后台监听中" else if (enhanced.wanted) "增强暂不可用 · 点按查看恢复步骤" else "普通模式 · 仅在获得焦点时读取", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -184,6 +192,7 @@ private fun DevicePage(service: ClipService, config: AppConfig, ready: Boolean) 
             }
         }
         CapabilityStrip(config.paused)
+        EnhancementStatusCard()
         Text(when (capability) {
             com.clipboard.clip.platform.CaptureCapability.PermissionRequired -> "系统拒绝剪贴板访问，请在前台重试。普通模式没有可用于解锁后台读取的权限开关。"
             com.clipboard.clip.platform.CaptureCapability.Error -> "最近一次读取失败，可通过“保存当前内容”重试。"

@@ -22,6 +22,8 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(service: ClipService, dismiss: () -> Unit, clear: () -> Unit) {
+    var enhancement by remember { mutableStateOf(false) }
+    if (enhancement) { EnhancementSheet { enhancement = false }; return }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val config by service.config.collectAsStateWithLifecycle()
@@ -35,6 +37,7 @@ fun SettingsSheet(service: ClipService, dismiss: () -> Unit, clear: () -> Unit) 
             Text("设置", style = MaterialTheme.typography.headlineMedium)
             SettingSwitch("暂停自动捕获", "主动保存和分享导入仍可使用", config.paused) { service.updateConfig(config.copy(paused = it)) }
             SettingSwitch("跟随壁纸配色", "关闭后使用蓝紫色主题", config.dynamicColor) { service.updateConfig(config.copy(dynamicColor = it)) }
+            EnhancementStatusCard { enhancement = true }
             HorizontalDivider()
             Text("历史与存储", style = MaterialTheme.typography.titleLarge)
             Text("${usage.items} 条历史 · ${usage.favorites} 条收藏\n图片 ${formatBytes(usage.imageBytes)}\n收藏引用 ${formatBytes(usage.favoriteBytes)} · 队列引用 ${formatBytes(usage.queueBytes)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

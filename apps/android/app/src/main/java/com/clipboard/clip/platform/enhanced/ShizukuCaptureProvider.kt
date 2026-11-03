@@ -9,11 +9,11 @@ import rikka.shizuku.Shizuku
 
 /** One non-daemon UserService per connection; late callbacks cannot reach business storage. */
 class ShizukuCaptureProvider(private val context: Context, private val coordinator: CaptureCoordinator,
-    private val scope: CoroutineScope, private val problem: (String) -> Unit,
+    private val scope: CoroutineScope,
     private val image: (String, Long, String?) -> Unit = { _, _, _ -> }) {
     private val generation = CaptureGeneration()
     private var active: Session? = null
-    private inner class Session(val epoch: Long, val connected: () -> Unit) {
+    private inner class Session(val epoch: Long, val connected: () -> Unit, val failed: (String) -> Unit) {
         val channel = Channel<Bundle>(CaptureProtocol.CAPACITY)
         var remote: ICaptureBridge? = null
         var job: Job? = null
@@ -23,7 +23,7 @@ class ShizukuCaptureProvider(private val context: Context, private val coordinat
         val events = object : ICaptureEvents.Stub() {
             override fun onEvent(metadata: Bundle) {
                 if (Binder.getCallingUid() != 2000 || !generation.accepts(epoch)) return
-                if (!channel.trySend(metadata).isSuccess) problem("OVERFLOW")
+                if (!channel.trySend(metadata).isSuccess) failed("OVERFLOW")
             }
         }
         val connection = object : ServiceConnection {
@@ -38,14 +38,14 @@ class ShizukuCaptureProvider(private val context: Context, private val coordinat
                         for (event in channel) {
                             if (!generation.accepts(epoch)) break
                             val error = event.getString("error")
-                            if (error != null) { problem(error); continue }
+                            if (error != null) { failed(error); continue }
                             val timestamp = event.getLong("timestamp")
                             if (event.getBoolean("baseline")) { coordinator.baseline(timestamp); continue }
                             val marker = event.getString("marker")
                             val uri = event.getString("uri")
                             if (uri != null) { if (generation.accepts(epoch)) image(uri, timestamp, marker); continue }
                             val fd = remote!!.openText(event.getLong("id"))
-                            if (fd == null) { problem("OVERFLOW"); continue }
+                            if (fd == null) { failed("OVERFLOW"); continue }
                             val closer = scope.launch { delay(CaptureProtocol.TIMEOUT_MS); runCatching { fd.close() } }
                             try {
                                 val text = ParcelFileDescriptor.AutoCloseInputStream(fd).use { CaptureProtocol.readText(it) }
@@ -53,20 +53,25 @@ class ShizukuCaptureProvider(private val context: Context, private val coordinat
                             } finally { closer.cancel(); runCatching { fd.close() } }
                         }
                     } catch (error: CancellationException) { throw error }
-                    catch (_: Exception) { if (generation.accepts(epoch)) problem("CONNECTION_FAILED") }
+                    catch (error: Exception) {
+                        var cause: Throwable = error
+                        while (cause.cause != null && cause.cause !== cause) cause = cause.cause!!
+                        val code = if (cause is ReflectiveOperationException || cause is UnsupportedOperationException) "UNSUPPORTED" else "CONNECTION_FAILED"
+                        if (generation.accepts(epoch)) failed(code)
+                    }
                 }
             }
-            override fun onServiceDisconnected(name: ComponentName) { if (generation.accepts(epoch)) problem("CONNECTION_FAILED") }
+            override fun onServiceDisconnected(name: ComponentName) { if (generation.accepts(epoch)) failed("CONNECTION_FAILED") }
         }
         fun unbind() { runCatching { Shizuku.unbindUserService(args, connection, true) } }
     }
-    @Synchronized fun start(connected: () -> Unit) {
+    @Synchronized fun start(connected: () -> Unit, failed: (String) -> Unit) {
         stop()
-        val session = Session(generation.current, connected)
+        val session = Session(generation.current, connected, failed)
         active = session
-        session.timeout = scope.launch { delay(10_000); if (generation.accepts(session.epoch)) problem("CONNECTION_FAILED") }
+        session.timeout = scope.launch { delay(10_000); if (generation.accepts(session.epoch)) session.failed("CONNECTION_FAILED") }
         try { Shizuku.bindUserService(session.args, session.connection) }
-        catch (_: RuntimeException) { problem("CONNECTION_FAILED") }
+        catch (_: RuntimeException) { failed("CONNECTION_FAILED") }
     }
     @Synchronized fun stop() {
         generation.advance()

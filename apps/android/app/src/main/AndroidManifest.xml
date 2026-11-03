@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <queries><package android:name="moe.shizuku.privileged.api" /></queries>
     <application android:name=".ClipApplication" android:label="Clip" android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.Clip" android:allowBackup="false" android:supportsRtl="true"
@@ -24,6 +27,9 @@
         </activity>
         <provider android:name=".platform.ImageProvider" android:authorities="${applicationId}.images"
             android:exported="false" android:grantUriPermissions="true" />
+        <service android:name=".platform.EnhancedCaptureService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled local clipboard history capture through an authorized Shizuku shell listener; persistent notification offers pause and stop." />
+        </service>
         <service android:name=".platform.CaptureTileService" android:label="保存到 Clip" android:icon="@drawable/ic_clip"
             android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>

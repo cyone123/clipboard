@@ -18,5 +18,5 @@ class Diagnostics(context: Context) {
         } else emptyList()
         return "Clip diagnostics · Android API ${android.os.Build.VERSION.SDK_INT}\n" + entries.joinToString("\n")
     }
-    enum class Code { Started, CaptureRejected, StorageFailure, ClipboardFailure }
+    enum class Code { Started, CaptureRejected, StorageFailure, ClipboardFailure, EnhancementLost, EnhancementOverflow, EnhancementImageRejected }
 }

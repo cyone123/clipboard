@@ -27,6 +27,8 @@ class MainActivity : ComponentActivity() {
         setContent { ClipScreen(model, ::capture) }
         if (savedInstanceState == null) receive(intent)
     }
+    override fun onResume() { super.onResume(); app.enhancement.visible(true) }
+    override fun onPause() { app.enhancement.visible(false); super.onPause() }
     override fun onStart() { super.onStart(); app.clipboard.start { capture(false) } }
     override fun onStop() { app.clipboard.stop(); app.clipboard.focused.value = false; super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }

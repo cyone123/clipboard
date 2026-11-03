@@ -12,6 +12,7 @@ class ClipApplication : Application() {
         super.onCreate()
         com.clipboard.clip.platform.Diagnostics(this).record(com.clipboard.clip.platform.Diagnostics.Code.Started)
     }
+    val enhancement by lazy { com.clipboard.clip.platform.EnhancementManager(this) }
     val capture by lazy { com.clipboard.clip.platform.CaptureCoordinator(clipboard, service) }
     val database by lazy { ClipDatabase.open(this) }
     val clipboard by lazy { AndroidClipboard(this) }

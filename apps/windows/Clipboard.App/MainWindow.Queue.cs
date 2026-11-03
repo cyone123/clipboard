@@ -51,9 +51,7 @@ public sealed partial class MainWindow
         var state = result.State;
         QueueStatus.Text = state.Collecting ? "正在收集" : state.Busy ? "正在请求粘贴" : state.State == "Completed" ? "队列已完成" : state.Count == 0 ? "队列为空" : "待粘贴";
         CollectButton.Content = state.Collecting ? "结束收集" : "开始收集";
-        NextQueueButton.IsEnabled = state.CanPaste || state.Collecting;
-        BackQueueButton.IsEnabled = state.Cursor > 0 && !state.Busy;
-        QueueProgress.Text = $"已触发 {state.Cursor} / {state.Count} 项。" + (state.Collecting ? "粘贴下一项时将自动结束收集。" : "回退仅调整队列位置，不撤销目标应用内容。");
+        QueueProgress.Text = $"已触发 {state.Cursor} / {state.Count} 项。" + (state.Collecting ? "粘贴下一项时将自动结束收集。" : "");
         QueueEmpty.Visibility = state.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         QueueList.CanDragItems = QueueList.CanReorderItems = !state.Busy && !queueOperation;
     }
@@ -69,8 +67,6 @@ public sealed partial class MainWindow
     {
         if ((sender as FrameworkElement)?.Tag is HistorySummary item) await AddQueueAsync(new[] { item.Id });
     }
-    private async void QueueSelection_Click(object sender, RoutedEventArgs e) =>
-        await AddQueueAsync(rows.Where(r => SelectedItems.Any(i => i.Id == r.Item.Id)).Select(r => r.Item.Id).ToArray());
     private async Task AddQueueAsync(string[] ids)
     {
         if (ids.Length == 0) return;
@@ -135,7 +131,6 @@ public sealed partial class MainWindow
         await QueueActionAsync(r => r.ClearQueue());
         host.UpdateTray();
     }
-    private async void BackQueue_Click(object sender, RoutedEventArgs e) => await QueueActionAsync(r => r.BackQueue());
     internal async void BackQueue() => await QueueActionAsync(r => r.BackQueue());
     private async void QueueRemove_Click(object sender, RoutedEventArgs e)
     { if ((sender as FrameworkElement)?.Tag is string id) await QueueActionAsync(r => r.RemoveQueueEntry(id)); }
@@ -162,7 +157,6 @@ public sealed partial class MainWindow
         await QueueActionAsync(r => r.ReorderQueue(ids, revision));
     }
 
-    private async void NextQueue_Click(object sender, RoutedEventArgs e) => await PasteQueueNextAsync();
     internal async void PasteQueueNext() => await PasteQueueNextAsync();
     private async Task PasteQueueNextAsync()
     {
@@ -208,22 +202,22 @@ public sealed partial class MainWindow
         await service.ChangeQueueAsync(r => r.AddToQueue(new[] { item.Id, item.Id }));
         SetQueueVisible(true);
         await RefreshQueueAsync();
-        if (QueueList.Items.Count != 2 || !NextQueueButton.IsEnabled || HistoryContent.Visibility != Visibility.Collapsed)
+        if (QueueList.Items.Count != 2 || HistoryContent.Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Queue navigation or manual duplicate binding failed");
         await service.SetQueueCollectingAsync(true);
         await RefreshQueueAsync();
-        if (!QueueCollecting || !NextQueueButton.IsEnabled || CollectButton.Content?.ToString() != "结束收集")
+        if (!QueueCollecting || CollectButton.Content?.ToString() != "结束收集")
             throw new InvalidOperationException("Queue collection controls failed");
         var lease = await service.BeginQueuePasteAsync();
         if (lease?.Item.Text != item.Text || QueueCollecting || service.Repository.GetQueueState().State != "Pasting")
             throw new InvalidOperationException("Automatic end of collection before paste failed");
         await service.ChangeQueueAsync(r => r.FinishQueuePaste(lease!, true));
         await RefreshQueueAsync();
-        if (!BackQueueButton.IsEnabled || !QueueProgress.Text.Contains("1 / 2"))
+        if (!QueueProgress.Text.Contains("1 / 2") || queueRows.First().Progress != "已触发")
             throw new InvalidOperationException("Queue cursor binding failed");
         await service.ChangeQueueAsync(r => { r.BackQueue(); r.ClearQueue(); });
         await RefreshQueueAsync();
-        if (queueRows.Count != 0 || QueueEmpty.Visibility != Visibility.Visible || NextQueueButton.IsEnabled)
+        if (queueRows.Count != 0 || QueueEmpty.Visibility != Visibility.Visible)
             throw new InvalidOperationException("Queue empty state failed");
         var savedSettings = service.Settings;
         try

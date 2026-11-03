@@ -448,7 +448,6 @@ public sealed partial class MainWindow : Window
         if ((sender as FrameworkElement)?.Tag is not HistorySummary item) return;
         await FavoriteAsync(new[] { item });
     }
-    private async void FavoriteSelection_Click(object sender, RoutedEventArgs e) => await FavoriteAsync(SelectedItems);
     private async Task FavoriteAsync(HistorySummary[] items)
     {
         if (items.Length == 0) return;
@@ -459,7 +458,6 @@ public sealed partial class MainWindow : Window
     {
         if ((sender as FrameworkElement)?.Tag is HistorySummary item) await DeleteAsync(new[] { item });
     }
-    private async void DeleteSelection_Click(object sender, RoutedEventArgs e) => await DeleteAsync(SelectedItems);
     private async Task DeleteAsync(HistorySummary[] items)
     {
         if (items.Length == 0 || dialogOpen) return; dialogOpen = true;

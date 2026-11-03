@@ -113,10 +113,11 @@
                               </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item}" Click="RowQueue_Click" />
-                            <MenuFlyoutItem Text="将所选内容加入队列" Click="QueueSelection_Click" />
-                            <MenuFlyoutItem Text="切换所选内容的收藏状态" Click="FavoriteSelection_Click" />
-                            <MenuFlyoutItem Text="删除所选内容…" Click="DeleteSelection_Click" />
+                            <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item}" Click="RowQueue_Click">
+                              <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE710;" />
+                              </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
                           </MenuFlyout>
                         </Button.Flyout>
                       </Button>
@@ -140,13 +141,7 @@
             <Button x:Name="CollectButton" Grid.Column="1" Content="开始收集" Click="Collect_Click" />
             <Button Grid.Column="2" Content="清空" Click="ClearQueue_Click" />
           </Grid>
-          <StackPanel Grid.Row="1" Spacing="8">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button x:Name="NextQueueButton" Content="粘贴下一项" Click="NextQueue_Click" Style="{ThemeResource AccentButtonStyle}" />
-              <Button x:Name="BackQueueButton" Content="回退一项" Click="BackQueue_Click" />
-            </StackPanel>
-            <TextBlock x:Name="QueueProgress" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-          </StackPanel>
+          <TextBlock x:Name="QueueProgress" Grid.Row="1" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
           <Grid Grid.Row="2">
             <ListView x:Name="QueueList" SelectionMode="Single" AllowDrop="True" CanDragItems="True" CanReorderItems="True" DragItemsStarting="Queue_DragItemsStarting" DragItemsCompleted="Queue_DragItemsCompleted" AutomationProperties.Name="粘贴队列，可拖动排序">
               <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,8"/></Style></ListView.ItemContainerStyle>

@@ -28,6 +28,8 @@ tasks.withType<Test>().configureEach {
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencyLocking { lockAllConfigurations() }
 dependencies {
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.tooling.preview)

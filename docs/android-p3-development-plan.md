@@ -184,3 +184,6 @@ Android 10 起，普通 App 读取剪贴板需要满足焦点或默认输入法�
 - [FileProvider 与受控文件共享](https://developer.android.com/training/secure-file-sharing/setup-sharing)
 
 依赖兼容性、备份规则及目标 SDK 行为在对应阶段按官方文档再次核对，计划中的版本建议不代替实际构建与设备验证。
+
+
+2026-11-03 范围调整：Shizuku 增强由 P5 独立提前到 P3.5 后的 S1～S5，见 [实施计划](android-shizuku-development-plan.md)。P3.6 仍为整体验收，LAN/WebDAV 顺序不变；后文原阶段归属以此调整为准。

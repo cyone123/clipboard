@@ -17,7 +17,6 @@ import com.clipboard.clip.platform.SharedContent
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ClipApplication
-    private val listener = ClipboardManager.OnPrimaryClipChangedListener { capture(false) }
     private var pendingCapture = false
     private val model by viewModels<ClipViewModel> { object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = ClipViewModel(app.service) as T
@@ -28,8 +27,8 @@ class MainActivity : ComponentActivity() {
         setContent { ClipScreen(model, ::capture) }
         if (savedInstanceState == null) receive(intent)
     }
-    override fun onStart() { super.onStart(); app.clipboard.listen(listener) }
-    override fun onStop() { app.clipboard.unlisten(listener); app.clipboard.focused.value = false; super.onStop() }
+    override fun onStart() { super.onStart(); app.clipboard.start { capture(false) } }
+    override fun onStop() { app.clipboard.stop(); app.clipboard.focused.value = false; super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -48,16 +47,5 @@ class MainActivity : ComponentActivity() {
             SharedContent.None -> Unit
         }
     }
-    private fun capture(explicit: Boolean) {
-        if (!explicit && app.service.config.value.paused) return
-        try {
-            val clip = app.clipboard.read(hasWindowFocus())
-            if (clip == null) { if (explicit) app.service.notices.tryEmit("当前剪贴板不可读取或为空"); return }
-            val image = app.clipboard.imageInput(clip)
-            val input = if (image == null) app.clipboard.textInput(clip) else null
-            if (image != null) app.service.captureImage(image, explicit)
-            else if (input != null) app.service.capture(input, explicit)
-            else if (explicit) app.service.notices.tryEmit("当前内容暂不支持保存")
-        } catch (error: UserFacingException) { app.service.notices.tryEmit(error.notice) }
-    }
+    private fun capture(explicit: Boolean) = app.capture.capture(hasWindowFocus(), explicit)
 }

@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class CaptureCapability { Available, PermissionRequired, Unavailable, Error }
 interface ClipboardCaptureProvider {
+    fun start(onChanged: () -> Unit)
+    fun stop()
     fun read(hasFocus: Boolean): ClipData?
 }
 interface ClipboardWriter {
@@ -17,6 +19,12 @@ interface ClipboardWriter {
 }
 
 class AndroidClipboard(private val context: Context) : ClipboardCaptureProvider, ClipboardWriter {
+    private var captureListener: ClipboardManager.OnPrimaryClipChangedListener? = null
+    override fun start(onChanged: () -> Unit) {
+        stop()
+        captureListener = ClipboardManager.OnPrimaryClipChangedListener { onChanged() }.also { manager.addPrimaryClipChangedListener(it) }
+    }
+    override fun stop() { captureListener?.let { manager.removePrimaryClipChangedListener(it) }; captureListener = null }
     private var lastWrittenText: String? = null
     private var lastWrittenTimestamp = -1L
     private var writtenAt = 0L

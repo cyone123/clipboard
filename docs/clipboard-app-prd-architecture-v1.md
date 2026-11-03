@@ -466,3 +466,6 @@ P3 的逐次开发范围、任务与验收条件见 [Android P3 分阶段开发�
 - WinRT Bitmap 数据接口：<https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.datapackageview.getbitmapasync>
 - Android 图片剪贴板与 URI：<https://developer.android.com/develop/ui/views/touch-and-input/copy-paste>
 - Android FileProvider URI 授权：<https://developer.android.com/reference/androidx/core/content/FileProvider>
+
+
+2026-11-03 范围调整：Shizuku 增强由 P5 独立提前到 P3.5 后的 S1～S5，见 [实施计划](android-shizuku-development-plan.md)。P3.6 仍为整体验收，LAN/WebDAV 顺序不变；后文原阶段归属以此调整为准。

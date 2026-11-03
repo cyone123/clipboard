@@ -57,6 +57,9 @@ class AndroidClipboard(private val context: Context) : ClipboardCaptureProvider,
     override fun writeImage(file: File) = write(ClipData.newUri(context.contentResolver, "Clip 图片", uri(file)))
     fun listen(listener: ClipboardManager.OnPrimaryClipChangedListener) = manager.addPrimaryClipChangedListener(listener)
     fun unlisten(listener: ClipboardManager.OnPrimaryClipChangedListener) = manager.removePrimaryClipChangedListener(listener)
+    fun isOwn(text: String?, timestamp: Long, marker: String?, uri: Uri? = null): Boolean =
+        marker == token || uri?.authority == "${context.packageName}.images" ||
+            (text != null && lastWrittenTimestamp > 0 && timestamp == lastWrittenTimestamp && text == lastWrittenText && android.os.SystemClock.elapsedRealtime() - writtenAt < 5000)
     fun textInput(clip: ClipData): TextCapture? {
         if (clip.itemCount != 1) return null
         val text = clip.getItemAt(0).text?.toString() ?: return null

@@ -5,11 +5,19 @@ import com.clipboard.clip.domain.UserFacingException
 
 /** All readable sources use the same parsers and application FIFO. Never owns persistence. */
 class CaptureCoordinator(private val clipboard: AndroidClipboard, private val service: ClipService) {
+    private val baselines = linkedSetOf<Long>()
+    @Synchronized fun baseline(timestamp: Long) { if (timestamp > 0) { baselines.add(timestamp); if (baselines.size > 32) baselines.remove(baselines.first()) } }
+    @Synchronized private fun blocked(timestamp: Long) = timestamp in baselines
+    fun enhancedText(text: String, timestamp: Long, marker: String?) {
+        if (blocked(timestamp)) return
+        service.capture(com.clipboard.clip.domain.TextCapture(text, "clipboard:$timestamp", own = clipboard.isOwn(text, timestamp, marker)))
+    }
     fun capture(hasFocus: Boolean, explicit: Boolean) {
         if (!explicit && service.config.value.paused) return
         try {
             val clip = clipboard.read(hasFocus)
             if (clip == null) { if (explicit) service.notices.tryEmit("当前剪贴板不可读取或为空"); return }
+            if (!explicit && blocked(clip.description.timestamp)) return
             val image = clipboard.imageInput(clip)
             val text = if (image == null) clipboard.textInput(clip) else null
             if (image != null) service.captureImage(image, explicit)

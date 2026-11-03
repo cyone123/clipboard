@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class CaptureCapability { Available, PermissionRequired, Unavailable, Error }
 interface ClipboardCaptureProvider {
-    fun start(onChanged: () -> Unit)
+    fun start(onChanged: () -> Unit): AutoCloseable
     fun stop()
     fun read(hasFocus: Boolean): ClipData?
 }
@@ -19,15 +19,16 @@ interface ClipboardWriter {
 }
 
 class AndroidClipboard(private val context: Context) : ClipboardCaptureProvider, ClipboardWriter {
-    private var captureListener: ClipboardManager.OnPrimaryClipChangedListener? = null
-    override fun start(onChanged: () -> Unit) {
-        stop()
-        captureListener = ClipboardManager.OnPrimaryClipChangedListener { onChanged() }.also { manager.addPrimaryClipChangedListener(it) }
+    private val captureListeners = mutableSetOf<ClipboardManager.OnPrimaryClipChangedListener>()
+    override fun start(onChanged: () -> Unit): AutoCloseable {
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { onChanged() }
+        captureListeners.add(listener); manager.addPrimaryClipChangedListener(listener)
+        return AutoCloseable { captureListeners.remove(listener); manager.removePrimaryClipChangedListener(listener) }
     }
-    override fun stop() { captureListener?.let { manager.removePrimaryClipChangedListener(it) }; captureListener = null }
-    private var lastWrittenText: String? = null
-    private var lastWrittenTimestamp = -1L
-    private var writtenAt = 0L
+    override fun stop() { captureListeners.toList().forEach { manager.removePrimaryClipChangedListener(it) }; captureListeners.clear() }
+    @Volatile private var lastWrittenText: String? = null
+    @Volatile private var lastWrittenTimestamp = -1L
+    @Volatile private var writtenAt = 0L
     private val manager = context.getSystemService(ClipboardManager::class.java)
     private val token = context.getSharedPreferences("clipboard", Context.MODE_PRIVATE).let { prefs ->
         prefs.getString("token", null) ?: ContentIdentity.newId().also { prefs.edit().putString("token", it).commit() }

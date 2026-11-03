@@ -15,8 +15,8 @@ class ClipboardUserService @Keep constructor(context: Context) : ICaptureBridge.
     private val snapshots = TextSnapshots()
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32))
     private val pipes = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(8))
-    private val timer = ScheduledThreadPoolExecutor(1)
-    private var clipboard: ShellClipboard? = null
+    private val timer = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+    @Volatile private var clipboard: ShellClipboard? = null
     @Volatile private var callback: ICaptureEvents? = null
     private var lastTimestamp = -1L
     private val death = IBinder.DeathRecipient { worker.execute { stop() } }
@@ -24,7 +24,7 @@ class ClipboardUserService @Keep constructor(context: Context) : ICaptureBridge.
     override fun healthy(): Boolean { authorize(); return clipboard != null }
     override fun subscribe(callback: ICaptureEvents) {
         authorize()
-        worker.submit {
+        try { worker.submit {
             stop()
             this.callback = callback
             try {
@@ -36,7 +36,20 @@ class ClipboardUserService @Keep constructor(context: Context) : ICaptureBridge.
                 lastTimestamp = baseline?.description?.timestamp ?: -1L
                 callback.onEvent(Bundle().apply { putBoolean("baseline", true); putLong("timestamp", lastTimestamp) })
             } catch (error: Exception) { stop(); throw error }
-        }.get(5, TimeUnit.SECONDS)
+        }.get(5, TimeUnit.SECONDS) }
+        catch (error: Exception) {
+            val root = rootCause(error)
+            val code = when (root) {
+                is ReflectiveOperationException, is UnsupportedOperationException, is NoSuchElementException, is IllegalArgumentException -> 1
+                is SecurityException -> 2
+                else -> 3
+            }
+            throw when (code) {
+                1 -> UnsupportedOperationException("Unsupported clipboard interface")
+                2 -> SecurityException("Clipboard access denied")
+                else -> IllegalStateException("Clipboard bridge unavailable")
+            }
+        }
     }
     private fun enqueueObservation() {
         try { worker.execute { observe() } }
@@ -68,11 +81,12 @@ class ClipboardUserService @Keep constructor(context: Context) : ICaptureBridge.
                 val bytes = text.toString().toByteArray(Charsets.UTF_8)
                 if (bytes.size > MAX_TEXT_BYTES) { report("TOO_LARGE"); return }
                 val id = try { snapshots.put(bytes) } catch (_: IllegalStateException) { report("OVERFLOW"); return }
-                timer.schedule({ snapshots.take(id) }, 10, TimeUnit.SECONDS)
                 metadata.putLong("id", id)
             }
             target.onEvent(metadata)
-        } catch (_: Exception) { report("READ_FAILED") }
+        } catch (error: Exception) {
+            report(if (rootCause(error) is SecurityException) "ACCESS_DENIED" else "READ_FAILED")
+        }
     }
     private fun report(code: String) { try { callback?.onEvent(Bundle().apply { putString("error", code) }) } catch (_: Exception) { } }
     override fun openText(snapshotId: Long): ParcelFileDescriptor? {
@@ -91,7 +105,7 @@ class ClipboardUserService @Keep constructor(context: Context) : ICaptureBridge.
     }
     override fun unsubscribe() { authorize(); worker.submit { stop() }.get(5, TimeUnit.SECONDS) }
     private fun stop() {
-        callback?.asBinder()?.unlinkToDeath(death, 0)
+        runCatching { callback?.asBinder()?.unlinkToDeath(death, 0) }
         callback = null
         try { clipboard?.close() } catch (_: Exception) { }
         clipboard = null; snapshots.clear(); lastTimestamp = -1L
@@ -105,6 +119,11 @@ class ClipboardUserService @Keep constructor(context: Context) : ICaptureBridge.
         }
     }
     companion object {
+        private fun rootCause(error: Throwable): Throwable {
+            var current = error
+            while (current.cause != null && current.cause !== current) current = current.cause!!
+            return current
+        }
         fun checkCaller(caller: Int, owner: Int) { if (caller != owner) throw SecurityException("Caller denied") }
     }
 }

@@ -9,16 +9,16 @@ class CaptureCoordinator(private val clipboard: AndroidClipboard, private val se
     private val baselines = linkedSetOf<Long>()
     @Synchronized fun baseline(timestamp: Long) { if (timestamp > 0) { baselines.add(timestamp); if (baselines.size > 32) baselines.remove(baselines.first()) } }
     @Synchronized private fun blocked(timestamp: Long) = timestamp in baselines
-    fun enhancedText(text: String, timestamp: Long, marker: String?) {
-        if (blocked(timestamp)) return
-        service.capture(com.clipboard.clip.domain.TextCapture(text, "clipboard:$timestamp", own = clipboard.isOwn(text, timestamp, marker)))
+    fun enhancedText(text: String, timestamp: Long, marker: String?): Boolean {
+        if (blocked(timestamp)) return true
+        return service.capture(com.clipboard.clip.domain.TextCapture(text, "clipboard:$timestamp", own = clipboard.isOwn(text, timestamp, marker)))
     }
-    fun enhancedImage(value: String, timestamp: Long, marker: String?, onFailure: (String) -> Unit) {
-        if (blocked(timestamp)) return
+    fun enhancedImage(value: String, timestamp: Long, marker: String?, onFailure: (String) -> Unit): Boolean {
+        if (blocked(timestamp)) return true
         val uri = android.net.Uri.parse(value)
-        if (uri.scheme != "content" || value.length > 8192) { onFailure("图片来源不受支持，请通过系统分享保存"); return }
-        if (clipboard.isOwn(null, timestamp, marker, uri)) return
-        service.captureImage(com.clipboard.clip.domain.ImageCapture(uri, "clipboard:$timestamp"), onFailure = onFailure)
+        if (uri.scheme != "content" || value.length > 8192) { onFailure("图片来源不受支持，请通过系统分享保存"); return true }
+        if (clipboard.isOwn(null, timestamp, marker, uri)) return true
+        return service.captureImage(com.clipboard.clip.domain.ImageCapture(uri, "clipboard:$timestamp"), onFailure = onFailure)
     }
     fun capture(hasFocus: Boolean, explicit: Boolean) {
         if (!explicit && (service.config.value.paused || enhancedActive)) return

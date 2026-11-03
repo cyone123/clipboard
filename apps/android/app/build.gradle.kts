@@ -11,8 +11,8 @@ android {
         applicationId = "com.clipboard.clip"
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.5"
+        versionCode = 6
+        versionName = "0.3.6-shizuku"
     }
     buildFeatures { compose = true; aidl = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

@@ -16,6 +16,7 @@ class EnhancementLifecycle(private val scope: CoroutineScope, initialWanted: Boo
     private val loss: () -> Unit, private val changed: (EnhancementState) -> Unit = {}) {
     val state = MutableStateFlow(EnhancementState(initialWanted))
     private var host = false
+    private var hostRequested = false
     private var paused = false
     private var epoch = 0L
     private var retries = 0
@@ -23,11 +24,12 @@ class EnhancementLifecycle(private val scope: CoroutineScope, initialWanted: Boo
     private var lossSent = false
     private var hasListened = false
     private var visible = false
+    private var interruption: String? = null
     fun visible(value: Boolean) { visible = value; if (value) resume() }
     fun wanted(value: Boolean) {
         persist(value); state.value = state.value.copy(wanted = value)
         retries = 0
-        if (!value) { invalidate(); emit(EnhancementPhase.Off); stopHost() }
+        if (!value) { interruption = null; invalidate(); emit(EnhancementPhase.Off); stopHost() }
         else resume()
     }
     fun paused(value: Boolean) {
@@ -38,18 +40,18 @@ class EnhancementLifecycle(private val scope: CoroutineScope, initialWanted: Boo
             else resume()
         }
     }
-    fun hostStarted() { host = true; if (state.value.wanted) resume() else stopHost() }
+    fun hostStarted() { hostRequested = false; host = true; if (state.value.wanted) resume() else stopHost() }
     fun hostStopped() {
-        host = false; invalidate()
+        host = false; hostRequested = false; invalidate()
         if (state.value.wanted) emit(EnhancementPhase.Degraded, "后台监听已中断，打开应用后恢复")
     }
     fun binderChanged() { if (state.value.wanted && (host || visible)) { retries = 0; resume() } }
-    fun interrupted() { if (state.value.wanted) emit(EnhancementPhase.Degraded, "上次监听已中断，打开应用后重新连接") }
+    fun interrupted() { if (state.value.wanted) { interruption = "上次监听已中断，请检查授权并重新连接"; emit(EnhancementPhase.Degraded) } }
     fun refresh() { if (state.value.wanted && (host || visible)) resume() }
     private fun emit(phase: EnhancementPhase, problem: String? = null) {
-        state.value = EnhancementState(state.value.wanted, phase, problem); changed(state.value)
+        state.value = EnhancementState(state.value.wanted, phase, problem ?: interruption); changed(state.value)
     }
-    private fun invalidate() { hasConnection = false; epoch++; retry?.cancel(); retry = null; backend.stop() }
+    private fun invalidate() { hostRequested = false; hasConnection = false; epoch++; retry?.cancel(); retry = null; backend.stop() }
     private fun resume() {
         if (!state.value.wanted) return
         if (paused) { emit(EnhancementPhase.Paused); return }
@@ -57,7 +59,7 @@ class EnhancementLifecycle(private val scope: CoroutineScope, initialWanted: Boo
         val available = environment()
         if (available != EnhancementPhase.Connecting) { invalidate(); emit(available); alertLoss(); return }
         if (!host) {
-            if (visible) { emit(EnhancementPhase.Connecting); startHost() }
+            if (visible && !hostRequested) { hostRequested = true; emit(EnhancementPhase.Connecting); startHost() }
             return
         }
         if (state.value.phase == EnhancementPhase.Listening || (state.value.phase == EnhancementPhase.Connecting && retry == null && hasConnection)) return
@@ -69,7 +71,7 @@ class EnhancementLifecycle(private val scope: CoroutineScope, initialWanted: Boo
         emit(EnhancementPhase.Connecting)
         backend.start({
             if (attempt == epoch && state.value.wanted && !paused) {
-                retries = 0; hasListened = true; lossSent = false; emit(EnhancementPhase.Listening)
+                interruption = null; retries = 0; hasListened = true; lossSent = false; emit(EnhancementPhase.Listening)
             }
         }, { code -> if (attempt == epoch) failure(code) })
     }
@@ -87,8 +89,8 @@ class EnhancementLifecycle(private val scope: CoroutineScope, initialWanted: Boo
         }
         invalidate(); hasConnection = false
         val available = environment()
-        val permanent = code in listOf("UNSUPPORTED", "PERMISSION_DENIED") || available != EnhancementPhase.Connecting
-        emit(if (code == "PERMISSION_DENIED") EnhancementPhase.PermissionRequired else if (code == "UNSUPPORTED") EnhancementPhase.Unsupported else if (available != EnhancementPhase.Connecting) available else EnhancementPhase.Degraded,
+        val permanent = code in listOf("UNSUPPORTED", "ACCESS_DENIED", "PERMISSION_DENIED") || available != EnhancementPhase.Connecting
+        emit(if (code == "PERMISSION_DENIED") EnhancementPhase.PermissionRequired else if (code in listOf("UNSUPPORTED", "ACCESS_DENIED")) EnhancementPhase.Unsupported else if (available != EnhancementPhase.Connecting) available else EnhancementPhase.Degraded,
             "增强监听已中断，普通模式仍可使用")
         alertLoss()
         if (!permanent && host && retries < 3) {

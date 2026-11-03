@@ -7,9 +7,12 @@ import java.io.File
 class Diagnostics(context: Context) {
     private val file = File(context.filesDir, "diagnostics/status.txt")
     @Synchronized fun record(code: Code) {
-        file.parentFile?.mkdirs()
-        if (file.length() > 32 * 1024) file.writeText("")
-        file.appendText("${System.currentTimeMillis()} ${code.name}\n")
+        try {
+            file.parentFile?.mkdirs()
+            if (file.length() > 32 * 1024) file.writeText("")
+            file.appendText("${System.currentTimeMillis()} ${code.name}\n")
+        } catch (_: java.io.IOException) { /* Diagnostics must not break capture under disk failure. */ }
+        catch (_: SecurityException) { }
     }
     @Synchronized fun snapshot(): String {
         val entries = if (file.exists()) file.readLines().takeLast(200).mapNotNull { line ->

@@ -12,10 +12,11 @@ class ShizukuCaptureProvider(private val context: Context, private val coordinat
     private val scope: CoroutineScope,
     private val image: (String, Long, String?) -> Unit = { _, _, _ -> }) {
     private val generation = CaptureGeneration()
-    private var active: Session? = null
+    @Volatile private var active: Session? = null
     private inner class Session(val epoch: Long, val connected: () -> Unit, val failed: (String) -> Unit) {
         val channel = Channel<Bundle>(CaptureProtocol.CAPACITY)
-        var remote: ICaptureBridge? = null
+        @Volatile var reading: ParcelFileDescriptor? = null
+        @Volatile var remote: ICaptureBridge? = null
         var job: Job? = null
         var timeout: Job? = null
         val args = Shizuku.UserServiceArgs(ComponentName(context, ClipboardUserService::class.java))
@@ -40,30 +41,40 @@ class ShizukuCaptureProvider(private val context: Context, private val coordinat
                             val error = event.getString("error")
                             if (error != null) { failed(error); continue }
                             val timestamp = event.getLong("timestamp")
-                            if (event.getBoolean("baseline")) { coordinator.baseline(timestamp); continue }
+                            if (event.getBoolean("baseline")) { generation.ifCurrent(epoch) { coordinator.baseline(timestamp) }; continue }
                             val marker = event.getString("marker")
                             val uri = event.getString("uri")
-                            if (uri != null) { if (generation.accepts(epoch)) image(uri, timestamp, marker); continue }
+                            if (uri != null) { generation.ifCurrent(epoch) { image(uri, timestamp, marker) }; continue }
                             val fd = remote!!.openText(event.getLong("id"))
                             if (fd == null) { failed("OVERFLOW"); continue }
+                            if (!generation.accepts(epoch)) { fd.close(); break }
+                            reading = fd
                             val closer = scope.launch { delay(CaptureProtocol.TIMEOUT_MS); runCatching { fd.close() } }
                             try {
                                 val text = ParcelFileDescriptor.AutoCloseInputStream(fd).use { CaptureProtocol.readText(it) }
-                                if (generation.accepts(epoch)) coordinator.enhancedText(text, timestamp, marker)
-                            } finally { closer.cancel(); runCatching { fd.close() } }
+                                generation.ifCurrent(epoch) { if (!coordinator.enhancedText(text, timestamp, marker)) failed("OVERFLOW") }
+                            } finally { closer.cancel(); reading = null; runCatching { fd.close() } }
                         }
                     } catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         var cause: Throwable = error
                         while (cause.cause != null && cause.cause !== cause) cause = cause.cause!!
-                        val code = if (cause is ReflectiveOperationException || cause is UnsupportedOperationException) "UNSUPPORTED" else "CONNECTION_FAILED"
+                        val code = when {
+                            cause is SecurityException -> "ACCESS_DENIED"
+                            cause is ReflectiveOperationException || cause is UnsupportedOperationException -> "UNSUPPORTED"
+                            else -> "CONNECTION_FAILED"
+                        }
                         if (generation.accepts(epoch)) failed(code)
                     }
                 }
             }
             override fun onServiceDisconnected(name: ComponentName) { if (generation.accepts(epoch)) failed("CONNECTION_FAILED") }
         }
-        fun unbind() { runCatching { Shizuku.unbindUserService(args, connection, true) } }
+        fun unbind() {
+            runCatching { Shizuku.unbindUserService(args, connection, true) }
+            // Also release SDK connection cache when a timed-out service never connected.
+            runCatching { Shizuku.unbindUserService(args, connection, false) }
+        }
     }
     @Synchronized fun start(connected: () -> Unit, failed: (String) -> Unit) {
         stop()
@@ -76,10 +87,10 @@ class ShizukuCaptureProvider(private val context: Context, private val coordinat
     @Synchronized fun stop() {
         generation.advance()
         active?.let { session ->
-            session.timeout?.cancel(); session.job?.cancel(); session.channel.close()
+            session.timeout?.cancel(); session.job?.cancel(); session.channel.close(); runCatching { session.reading?.close() }
             scope.launch(Dispatchers.IO) {
                 runCatching { session.remote?.unsubscribe() }
-                session.unbind()
+                withContext(Dispatchers.Main.immediate) { session.unbind() }
             }
         }
         active = null

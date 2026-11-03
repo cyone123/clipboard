@@ -18,27 +18,42 @@ class EnhancementManager(private val app: ClipApplication) {
     private var foreground = false
     private var host = false
     private val provider = ShizukuCaptureProvider(app, app.capture, scope) { uri, timestamp, marker ->
-        app.capture.enhancedImage(uri, timestamp, marker) { message -> scope.launch {
+        val accepted = app.capture.enhancedImage(uri, timestamp, marker) { message -> scope.launch {
             loaded.await(); lifecycle.contentProblem(message)
             Diagnostics(app).record(Diagnostics.Code.EnhancementImageRejected)
         } }
+        if (!accepted) scope.launch { loaded.await(); lifecycle.failure("OVERFLOW"); Diagnostics(app).record(Diagnostics.Code.EnhancementOverflow) }
     }
+    private val overflowAt = java.util.concurrent.atomic.AtomicLong(-1000)
     private val received = Shizuku.OnBinderReceivedListener { scope.launch { loaded.await(); lifecycle.binderChanged() } }
     private val dead = Shizuku.OnBinderDeadListener { scope.launch { loaded.await(); lifecycle.failure("CONNECTION_FAILED") } }
     private val permission = Shizuku.OnRequestPermissionResultListener { request, result ->
         if (request == REQUEST) scope.launch { loaded.await(); if (result == PackageManager.PERMISSION_GRANTED) lifecycle.refresh() else lifecycle.failure("PERMISSION_DENIED") }
     }
     init {
+        app.capture.enhancedActive = true // Hold automatic foreground capture until saved mode is loaded.
         Shizuku.addBinderReceivedListenerSticky(received)
         Shizuku.addBinderDeadListener(dead)
         Shizuku.addRequestPermissionResultListener(permission)
         scope.launch {
             app.service.ready.first { it }
-            val values = withContext(Dispatchers.IO) { app.service.repository.setting("enhancementWanted") to app.service.repository.setting("enhancementRunning") }
+            val values = try {
+                withContext(Dispatchers.IO) { app.service.repository.setting("enhancementWanted") to app.service.repository.setting("enhancementRunning") }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                app.service.notices.tryEmit("增强设置读取失败，先使用普通模式")
+                null to null
+            }
             lifecycle = EnhancementLifecycle(scope, values.first == "true", { ShizukuEnvironment.inspect(app) }, notifications::allowed,
                 object : EnhancementBackend {
                     override fun start(connected: () -> Unit, failed: (String) -> Unit) {
-                        provider.start({ scope.launch { connected() } }, { code -> scope.launch { failed(code) } })
+                        provider.start({ scope.launch { connected() } }, { code ->
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (code != "OVERFLOW" || now - overflowAt.getAndSet(now) >= 1000) scope.launch {
+                                if (code == "OVERFLOW") Diagnostics(app).record(Diagnostics.Code.EnhancementOverflow)
+                                failed(code)
+                            }
+                        })
                     }
                     override fun stop() { provider.stop(); app.capture.enhancedActive = false }
                 }, { wanted -> app.service.submit { app.service.repository.setting("enhancementWanted", wanted.toString()) } },
@@ -48,16 +63,18 @@ class EnhancementManager(private val app: ClipApplication) {
                 { notifications.lost(); app.service.notices.tryEmit("增强监听已中断，普通模式仍可使用"); Diagnostics(app).record(Diagnostics.Code.EnhancementLost) },
                 { value ->
                     val wasListening = state.value.phase == EnhancementPhase.Listening
-                    state.value = value; app.capture.enhancedActive = value.phase == EnhancementPhase.Listening
+                    state.value = value; app.capture.enhancedActive = value.wanted && value.phase in listOf(EnhancementPhase.Connecting, EnhancementPhase.Listening)
                     if (value.phase == EnhancementPhase.Listening && !wasListening) {
                         notifications.restored(); app.service.submit { app.service.repository.setting("enhancementRunning", "true") }
                     }
                     if (host) notifications.update(value)
                 })
             if (values.second == "true") lifecycle.interrupted()
+            app.capture.enhancedActive = false
             loaded.complete(Unit)
             lifecycle.paused(app.service.config.value.paused)
             lifecycle.visible(foreground)
+            if (!app.capture.enhancedActive) app.capture.capture(app.clipboard.focused.value, false)
             launch { app.service.config.map { it.paused }.distinctUntilChanged().collect { lifecycle.paused(it) } }
             launch {
                 while (isActive) {

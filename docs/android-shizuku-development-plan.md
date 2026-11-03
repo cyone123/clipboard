@@ -1,5 +1,7 @@
 # Android Shizuku 增强提前实施计划
 
+状态：S1～S5 实现与宿主机验证完成（86 项测试、Lint 0 errors）；真机 AT-11/12 待用户执行。见 [记录](android-shizuku-progress.md) 与 [验收表](android-shizuku-acceptance.md)。
+
 2026-11-03：原 P5 的增强能力独立提前至 P3.5 后实施；P3.6、LAN、WebDAV 不在本轮。目标为 ColorOS 16、ADB Shizuku、无 Root。后台文本为核心验收，图片仅普通 UID 已获 URI 权限时尽力支持。
 
 | 阶段 | 范围 | 退出条件 |
@@ -25,3 +27,5 @@
 每阶段执行必要构建/测试/Lint 后独立提交；保留用户已有修改。使用 D:/Java/Android 工具链。开发不启动模拟器或真机，不把宿主机测试当作厂商兼容通过。S5 提供真机清单，由用户验收 AT-11/12 后关闭。
 
 依据：[Shizuku API](https://github.com/RikkaApps/Shizuku-API)、[Android FGS 类型](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use)、[AOSP ClipboardService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android16-release/services/core/java/com/android/server/clipboard/ClipboardService.java)。
+
+撤权兼容性说明：官方 Shizuku 管理器可能直接强停客户端；此时无法即时通知，下次打开显示中断/待授权。应用仍存活的失效路径验证一次通知。参见 [官方实现](https://github.com/RikkaApps/Shizuku/blob/master/server/src/main/java/rikka/shizuku/server/ShizukuService.java)。

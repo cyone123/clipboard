@@ -75,4 +75,30 @@ class EnhancementLifecycleTest {
         assertEquals(EnhancementPhase.NotificationRequired, f.controller.state.value.phase); assertEquals(2, f.backend.starts)
         f.controller.wanted(false)
     }
+    @Test fun denialDuringRetryAndRepeatedResumeDoNotStartExtraHosts() = runTest {
+        val f = Fixture(this, true)
+        f.controller.visible(true); f.controller.visible(true); f.controller.refresh()
+        assertEquals(1, f.hostStarts)
+        f.controller.hostStarted(); f.backend.connected(); f.backend.failed("CONNECTION_FAILED")
+        f.notifications = false; advanceTimeBy(1000); runCurrent()
+        assertEquals(1, f.backend.starts); assertEquals(EnhancementPhase.NotificationRequired, f.controller.state.value.phase)
+        f.controller.wanted(false)
+    }
+    @Test fun shellAccessDenialIsPermanentAndStaleFailureCannotBreakNewConnection() = runTest {
+        val f = Fixture(this); f.listen(); val oldFailure = f.backend.failed
+        f.controller.paused(true); f.controller.paused(false); f.backend.connected()
+        oldFailure("CONNECTION_FAILED"); assertEquals(EnhancementPhase.Listening, f.controller.state.value.phase)
+        f.backend.failed("ACCESS_DENIED"); advanceUntilIdle()
+        assertEquals(2, f.backend.starts); assertEquals(EnhancementPhase.Unsupported, f.controller.state.value.phase)
+    }
+
+    @Test fun interruptedSessionRemainsVisibleUntilConnectionRecovers() = runTest {
+        val f = Fixture(this, true); f.controller.interrupted()
+        f.environment = EnhancementPhase.PermissionRequired; f.controller.visible(true)
+        assertEquals(EnhancementPhase.PermissionRequired, f.controller.state.value.phase)
+        assertNotNull(f.controller.state.value.problem)
+        f.environment = EnhancementPhase.Connecting; f.controller.binderChanged(); f.controller.hostStarted(); f.backend.connected()
+        assertNull(f.controller.state.value.problem)
+    }
+
 }

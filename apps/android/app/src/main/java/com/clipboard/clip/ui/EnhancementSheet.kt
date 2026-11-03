@@ -44,7 +44,7 @@ fun enhancementDescription(phase: EnhancementPhase): String = when (phase) {
     EnhancementPhase.Listening -> "监听已注册。ColorOS 的实际捕获与后台存活请以真机测试为准。"
     EnhancementPhase.Paused -> "后台读取和自动队列收集已停止，主动保存与分享仍可使用。"
     EnhancementPhase.Degraded -> "历史与队列已保留。请检查 Shizuku 服务，再重新连接。"
-    EnhancementPhase.Unsupported -> "首轮支持 ADB / shell Shizuku。Root 身份或未知系统接口不会尝试连接。"
+    EnhancementPhase.Unsupported -> "首轮支持 ADB / shell Shizuku。Root、未知接口或系统拒绝后台访问时会降级，请保留诊断反馈。"
 }
 
 @Composable

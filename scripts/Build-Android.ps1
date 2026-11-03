@@ -12,7 +12,7 @@ try {
     $tasks = @(':app:assembleDebug')
     if ($Verify) { $tasks += @(':app:testDebugUnitTest', ':app:lintDebug') }
     if ($RefreshLocks) { $tasks += '--write-locks' }
-    & (Join-Path $android 'gradlew.bat') -p $android @tasks --console=plain
+    & (Join-Path $android 'gradlew.bat') -p $android @tasks --max-workers=4 --console=plain
     if ($LASTEXITCODE -ne 0) { throw "Android build failed ($LASTEXITCODE)" }
     $output = Join-Path $repo 'artifacts/Clip-Android'
     New-Item -ItemType Directory -Force $output | Out-Null

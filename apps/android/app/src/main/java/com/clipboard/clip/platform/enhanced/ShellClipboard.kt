@@ -9,6 +9,7 @@ import java.lang.reflect.Proxy
 // This class must never be instantiated in the APK application process.
 @android.annotation.SuppressLint("SoonBlockedPrivateApi", "PrivateApi", "DiscouragedPrivateApi")
 class ShellClipboard(private val user: Int) : AutoCloseable {
+    init { check(android.os.Process.myUid() == 2000) { "Shell-only clipboard adapter" } }
     private val type = Class.forName("android.content.IClipboard")
     private val service = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "clipboard") as IBinder
     private val remote = Class.forName("android.content.IClipboard\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, service)

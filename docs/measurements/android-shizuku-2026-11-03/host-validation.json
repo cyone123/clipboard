@@ -1,0 +1,238 @@
+{
+  "generatedAt": "2026-11-03T22:50:50.112076+08:00",
+  "scope": "S1-S5 implementation and Windows host validation only; no emulator or physical-device execution",
+  "build": {
+    "command": "./scripts/Build-Android.ps1 -Verify",
+    "result": "passed",
+    "offlineStrictDependencies": "assembleDebug --offline --dependency-verification=strict passed",
+    "shizukuApi": "13.1.5",
+    "gradle": "8.14",
+    "agp": "8.11.1",
+    "jdk": "Zulu 21.0.4",
+    "maxWorkers": 4
+  },
+  "junit": {
+    "tests": 86,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "suites": [
+      {
+        "name": "com.clipboard.clip.EnhancedCaptureTest",
+        "tests": 22,
+        "cases": [
+          "sharedCoordinatorBaselinesDedupeOwnWritesAndQueueOrder[29]",
+          "snapshotIdsAreOneShotBoundedAndNeverReusedAcrossClear[29]",
+          "utf8TransportIsExactBoundedAndRejectsMalformedBytes[29]",
+          "standardParcelErrorsPreservePermanentFailureTypes[29]",
+          "absentShizukuDoesNotAffectStandardMode[29]",
+          "oldGenerationAndForeignUidAreRejected[29]",
+          "enhancementSettingsReopenWithoutChangingHistoryOrQueue[29]",
+          "ordinarySubscriptionsDoNotDetachEachOther[29]",
+          "knownSignatureFamiliesAndUnknownSignatures[29]",
+          "diagnosticDiskFailureCannotBreakCaptureControl[29]",
+          "snapshotExpiryAndActualFrameworkReadSignature[29]",
+          "sharedCoordinatorBaselinesDedupeOwnWritesAndQueueOrder",
+          "snapshotIdsAreOneShotBoundedAndNeverReusedAcrossClear",
+          "utf8TransportIsExactBoundedAndRejectsMalformedBytes",
+          "standardParcelErrorsPreservePermanentFailureTypes",
+          "absentShizukuDoesNotAffectStandardMode",
+          "oldGenerationAndForeignUidAreRejected",
+          "enhancementSettingsReopenWithoutChangingHistoryOrQueue",
+          "ordinarySubscriptionsDoNotDetachEachOther",
+          "knownSignatureFamiliesAndUnknownSignatures",
+          "diagnosticDiskFailureCannotBreakCaptureControl",
+          "snapshotExpiryAndActualFrameworkReadSignature"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.EnhancedImageTest",
+        "tests": 2,
+        "cases": [
+          "phaseLabelsAreCompleteAndNeverContainClipboardBodies",
+          "readableOriginalUsesNormalUidAndDeniedOrMissingImageDoesNotBreakText"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.EnhancementLifecycleTest",
+        "tests": 10,
+        "cases": [
+          "failureNotifiesOnceAndRetriesAtOneThreeTenSecondsThenStops",
+          "contentFailuresDoNotDisconnectTextListenerOrAlertLoss",
+          "pauseStopsSourceAndLateSuccessCannotRestartIt",
+          "backgroundBinderArrivalDoesNotStartForegroundHost",
+          "permissionRevocationAndUnsupportedNeverRetry",
+          "cancellingRetryAndRevokingNotificationsCannotRestartListener",
+          "interruptedSessionRemainsVisibleUntilConnectionRecovers",
+          "denialDuringRetryAndRepeatedResumeDoNotStartExtraHosts",
+          "shellAccessDenialIsPermanentAndStaleFailureCannotBreakNewConnection",
+          "neverStartsWithoutExplicitIntentAndBothPermissions"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.EnhancementNotificationTest",
+        "tests": 4,
+        "cases": [
+          "runningNotificationIsPrivateHasControlsAndNeverContainsBody[29]",
+          "disabledNotificationChannelBlocksEnhancement[29]",
+          "runningNotificationIsPrivateHasControlsAndNeverContainsBody",
+          "disabledNotificationChannelBlocksEnhancement"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.EnhancementStateTest",
+        "tests": 2,
+        "cases": [
+          "authorizationAndFailureRemainDistinct",
+          "onlyListeningIsAvailable"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.HistoryManagementTest",
+        "tests": 9,
+        "cases": [
+          "unexpectedExceptionsNeverEnterDiagnosticText",
+          "shareParsingRejectsMultipleRemoteAndUnsupportedContent",
+          "tenThousandTextSearchRecordsHostP95",
+          "queuedIndependentSettingChangesCannotOverwriteEachOther",
+          "pauseDoesNotCollectOldContentButExplicitSaveAndNewEventsWork",
+          "deletingAndClearingKeepTombstonesButAllowNewLifecycles",
+          "settingsAndDeviceIdentityPersistAndInvalidLimitsRollback",
+          "literalSearchFiltersAndPagesWithoutWildcardExpansion",
+          "capacityEvictionIsLocalAndFavoritesSurvive"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.ImageHistoryTest",
+        "tests": 9,
+        "cases": [
+          "localCapacityEvictionCannotDeleteQueueReferencedImage",
+          "duplicateImageUsesSameInstanceAndStartupRecoveryKeepsReferences",
+          "databaseFailureAfterAtomicMoveReclaimsUncommittedImage",
+          "imageBudgetEvictsOnlyLocalNonFavoritesAndRetainsProtectedOriginal",
+          "lowDiskAndMissingSourceFailSafely",
+          "bytePixelMimeAndCorruptionLimitsRejectWithoutDatabaseRows",
+          "jpegOrientationAndWebpKeepOriginalBytesAndCompatiblePng",
+          "originalPngSurvivesSourceRemovalWithAlphaAndDimensions",
+          "queueImageSnapshotSurvivesHistoryDeleteRestartAndCompletedRewind"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.PlatformTest",
+        "tests": 8,
+        "cases": [
+          "providerServesOnlyPrivateImages[29]",
+          "settingsSurviveDatabaseReopen[29]",
+          "multiItemClipboardIsNeverSilentlyTruncated[29]",
+          "backgroundReadIsBlockedAndTextCanBeWritten[29]",
+          "providerServesOnlyPrivateImages",
+          "settingsSurviveDatabaseReopen",
+          "multiItemClipboardIsNeverSilentlyTruncated",
+          "backgroundReadIsBlockedAndTextCanBeWritten"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.QueueTest",
+        "tests": 13,
+        "cases": [
+          "batchAddingAnUnavailableItemRollsBackTheWholeBatch",
+          "automaticDedupeManualDuplicatesFifoAndOwnWriteSuppression",
+          "schemaTwoUpgradeRetainsHistoryFavoritesAndSettings",
+          "clipboardFailureKeepsCursorAndCanRetry",
+          "emptyCompletedAndRewindAtStartAreSafe",
+          "restartRecoversCursorAndInterruptedLeaseWithoutAutomaticWrites",
+          "staleReordersConsumedPrefixAndRemovalsCannotCorruptProgress",
+          "cursorCommitFailureAfterWritingRemainsRetryable",
+          "acceptedCapturesFinishBeforeNextAndLaterCapturesStayOutOfQueue",
+          "appendReplaceAskAndPauseRespectCollectionPolicy",
+          "repeatedClickAndEditsAreRejectedWhileCopyIsPending",
+          "snapshotsOutliveDeletedHistoryAndClearNeverDeletesHistory",
+          "automaticQueueInsertFailureRollsBackHistoryAndObservation"
+        ]
+      },
+      {
+        "name": "com.clipboard.clip.TextHistoryTest",
+        "tests": 7,
+        "cases": [
+          "exactUtf8IdentityMatchesWindowsAndNeverTrims",
+          "observationPersistsAcrossServiceRestart",
+          "sensitiveEmptyAndOversizeInputsDoNotEnterHistory",
+          "duplicatesTouchOneInstanceAndReopenKeepsFullText",
+          "callbacksRefocusAndOwnWritesCannotRetouchHistory",
+          "versionOneMigrationKeepsExistingSettings",
+          "failedCaptureDoesNotCommitObservationAndCanBeRetried"
+        ]
+      }
+    ]
+  },
+  "lint": {
+    "errors": 0,
+    "warnings": 23,
+    "warningIds": {
+      "AndroidGradlePluginVersion": 1,
+      "GradleDependency": 8,
+      "NewerVersionAvailable": 4,
+      "ModifierParameter": 2,
+      "ObsoleteSdkInt": 1,
+      "UsableSpace": 2,
+      "MonochromeLauncherIcon": 1,
+      "UseKtx": 4
+    },
+    "exception": "ShellClipboard locally suppresses non-SDK reflection warnings, guarded to shell UID2000, per official UserService behavior"
+  },
+  "apk": {
+    "path": "artifacts/Clip-Android/Clip-debug.apk",
+    "package": "com.clipboard.clip",
+    "versionName": "0.3.6-shizuku",
+    "versionCode": 6,
+    "bytes": 58431967,
+    "sha256": "ee1d30be24afa55bf447cfaa6e21ec6fbd69c035c393c8d52edb61d496e9b105",
+    "minSdk": 29,
+    "targetSdk": 36,
+    "debugSignatureV2Verified": true,
+    "certificateSha256": "687d8437cdf3cd7e06b1a1c7f5926e23ab5e1eeaa2629c95eb31104f465573e4"
+  },
+  "manifest": {
+    "permissions": [
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+      "android.permission.POST_NOTIFICATIONS",
+      "com.clipboard.clip.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+      "moe.shizuku.manager.permission.API_V23"
+    ],
+    "enhancedServiceExported": false,
+    "foregroundType": "specialUse",
+    "shizukuProviderPermission": "android.permission.INTERACT_ACROSS_USERS_FULL",
+    "bootReceiver": false,
+    "receiverActions": [
+      "androidx.profileinstaller.action.INSTALL_PROFILE",
+      "androidx.profileinstaller.action.SKIP_FILE",
+      "androidx.profileinstaller.action.SAVE_PROFILE",
+      "androidx.profileinstaller.action.BENCHMARK_OPERATION"
+    ],
+    "networkPermission": false,
+    "allowBackup": false
+  },
+  "compatibility": {
+    "roomSchema": 3,
+    "newHistoryMigrationRequired": false,
+    "settingsHistoryQueueReopen": "passed on host SDK29/34",
+    "deviceUpgradeInstall": "not executed"
+  },
+  "deviceAcceptance": {
+    "target": "ColorOS 16, ADB Shizuku shell UID2000",
+    "AT-11": "pending user",
+    "AT-12": "pending user",
+    "revocationCaveat": "Official manager can force-stop clients on revocation. Immediate notification is impossible in that path; verify interruption and reauthorization on next launch.",
+    "notExecuted": [
+      "physical Binder and hidden system API behavior",
+      "device install or upgrade",
+      "real foreground service and authorization flow",
+      "ColorOS background and lockscreen behavior",
+      "MD3 visual and accessibility validation",
+      "real source-app image permissions and target-app paste compatibility",
+      "24h battery and process lifetime",
+      "P3.6 performance and full acceptance"
+    ]
+  }
+}

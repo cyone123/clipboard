@@ -19,6 +19,7 @@ import com.clipboard.clip.platform.SharedContent
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ClipApplication
+    private var captureSubscription: AutoCloseable? = null
     private var pendingCapture = false
     private var enhancementSettings by androidx.compose.runtime.mutableStateOf(false)
     private val model by viewModels<ClipViewModel> { object : ViewModelProvider.Factory {
@@ -32,8 +33,8 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() { super.onResume(); app.enhancement.visible(true) }
     override fun onPause() { app.enhancement.visible(false); super.onPause() }
-    override fun onStart() { super.onStart(); app.clipboard.start { capture(false) } }
-    override fun onStop() { app.clipboard.stop(); app.clipboard.focused.value = false; super.onStop() }
+    override fun onStart() { super.onStart(); captureSubscription = app.clipboard.start { capture(false) } }
+    override fun onStop() { captureSubscription?.close(); captureSubscription = null; app.clipboard.focused.value = false; super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)

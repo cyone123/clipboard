@@ -193,13 +193,13 @@ private fun DevicePage(service: ClipService, config: AppConfig, ready: Boolean) 
         }
         CapabilityStrip(config.paused)
         EnhancementStatusCard()
-        Text(when (capability) {
+        Text("普通入口：" + when (capability) {
             com.clipboard.clip.platform.CaptureCapability.PermissionRequired -> "系统拒绝剪贴板访问，请在前台重试。普通模式没有可用于解锁后台读取的权限开关。"
             com.clipboard.clip.platform.CaptureCapability.Error -> "最近一次读取失败，可通过“保存当前内容”重试。"
             else -> if (focused) "当前窗口有焦点，可尝试读取系统剪贴板。" else "当前窗口无焦点，读取暂不可用。"
         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("${usage.items} 条历史 · ${usage.favorites} 条收藏", style = MaterialTheme.typography.titleMedium)
-        Text("图片 ${formatBytes(usage.imageBytes)}\n本地内容不上传，后台复制不保证采集。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("图片 ${formatBytes(usage.imageBytes)}\n本地内容不上传；后台捕获能力见增强状态。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider()
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(Icons.Outlined.Devices, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)

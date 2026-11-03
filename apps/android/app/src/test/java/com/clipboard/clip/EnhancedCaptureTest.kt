@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [29, 34])
 class EnhancedCaptureTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     @Test fun utf8TransportIsExactBoundedAndRejectsMalformedBytes() {
@@ -81,4 +81,56 @@ class EnhancedCaptureTest {
         val clipboard = AndroidClipboard(context); clipboard.writeText("normal")
         assertEquals("normal", clipboard.textInput(clipboard.read(true)!!)!!.text)
     }
+    @Test fun snapshotExpiryAndActualFrameworkReadSignature() {
+        var time = 0L
+        val snapshots = TextSnapshots { time }
+        val id = snapshots.put(byteArrayOf(1)); time = 10_000
+        assertNull(snapshots.take(id))
+        repeat(8) { snapshots.put(byteArrayOf(1)) }; time += 10_000
+        assertNotNull(snapshots.take(snapshots.put(byteArrayOf(2))))
+        val framework = Class.forName("android.content.IClipboard")
+        val method = ClipboardSignatures.method(framework, "getPrimaryClip")
+        assertEquals(method.parameterCount, ClipboardSignatures.arguments(method.parameterTypes, null, 0).size)
+    }
+    @Test fun ordinarySubscriptionsDoNotDetachEachOther() {
+        val clipboard = AndroidClipboard(context)
+        var firstCount = 0; var secondCount = 0
+        val first = clipboard.start { firstCount++ }; val second = clipboard.start { secondCount++ }
+        clipboard.writeText("both"); assertEquals(1, firstCount); assertEquals(1, secondCount)
+        first.close(); clipboard.writeText("second remains")
+        assertEquals(1, firstCount); assertEquals(2, secondCount)
+        second.close(); clipboard.writeText("neither"); assertEquals(2, secondCount); clipboard.stop()
+    }
+    @Test fun enhancementSettingsReopenWithoutChangingHistoryOrQueue() = runBlocking {
+        context.deleteDatabase("clip.db")
+        var db = ClipDatabase.open(context)
+        try {
+            val repo = LocalHistoryRepository(db)
+            val item = repo.saveText("existing history")
+            repo.favorite(listOf(item.id), true)
+            val queue = LocalQueueRepository(db); queue.recover(); queue.append(listOf(item.id))
+            repo.setting("enhancementWanted", "true"); repo.setting("enhancementRunning", "true")
+            db.close(); db = ClipDatabase.open(context)
+            assertEquals("existing history", db.history().item(item.id)!!.text)
+            assertTrue(db.history().item(item.id)!!.favorite)
+            assertEquals("true", db.settings().get("enhancementWanted"))
+            assertEquals(1, LocalQueueRepository(db).current().count)
+            assertEquals(3, db.openHelper.readableDatabase.version)
+        } finally { db.close() }
+    }
+
+    @Test fun standardParcelErrorsPreservePermanentFailureTypes() {
+        listOf(UnsupportedOperationException("Unsupported clipboard interface"), SecurityException("Clipboard access denied")).forEach { error ->
+            val parcel = android.os.Parcel.obtain()
+            try { parcel.writeException(error); parcel.setDataPosition(0); assertThrows(error.javaClass) { parcel.readException() } }
+            finally { parcel.recycle() }
+        }
+    }
+
+    @Test fun diagnosticDiskFailureCannotBreakCaptureControl() {
+        val path = java.io.File(context.filesDir, "diagnostics/status.txt")
+        path.delete(); path.mkdirs()
+        try { Diagnostics(context).record(Diagnostics.Code.EnhancementLost) } finally { path.delete() }
+    }
+
 }

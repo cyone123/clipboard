@@ -48,6 +48,12 @@
         <InfoBar x:Name="Notice" Grid.Row="2" IsOpen="False" Severity="Informational" IsClosable="True" />
         <Grid x:Name="HistoryContent" Grid.Row="3">
           <ListView x:Name="HistoryList" SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
+            <ListView.ItemContainerTransitions>
+              <TransitionCollection>
+                <AddDeleteThemeTransition />
+                <RepositionThemeTransition IsStaggeringEnabled="False" />
+              </TransitionCollection>
+            </ListView.ItemContainerTransitions>
             <ListView.Footer>
               <StackPanel HorizontalAlignment="Center" Spacing="8" Margin="0,8">
                 <Button x:Name="LoadMoreButton" Content="加载更早的历史" Click="LoadMore_Click" HorizontalAlignment="Center" Visibility="Collapsed" />
@@ -64,7 +70,8 @@
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
               <DataTemplate x:DataType="local:HistoryRow">
-                <Border Tag="{x:Bind Item}" Tapped="History_Tapped" Padding="14" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <Border Tag="{x:Bind Item, Mode=OneWay}" Tapped="History_Tapped" Unloaded="HistoryCard_Unloaded" Padding="14" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                  <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
                   <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*" />
@@ -76,44 +83,44 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                       </Grid.RowDefinitions>
-                      <TextBlock Text="{x:Bind Title}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontSize="14" />
+                      <TextBlock Text="{x:Bind Title, Mode=OneWay}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontSize="14" />
                       <Grid Grid.Row="1">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="*" />
                           <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Bind Detail}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Detail}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        <TextBlock Text="{x:Bind Detail, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Detail, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                       </Grid>
                       <Border Grid.Row="2" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120">
                         <Image Width="{x:Bind ThumbnailWidth}" Height="{x:Bind ThumbnailHeight}" Loaded="Thumbnail_Loaded" Unloaded="Thumbnail_Unloaded" DataContextChanged="Thumbnail_DataContextChanged" EffectiveViewportChanged="Thumbnail_ViewportChanged" Stretch="Uniform" AutomationProperties.Name="图片缩略图" />
                       </Border>
                     </Grid>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Top">
-                      <Button Tag="{x:Bind Item}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
+                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
                         <FontIcon Glyph="&#xE74D;" FontSize="14" />
                       </Button>
                       <Button Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
                         <FontIcon Glyph="&#xE712;" FontSize="14" />
                         <Button.Flyout>
                           <MenuFlyout Placement="Right">
-                            <MenuFlyoutItem Text="复制" Tag="{x:Bind Item}" Click="RowCopy_Click">
+                            <MenuFlyoutItem Text="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="RowCopy_Click">
                               <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE8C8;" />
                               </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="预览" Tag="{x:Bind Item}" Click="RowPreview_Click">
+                            <MenuFlyoutItem Text="预览" Tag="{x:Bind Item, Mode=OneWay}" Click="RowPreview_Click">
                               <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE890;" />
                               </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="{x:Bind FavoriteActionText}" Tag="{x:Bind Item}" Click="RowFavorite_Click">
+                            <MenuFlyoutItem Text="{x:Bind FavoriteActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}" Click="RowFavorite_Click">
                               <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE734;" />
                               </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item}" Click="RowQueue_Click">
+                            <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
                               <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE710;" />
                               </MenuFlyoutItem.Icon>

@@ -23,7 +23,8 @@ internal sealed partial class HistoryRepository : IHistoryRepository
         using var db = Open();
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA user_version";
-        if (Convert.ToInt32(command.ExecuteScalar()) > 4) throw new InvalidOperationException("Database created by a newer application");
+        var version = Convert.ToInt32(command.ExecuteScalar());
+        if (version > 5) throw new InvalidOperationException("Database created by a newer application");
         command.CommandText = """
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -31,11 +32,10 @@ internal sealed partial class HistoryRepository : IHistoryRepository
               id TEXT PRIMARY KEY, content_id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT,
               blob_id TEXT, mime TEXT, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
               bytes INTEGER NOT NULL DEFAULT 0, origin_format TEXT, representation TEXT NOT NULL DEFAULT 'original',
-              first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, copy_count INTEGER NOT NULL,
+              first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
               favorite INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', deleted_at INTEGER);
             CREATE UNIQUE INDEX IF NOT EXISTS ix_content_live ON items(content_id) WHERE state != 'deleted';
             CREATE INDEX IF NOT EXISTS ix_recent ON items(state, last_at DESC);
-            CREATE TABLE IF NOT EXISTS captures (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, captured_at INTEGER NOT NULL, source_app TEXT);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS blobs (blob_id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, local_path TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS image_assets (asset_id TEXT PRIMARY KEY,item_id TEXT UNIQUE NOT NULL,original_blob_id TEXT NOT NULL,
@@ -51,9 +51,26 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             CREATE TABLE IF NOT EXISTS previous_queue_entries (id TEXT PRIMARY KEY,content_id TEXT NOT NULL,
               position INTEGER NOT NULL,snapshot TEXT NOT NULL,blob_id TEXT);
             UPDATE paste_queue SET state='Ready',revision=revision+1 WHERE state='Pasting';
-            PRAGMA user_version=4;
             """;
         command.ExecuteNonQuery();
+        if (version < 5)
+        {
+            using var tx = db.BeginTransaction();
+            command.Transaction = tx;
+            command.CommandText = "SELECT count(*) FROM pragma_table_info('items') WHERE name='copy_count'";
+            if (Convert.ToInt32(command.ExecuteScalar()) > 0)
+            {
+                command.CommandText = "ALTER TABLE items DROP COLUMN copy_count";
+                command.ExecuteNonQuery();
+            }
+            command.CommandText = """
+                DROP TABLE IF EXISTS captures;
+                UPDATE queue_entries SET snapshot=json_remove(snapshot,'$.CopyCount');
+                UPDATE previous_queue_entries SET snapshot=json_remove(snapshot,'$.CopyCount');
+                PRAGMA user_version=5;
+                """;
+            command.ExecuteNonQuery(); tx.Commit();
+        }
     }
     private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -66,9 +83,9 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             using var cmd = db.CreateCommand(); cmd.Transaction = tx;
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             cmd.CommandText = """
-                INSERT INTO items(id,content_id,kind,text,blob_id,mime,width,height,bytes,origin_format,representation,first_at,last_at,copy_count)
-                VALUES($id,$content,$kind,$text,$blob,$mime,$w,$h,$bytes,$format,$repr,$now,$now,1)
-                ON CONFLICT(content_id) WHERE state != 'deleted' DO UPDATE SET last_at=$now,copy_count=copy_count+1,state='active',text=excluded.text,
+                INSERT INTO items(id,content_id,kind,text,blob_id,mime,width,height,bytes,origin_format,representation,first_at,last_at)
+                VALUES($id,$content,$kind,$text,$blob,$mime,$w,$h,$bytes,$format,$repr,$now,$now)
+                ON CONFLICT(content_id) WHERE state != 'deleted' DO UPDATE SET last_at=$now,state='active',text=excluded.text,
                   blob_id=excluded.blob_id,mime=excluded.mime,width=excluded.width,height=excluded.height,bytes=excluded.bytes
                 RETURNING *;
                 """;
@@ -92,11 +109,6 @@ internal sealed partial class HistoryRepository : IHistoryRepository
                 image.Parameters.AddWithValue("$w", width); image.Parameters.AddWithValue("$h", height); image.Parameters.AddWithValue("$format", format!); image.Parameters.AddWithValue("$repr", representation);
                 image.ExecuteNonQuery();
             }
-            cmd.Parameters.Clear();
-            cmd.CommandText = "INSERT INTO captures VALUES($id,$item,$now,$source); DELETE FROM captures WHERE id IN (SELECT id FROM captures ORDER BY captured_at DESC LIMIT -1 OFFSET 20000);";
-            cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N")); cmd.Parameters.AddWithValue("$item", item.Id);
-            cmd.Parameters.AddWithValue("$now", now); cmd.Parameters.AddWithValue("$source", (object?)source ?? DBNull.Value);
-            cmd.ExecuteNonQuery();
             var queueCleanup = automatic is not null && AppendAutomatic(db, tx, item, automatic);
             if (automatic is null && collectionSession is not null) AppendCaptured(db, tx, item, collectionSession);
             tx.Commit();
@@ -116,7 +128,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             using var reader = cmd.ExecuteReader(); var items = new List<HistoryItem>(); while (reader.Read()) items.Add(Read(reader)); return items;
         }
     }
-    private static HistoryItem Read(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetString(10), r.GetInt64(11), r.GetInt64(12), r.GetInt32(13), r.GetBoolean(14));
+    private static HistoryItem Read(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetString(10), r.GetInt64(11), r.GetInt64(12), r.GetBoolean(13));
     internal IReadOnlyList<HistorySummary> SearchSummaries(string query = "", string kind = "", bool favorites = false, int limit = 100, int offset = 0)
     {
         lock (gate)
@@ -125,7 +137,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             // Filter against the complete body in SQLite, project only a bounded preview into the UI.
             cmd.CommandText = """
                 SELECT id,kind,substr(coalesce(text,''),1,200),length(coalesce(text,'')),blob_id,mime,
-                    width,height,bytes,last_at,copy_count,favorite
+                    width,height,bytes,last_at,favorite
                 FROM items WHERE state='active'
                     AND ($query='' OR instr(lower(coalesce(text,'')),lower($query))>0)
                     AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1)
@@ -137,7 +149,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             using var r = cmd.ExecuteReader(); var results = new List<HistorySummary>();
             while (r.Read()) results.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3),
                 r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5),
-                r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.GetInt64(9), r.GetInt32(10), r.GetBoolean(11)));
+                r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.GetInt64(9), r.GetBoolean(10)));
             return results;
         }
     }
@@ -183,7 +195,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
                 cmd.CommandText = "UPDATE items SET state='deleted',deleted_at=$now,text=NULL WHERE state!='deleted' AND ($id IS NULL OR id=$id)";
                 cmd.Parameters.AddWithValue("$id", (object?)id ?? DBNull.Value); cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()); cmd.ExecuteNonQuery();
             }
-            using var captures = db.CreateCommand(); captures.Transaction = tx; captures.CommandText = "DELETE FROM captures WHERE item_id IN(SELECT id FROM items WHERE state='deleted')"; captures.ExecuteNonQuery(); tx.Commit();
+            tx.Commit();
         }
     }
     internal bool EnforceLimits(int countLimit, long imageByteLimit)

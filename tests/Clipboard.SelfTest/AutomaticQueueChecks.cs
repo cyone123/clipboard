@@ -103,8 +103,8 @@ internal static class AutomaticQueueChecks
         await using (var context = new Context())
         {
             await context.Copy("A", 0); await context.Copy("A", 25000); await context.Copy("B", 50000);
-            check(context.Titles.SequenceEqual(new[] { "A", "B" }) && context.Repository.Search("A").Single().CopyCount == 2,
-                "deduplicated external copying refreshes the sliding timer and updates history counts");
+            check(context.Titles.SequenceEqual(new[] { "A", "B" }) && context.Repository.Search("A").Count == 1,
+                "deduplicated external copying refreshes the sliding timer and retains one history record");
             await context.Copy("C", 80000);
             check(context.Titles.SequenceEqual(new[] { "A", "B", "C" }), "copy exactly at the interval boundary appends");
             await context.Copy("D", 110001);
@@ -124,7 +124,7 @@ internal static class AutomaticQueueChecks
             check(context.Repository.GetQueueState().Count == 3, "failed paste leaves B pending and therefore still deduplicated");
             var a = context.Repository.Search("A").Single();
             await context.Service.ChangeQueueAsync(r => r.AddToQueue(new[] { a.Id, a.Id }));
-            check(context.Repository.GetQueueState().Count == 5 && context.Repository.Search("A").Single().CopyCount == 3,
+            check(context.Repository.GetQueueState().Count == 5 && context.Repository.Search("A").Single().Id == a.Id,
                 "manual history additions remain independent duplicates in automatic mode");
         }
 

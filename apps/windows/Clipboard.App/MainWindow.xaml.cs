@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Windowing;
 using Windows.Graphics;
 using Windows.System;
@@ -54,7 +55,7 @@ public sealed partial class MainWindow : Window
         var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
         ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
-        service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (quitting) return; host.UpdateTray(); if (AppWindow.IsVisible) await RefreshAsync(); });
+        service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (quitting) return; host.UpdateTray(); if (AppWindow.IsVisible) await RefreshAsync(preserveRows: true); });
         service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
         host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
         Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };
@@ -78,7 +79,7 @@ public sealed partial class MainWindow : Window
     }
     private HistorySummary? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
     private HistorySummary[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
-    private async Task RefreshAsync(bool append = false)
+    private async Task RefreshAsync(bool append = false, bool preserveRows = false)
     {
         if (!ready || panelHidden || quitting || settingsPage is not null) return;
         if (queueVisible) { await RefreshQueueAsync(); return; }
@@ -86,16 +87,21 @@ public sealed partial class MainWindow : Window
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
         var onlyFavorites = favorites;
-        var offset = append ? nextOffset : 0;
+        var offset = append ? nextOffset : preserveRows ? Math.Max(0, nextOffset - rows.Count) : 0;
+        var limit = preserveRows ? Math.Max(PageSize, rows.Count) : PageSize;
         LoadMoreButton.IsEnabled = false;
         try
         {
-            var items = await Task.Run(() => service.Repository.SearchSummaries(query, kind, onlyFavorites, PageSize, offset));
+            var items = await Task.Run(() => service.Repository.SearchSummaries(query, kind, onlyFavorites, limit, offset));
             if (version != searchVersion) return;
             var selectedIds = SelectedItems.Select(i => i.Id).ToHashSet();
-            if (!append) { thumbnails.Reset(clearCache: false); rows.Clear(); }
-            var existing = rows.Select(r => r.Item.Id).ToHashSet();
-            foreach (var item in items) if (existing.Add(item.Id)) rows.Add(new HistoryRow(item));
+            if (preserveRows && !append) ReconcileHistoryRows(items);
+            else
+            {
+                if (!append) { thumbnails.Reset(clearCache: false); rows.Clear(); }
+                var existing = rows.Select(r => r.Item.Id).ToHashSet();
+                foreach (var item in items) if (existing.Add(item.Id)) rows.Add(new HistoryRow(item));
+            }
             nextOffset = offset + items.Count;
             var selectionRemoved = false;
             while (rows.Count > MaxResidentRows)
@@ -105,9 +111,10 @@ public sealed partial class MainWindow : Window
             }
             if (selectionRemoved) ShowStatus("已加载更早的历史，部分先前选择已移出当前列表。");
             RecentButton.Visibility = nextOffset > rows.Count ? Visibility.Visible : Visibility.Collapsed;
-            if (!append) foreach (var row in rows.Where(r => selectedIds.Contains(r.Item.Id))) HistoryList.SelectedItems.Add(row);
+            if (!append) foreach (var row in rows.Where(r => selectedIds.Contains(r.Item.Id)))
+                if (!HistoryList.SelectedItems.Contains(row)) HistoryList.SelectedItems.Add(row);
             if (HistoryList.SelectedItems.Count == 0 && rows.Count > 0) HistoryList.SelectedItem = rows[0];
-            LoadMoreButton.Visibility = items.Count == PageSize ? Visibility.Visible : Visibility.Collapsed;
+            LoadMoreButton.Visibility = items.Count == limit ? Visibility.Visible : Visibility.Collapsed;
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             var filtered = query.Length > 0 || kind.Length > 0;
             EmptyTitle.Text = filtered ? "未找到匹配内容" : onlyFavorites ? "暂无收藏内容" : "暂无历史记录";
@@ -119,6 +126,53 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Diagnostics.Log("search", ex); ShowStatus("读取历史失败，请重试。"); }
         finally { if (version == searchVersion) LoadMoreButton.IsEnabled = true; }
     }
+    private void ReconcileHistoryRows(IReadOnlyList<HistorySummary> items)
+    {
+        // Preserve unchanged row instances so ListView can animate the gap closing
+        // instead of replaying the entrance animation for every remaining item.
+        var ids = items.Select(item => item.Id).ToHashSet();
+        for (var i = rows.Count - 1; i >= 0; i--)
+            if (!ids.Contains(rows[i].Item.Id)) rows.RemoveAt(i);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var index = i;
+            while (index < rows.Count && rows[index].Item.Id != items[i].Id) index++;
+            if (index == rows.Count) rows.Insert(i, new HistoryRow(items[i]));
+            else
+            {
+                if (index != i) rows.Move(index, i);
+                var favoriteChanged = rows[i].Item.Favorite != items[i].Favorite;
+                rows[i].Update(items[i]);
+                if (favoriteChanged && !favorites) AnimateFavoriteFeedback(rows[i]);
+            }
+        }
+    }
+    private void AnimateFavoriteFeedback(HistoryRow row)
+    {
+        if (panelHidden || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled
+            || HistoryList.ContainerFromItem(row) is not ListViewItem container
+            || container.ContentTemplateRoot is not Border card
+            || card.RenderTransform is not TranslateTransform transform) return;
+        StopFavoriteFeedback(card);
+        var motion = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(260) };
+        foreach (var (milliseconds, y) in new[] { (0, 0d), (85, -3d), (175, 0.6d), (260, 0d) })
+            motion.KeyFrames.Add(new EasingDoubleKeyFrame
+            {
+                KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(milliseconds)), Value = y,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
+        Storyboard.SetTarget(motion, transform); Storyboard.SetTargetProperty(motion, "Y");
+        var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
+        storyboard.Children.Add(motion);
+        card.Resources["FavoriteFeedback"] = storyboard;
+        storyboard.Begin();
+    }
+    private static void StopFavoriteFeedback(Border card)
+    {
+        if (card.Resources.TryGetValue("FavoriteFeedback", out var value) && value is Storyboard storyboard)
+        { storyboard.Stop(); card.Resources.Remove("FavoriteFeedback"); }
+    }
+    private void HistoryCard_Unloaded(object sender, RoutedEventArgs e) => StopFavoriteFeedback((Border)sender);
     private async void LoadMore_Click(object sender, RoutedEventArgs e) => await RefreshAsync(true);
     private async void Recent_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
     internal void ShowPanel()
@@ -486,7 +540,53 @@ public sealed partial class MainWindow : Window
         ApplyAppearance(); await RefreshAsync();
         CheckSettingsLifecycle();
         await CheckQueueLifecycleAsync();
+        await CheckHistoryRemovalAsync();
         await CheckThumbnailPresenterAsync();
+    }
+    private async Task CheckHistoryRemovalAsync()
+    {
+        await service.MutateAsync(r =>
+        {
+            r.Delete();
+            for (var i = 0; i < 120; i++) r.UpsertText($"History motion {i}", null);
+        });
+        await RefreshAsync();
+        await RefreshAsync(append: true);
+        var original = rows.ToDictionary(row => row.Item.Id);
+        var selected = rows[60];
+        HistoryList.SelectedItems.Clear(); HistoryList.SelectedItem = selected;
+        var deleted = new[] { rows[0].Item.Id, rows[30].Item.Id, rows[119].Item.Id };
+        var reset = false;
+        var replaced = false;
+        void Changed(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        {
+            reset |= e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset;
+            replaced |= e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Replace;
+        }
+        rows.CollectionChanged += Changed;
+        try
+        {
+            foreach (var favorite in new[] { true, false })
+            {
+                await service.MutateAsync(r => r.SetFavorite(new[] { selected.Item.Id }, favorite));
+                await RefreshAsync(preserveRows: true);
+                if (reset || replaced || !ReferenceEquals(rows[60], selected) || selected.Item.Favorite != favorite
+                    || selected.FavoriteActionText != (favorite ? "取消收藏" : "收藏")
+                    || !HistoryList.SelectedItems.Contains(selected))
+                    throw new InvalidOperationException("Favorite update replaced the row or lost its state/selection");
+            }
+            await service.MutateAsync(r => r.Delete(deleted));
+            await RefreshAsync(preserveRows: true);
+            if (reset || rows.Count != 117 || nextOffset != 117
+                || rows.Any(row => deleted.Contains(row.Item.Id) || !ReferenceEquals(row, original[row.Item.Id]))
+                || !HistoryList.SelectedItems.Contains(selected))
+                throw new InvalidOperationException("History deletion recreated surviving rows or lost loaded history/selection");
+            await service.MutateAsync(r => r.Delete());
+            await RefreshAsync(preserveRows: true);
+            if (reset || rows.Count != 0 || EmptyState.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("History deletion empty state failed");
+        }
+        finally { rows.CollectionChanged -= Changed; }
     }
     private void CheckSettingsLifecycle()
     {
@@ -509,7 +609,7 @@ public sealed partial class MainWindow : Window
             16, 8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
         var imported = await service.Images.ImportAsync(await ImageStore.EncodeAsync(bitmap, Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId), "PNG");
         var row = new HistoryRow(new HistorySummary("smoke", "image", "", 0, imported.Hash, imported.Mime,
-            imported.Width, imported.Height, imported.Bytes, 0, 1, false));
+            imported.Width, imported.Height, imported.Bytes, 0, false));
         var first = new Image(); var second = new Image();
         var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var loads = 0;

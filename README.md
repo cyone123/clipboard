@@ -34,6 +34,8 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 
 运行 `scripts/Publish-Windows.ps1`，输出自包含目录 `artifacts/Clip-Windows-x64/`。保留整个目录并启动 `Clipboard.App.exe`。默认 `Ctrl+Alt+V` 唤出浮窗，托盘右键退出。
 
+后续构建固定覆盖此目录，不再创建按功能命名的新输出目录。发布前若此目录的程序正在运行，先从托盘退出后再构建。
+
 轻量自检：`dotnet run --project tests/Clipboard.SelfTest`。发布程序支持 `--smoke-test`，使用临时数据检查启动资源，不读取或修改实际剪贴板。
 
 原生剪贴板回归：`dotnet run --project tests/Clipboard.SelfTest -- --native-clipboard-test`。使用独立进程和非交互窗口站的隔离剪贴板，检查自身写回抑制及队列不会循环追加，不触碰用户桌面的剪贴板。

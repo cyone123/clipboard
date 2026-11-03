@@ -2,7 +2,7 @@ namespace Clip;
 
 public sealed record HistoryItem(string Id, string ContentId, string Kind, string? Text, string? BlobId,
     string? Mime, int Width, int Height, long Bytes, string? OriginFormat, string Representation,
-    long FirstAt, long LastAt, int CopyCount, bool Favorite)
+    long FirstAt, long LastAt, bool Favorite)
 {
     public string Title => Kind == "image" ? "图片" : (Text ?? "")[..Math.Min(Text?.Length ?? 0, 200)].Replace('\r', ' ').Replace('\n', ' ');
     public string Detail => Kind == "image" ? $"{Width} × {Height} · {Mime?.Replace("image/", "").ToUpperInvariant()} · {Bytes / 1024d:0.#} KB" : $"文本 · {Text?.Length ?? 0:N0} 字符";
@@ -17,7 +17,7 @@ internal interface IHistoryRepository
 
 // A list row deliberately cannot retain the full clipboard body.
 public sealed record HistorySummary(string Id, string Kind, string Summary, long TextLength, string? BlobId,
-    string? Mime, int Width, int Height, long Bytes, long LastAt, int CopyCount, bool Favorite)
+    string? Mime, int Width, int Height, long Bytes, long LastAt, bool Favorite)
 {
     public string Title => Kind == "image" ? "图片" : Summary.Replace('\r', ' ').Replace('\n', ' ');
     public string Detail => Kind == "image" ? $"{Width} × {Height} · {Mime?.Replace("image/", "").ToUpperInvariant()} · {Bytes / 1024d:0.#} KB" : $"文本 · {TextLength:N0} 字符";

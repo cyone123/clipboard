@@ -12,7 +12,8 @@ void Check(bool condition, string message) { if (!condition) throw new Exception
 var a = repository.UpsertText("A", "test");
 repository.UpsertText("B", "test");
 var repeated = repository.UpsertText("A", "test");
-Check(repository.Search().Count == 2 && a.Id == repeated.Id && repeated.CopyCount == 2, "repeat capture updates one item");
+Check(repository.Search().Count == 2 && a.Id == repeated.Id && repeated.FirstAt == a.FirstAt && repeated.LastAt >= a.LastAt,
+    "repeat capture retains identity and first timestamp while refreshing the recent timestamp");
 repository.UpsertText("a", null); repository.UpsertText("A\n", null); repository.UpsertText("A\r\n", null);
 Check(repository.Search().Count == 5, "case and line endings retain identity");
 var reopened = new HistoryRepository(directory);
@@ -58,7 +59,7 @@ var revived = repository.UpsertText("B", null);
 Check(revived.Text == "B", "evicted text can be recaptured with its body");
 repository.Delete(new[] { a.Id });
 var newA = repository.UpsertText("A", null);
-Check(newA.Id != a.Id && newA.CopyCount == 1, "explicit delete starts a new lifecycle on recapture");
+Check(newA.Id != a.Id, "explicit delete starts a new lifecycle on recapture");
 var preferences = new AppSettings();
 Check(preferences.Excludes("keepassxc", null) && !preferences.Excludes("notepad", null), "process exclusions ignore extension and case");
 Check((preferences with { Exclusions = @"C:\Private\vault.exe" }).Excludes("vault", @"c:\private\VAULT.EXE"), "path exclusion matches full path ignoring case");

@@ -17,8 +17,8 @@ internal static class PasteQueueChecks
         repository.SetQueueCollecting(true);
         var session = repository.GetQueueState().Session;
         var a = Capture("A", session); var b = Capture("B", session); var repeated = Capture("A", session); var c = Capture("C", session);
-        check(repository.GetQueueRows().Select(r => r.Title).SequenceEqual(new[] { "A", "B", "C" }) && repeated.CopyCount == 2,
-            "AT-03 automatic collection deduplicates A B A C while history counts repeats");
+        check(repository.GetQueueRows().Select(r => r.Title).SequenceEqual(new[] { "A", "B", "C" }) && repository.Search("A").Single().Id == repeated.Id,
+            "AT-03 collection deduplicates A B A C and retains one history identity for A");
         Capture("admitted before collection", null);
         Capture("wrong session", "stale-session");
         check(repository.GetQueueState().Count == 3, "only copies admitted into the current collection session are enqueued");
@@ -124,6 +124,48 @@ internal static class PasteQueueChecks
         var migrated = new HistoryRepository(migrateDirectory);
         check(migrated.GetQueueState().Count == 0 && migrated.Search(favorites: true).Single().Id == legacyItem.Id
             && AppSettings.Load(migrated.GetSetting("preferences")).Hotkey == "X", "v2 migration preserves existing history, favorites and preferences");
+        migrated.AddToQueue(new[] { legacyItem.Id, legacyItem.Id });
+        var legacyQueueIds = migrated.GetQueueRows().Select(row => row.Id).ToArray();
+        using (var db = new SqliteConnection($"Data Source={Path.Combine(migrateDirectory, "history.db")}"))
+        {
+            db.Open(); using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                ALTER TABLE items ADD COLUMN copy_count INTEGER NOT NULL DEFAULT 7;
+                CREATE TABLE captures(id TEXT PRIMARY KEY,item_id TEXT NOT NULL,captured_at INTEGER NOT NULL,source_app TEXT);
+                INSERT INTO captures SELECT id,id,last_at,'test' FROM items;
+                UPDATE queue_entries SET snapshot=json_set(snapshot,'$.CopyCount',7);
+                INSERT INTO previous_queue VALUES(1,1);
+                INSERT INTO previous_queue_entries SELECT * FROM queue_entries;
+                UPDATE paste_queue SET cursor=1,state='Ready';
+                PRAGMA user_version=4;
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        migrated = new HistoryRepository(migrateDirectory);
+        using (var db = new SqliteConnection($"Data Source={Path.Combine(migrateDirectory, "history.db")}"))
+        {
+            db.Open(); using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                SELECT (SELECT count(*) FROM pragma_table_info('items') WHERE name='copy_count')
+                    +(SELECT count(*) FROM sqlite_master WHERE type='table' AND name='captures')
+                    +(SELECT count(*) FROM queue_entries WHERE json_type(snapshot,'$.CopyCount') IS NOT NULL)
+                    +(SELECT count(*) FROM previous_queue_entries WHERE json_type(snapshot,'$.CopyCount') IS NOT NULL)
+                """;
+            check(Convert.ToInt32(cmd.ExecuteScalar()) == 0, "v5 migration removes stored copy counts, capture events and queue snapshot counts");
+        }
+        check(migrated.GetQueueState() is { Count: 2, Cursor: 1, HasPrevious: true }
+            && migrated.GetQueueRows().Select(row => row.Id).SequenceEqual(legacyQueueIds)
+            && migrated.Search(favorites: true).Single().Id == legacyItem.Id,
+            "copy-count removal preserves history, favorites, ordered queue entries and cursor");
+        var legacyLease = migrated.BeginQueuePaste()!;
+        check(legacyLease.Item.Text == "legacy history", "migrated queue snapshots remain pasteable");
+        migrated.FinishQueuePaste(legacyLease, true);
+        migrated.RestorePreviousQueue();
+        check(migrated.GetQueueState() is { Count: 2, Cursor: 1 }
+            && migrated.GetQueueRows().Select(row => row.Id).SequenceEqual(legacyQueueIds), "count removal preserves previous queue recovery and cursor");
+        var beforeRepeat = migrated.Search().Single();
+        check(migrated.UpsertText("legacy history", null).Id == beforeRepeat.Id && migrated.Search().Count == 1,
+            "migrated history continues deduplicating copies without recreating count storage");
         var defaults = AppSettings.Load("{\"Hotkey\":\"X\"}");
         check(defaults.Hotkey == "X" && defaults.CollectHotkey == "Q" && defaults.NextHotkey == "J" && defaults.BackHotkey == "K",
             "legacy preferences acquire configurable queue hotkey defaults");

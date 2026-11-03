@@ -69,6 +69,7 @@ internal static class NativeClipboardChecks
         {
             external.WriteText("A"); Complete(service.CaptureAsync());
             now = 1000; external.WriteText("B"); Complete(service.CaptureAsync());
+            var capturedHistory = repository.Search().ToArray();
             for (var i = 0; i < 2; i++)
             {
                 var lease = service.BeginQueuePasteAsync().GetAwaiter().GetResult() ?? throw new Exception("Expected native paste lease");
@@ -82,7 +83,7 @@ internal static class NativeClipboardChecks
             }
             Check(service.BeginQueuePasteAsync().GetAwaiter().GetResult() is null && repository.GetQueueState().State == "Completed",
                 "native automatic queue finishes after its original two entries instead of growing indefinitely");
-            Check(repository.Search().All(item => item.CopyCount == 1), "native queue paste does not increment history copy counts");
+            Check(repository.Search().SequenceEqual(capturedHistory), "native queue paste leaves history records and copy timestamps unchanged");
             now = 2000; external.WriteText("A"); Complete(service.CaptureAsync());
             Check(repository.GetQueueState() is { Count: 3, Cursor: 2 }, "real external recopy of a consumed item still appends normally");
             var retry = service.BeginQueuePasteAsync().GetAwaiter().GetResult() ?? throw new Exception("Expected recopy lease");

@@ -16,6 +16,7 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -25,8 +26,9 @@ class HistoryManagementTest {
     private lateinit var repo: LocalHistoryRepository
     private lateinit var service: ClipService
     private lateinit var scope: CoroutineScope
+    private val clock = AtomicLong(100)
     @Before fun setup() {
-        context.deleteDatabase("clip.db"); db = ClipDatabase.open(context); repo = LocalHistoryRepository(db)
+        context.deleteDatabase("clip.db"); db = ClipDatabase.open(context); repo = LocalHistoryRepository(db) { clock.getAndIncrement() }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         service = ClipService(repo, AndroidClipboard(context), scope, Diagnostics(context))
     }

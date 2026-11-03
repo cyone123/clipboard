@@ -3,6 +3,7 @@ package com.clipboard.clip.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -36,7 +37,7 @@ fun SettingsSheet(service: ClipService, dismiss: () -> Unit, clear: () -> Unit) 
             SettingSwitch("跟随壁纸配色", "关闭后使用蓝紫色主题", config.dynamicColor) { service.updateConfig(config.copy(dynamicColor = it)) }
             HorizontalDivider()
             Text("历史与存储", style = MaterialTheme.typography.titleLarge)
-            Text("${usage.items} 条历史 · ${usage.favorites} 条收藏\n图片 ${formatBytes(usage.imageBytes)} · 收藏引用 ${formatBytes(usage.favoriteBytes)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${usage.items} 条历史 · ${usage.favorites} 条收藏\n图片 ${formatBytes(usage.imageBytes)}\n收藏引用 ${formatBytes(usage.favoriteBytes)} · 队列引用 ${formatBytes(usage.queueBytes)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (usage.overBudget) Text("收藏或队列仍占用图片空间，请手动整理。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             NumberField("非收藏历史上限", count, "1–100,000 条") { count = it }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -50,6 +51,15 @@ fun SettingsSheet(service: ClipService, dismiss: () -> Unit, clear: () -> Unit) 
                 if (c == null || c !in 1..100_000 || b == null || b !in 16..16384 || s == null || s !in 1..100 || s > b) error = "请填写范围内的整数，单图上限不能超过图片总量。"
                 else { error = null; service.updateConfig(config.copy(historyLimit = c, imageBudget = b * 1048576, maxImageBytes = s * 1048576), feedback = true) }
             }, modifier = Modifier.fillMaxWidth()) { Text("保存保留策略") }
+            HorizontalDivider()
+            Text("队列", style = MaterialTheme.typography.titleLarge)
+            Text("非空队列重新开始收集时", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            listOf("append" to "追加到当前队列", "replace" to "清空并新建", "ask" to "每次询问").forEach { (value, label) ->
+                Row(Modifier.fillMaxWidth().clickable { service.updateConfig(config.copy(queueStart = value)) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(config.queueStart == value, { service.updateConfig(config.copy(queueStart = value)) })
+                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
             HorizontalDivider()
             Text("隐私", style = MaterialTheme.typography.titleLarge)
             Text("仅本地存储，不上传内容。可识别的敏感标记会阻止保存；普通模式无法可靠识别来源应用或所有敏感内容。历史默认排除系统备份和设备迁移。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

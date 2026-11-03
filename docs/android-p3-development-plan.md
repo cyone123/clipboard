@@ -1,7 +1,7 @@
 # P3：Android 本地 MVP 分阶段开发计划
 
 > 日期：2026-11-03
-> 状态：P3.1～P3.5 按顺序开发；实施结果见 [开发记录](android-p3-progress.md)
+> 状态：P3.1～P3.5 实现与宿主机验证完成；设备/视觉验收按用户要求暂缓，P3.6 待实施。结果见 [开发记录](android-p3-progress.md)
 > 前置：P1、P2 已完成，按现有 Windows 实现衔接
 > 依据：[产品需求与技术设计](clipboard-app-prd-architecture-v1.md) 第 2.2、3～5、7～10 节
 

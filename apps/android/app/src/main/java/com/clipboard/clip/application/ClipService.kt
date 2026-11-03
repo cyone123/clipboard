@@ -12,12 +12,14 @@ import androidx.room.withTransaction
 
 /** One FIFO for accepted captures and controls, shared by every Activity instance. */
 class ClipService(val repository: LocalHistoryRepository, private val writer: ClipboardWriter,
-    scope: CoroutineScope, private val diagnostics: Diagnostics, val blobs: PrivateBlobStore? = null) {
+    scope: CoroutineScope, private val diagnostics: Diagnostics, val blobs: PrivateBlobStore? = null) : PasteQueueService {
     private val commands = Channel<suspend () -> Unit>(32)
     val notices = NoticeBus()
     val config = MutableStateFlow(AppConfig())
     val usage = MutableStateFlow(StorageUsage())
     val ready = MutableStateFlow(false)
+    val queue = LocalQueueRepository(repository.db)
+    val copying = MutableStateFlow(false)
     private var skipObservationAfterResume = false
     private var resumedAt = 0L
     var deviceId = ""
@@ -26,6 +28,7 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         commands.trySend {
             deviceId = repository.setting("deviceId") ?: ContentIdentity.newId().also { repository.setting("deviceId", it) }
             config.value = repository.readConfig()
+            queue.recover()
             maintain()
             ready.value = true
         }
@@ -38,18 +41,21 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
             }
         }
     }
-    fun submit(command: suspend () -> Unit) {
-        if (commands.trySend(command).isFailure) notices.tryEmit("任务较多，请稍后重试")
+    fun submit(command: suspend () -> Unit): Boolean {
+        val accepted = commands.trySend(command).isSuccess
+        if (!accepted) notices.tryEmit("任务较多，请稍后重试")
+        return accepted
     }
     suspend fun awaitIdle() { val done = CompletableDeferred<Unit>(); commands.send { done.complete(Unit) }; done.await() }
     private suspend fun recoverFiles() {
         val store = blobs ?: return
-        val images = repository.db.history().images()
+        val images = repository.db.history().images() + repository.db.queue().images().map { it.snapshot }
         store.recover(images.flatMap { listOfNotNull(store.file(it.blobId!!, it.mime!!).name, it.compatible) }.toSet(), images.mapNotNull { it.thumbnail }.toSet())
     }
-    private suspend fun imageUsage(favoritesOnly: Boolean = false): Long {
+    private suspend fun imageUsage(favoritesOnly: Boolean = false, queueOnly: Boolean = false): Long {
         val store = blobs ?: return 0
-        val images = repository.db.history().images().filter { !favoritesOnly || it.favorite }
+        val history = if (queueOnly) emptyList() else repository.db.history().images().filter { !favoritesOnly || it.favorite }
+        val images = history + if (favoritesOnly) emptyList() else repository.db.queue().images().map { it.snapshot }
         return images.flatMap { listOfNotNull(store.file(it.blobId!!, it.mime!!), it.compatible?.let { name -> java.io.File(store.root, name) }, it.thumbnail?.let { name -> java.io.File(store.thumbnails, name) }) }
             .distinctBy { it.path }.sumOf { it.length() }
     }
@@ -57,7 +63,7 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         repository.trim(config.value) { imageUsage() }
         recoverFiles()
         val bytes = imageUsage()
-        usage.value = StorageUsage(repository.db.history().activeCount(), repository.db.history().favoriteCount(), bytes, imageUsage(true), overBudget = bytes > config.value.imageBudget)
+        usage.value = StorageUsage(repository.db.history().activeCount(), repository.db.history().favoriteCount(), bytes, imageUsage(true), imageUsage(queueOnly = true), overBudget = bytes > config.value.imageBudget)
     }
     fun updateConfig(value: AppConfig, feedback: Boolean = false) {
         val base = config.value
@@ -71,7 +77,10 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
                 imageBudget = if (value.imageBudget != base.imageBudget) value.imageBudget else current.imageBudget,
                 maxImageBytes = if (value.maxImageBytes != base.maxImageBytes) value.maxImageBytes else current.maxImageBytes,
                 queueStart = if (value.queueStart != base.queueStart) value.queueStart else current.queueStart)
-            repository.writeConfig(merged)
+            repository.db.withTransaction {
+                repository.writeConfig(merged)
+                if (merged.paused) queue.end()
+            }
             if (current.paused && !merged.paused) { skipObservationAfterResume = true; resumedAt = System.currentTimeMillis() }
             config.value = merged
             maintain()
@@ -95,7 +104,8 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         try {
             val image = store.import(input.uri, config.value.maxImageBytes)
             repository.db.withTransaction {
-                repository.saveImage(image)
+                val item = repository.saveImage(image)
+                if (!config.value.paused) queue.autoAppend(item)
                 repository.setting("lastImageObservation", observation)
             }
             if (explicit) notices.emit("图片已保存到历史")
@@ -123,7 +133,8 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         }
         if (!explicit && last == observation) return@submit
         repository.db.withTransaction {
-            repository.saveText(input.text)
+            val item = repository.saveText(input.text)
+            if (!config.value.paused) queue.autoAppend(item)
             repository.setting("lastObservation", observation)
         }
         maintain()
@@ -135,6 +146,48 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         if (item.kind == "text") writer.writeText(requireNotNull(item.text))
         else writer.writeImage(requireNotNull(blobs).file(requireNotNull(item.blobId), requireNotNull(item.mime)))
         notices.emit("已复制")
+    }
+    private fun editQueue(action: suspend () -> Unit): Boolean {
+        if (copying.value) { notices.tryEmit("正在复制，请稍候"); return false }
+        return submit { action(); maintain() }
+    }
+    fun addToQueue(ids: List<String>) = editQueue { queue.append(ids); notices.emit("已加入队列") }
+    override fun beginCollection(replace: Boolean?): Boolean = editQueue {
+        if (config.value.paused) throw UserFacingException("请先恢复自动捕获，再开始收集")
+        val status = queue.current()
+        if (replace == null && config.value.queueStart == "ask" && status.count > 0) throw UserFacingException("请选择追加或新建队列")
+        queue.begin(replace ?: (config.value.queueStart == "replace"))
+    }
+    override fun endCollection(): Boolean = editQueue { queue.end() }
+    override fun rewindQueue(): Boolean = editQueue { queue.rewind() }
+    override fun clearQueue(): Boolean = editQueue { queue.clear() }
+    fun moveQueue(id: String, delta: Int, revision: Long) = editQueue { queue.move(id, delta, revision) }
+    fun reorderQueue(ids: List<String>, revision: Long) = editQueue { queue.reorder(ids, revision) }
+    fun removeQueue(id: String, revision: Long) = editQueue { queue.remove(id, revision) }
+    override fun copyNext(): Boolean {
+        if (!copying.compareAndSet(false, true)) { notices.tryEmit("正在复制，请稍候"); return false }
+        val accepted = submit {
+            var lease: QueueLease? = null
+            var written = false
+            try {
+                queue.end()
+                lease = queue.lease()
+                val item = lease.snapshot
+                if (item.kind == "text") writer.writeText(requireNotNull(item.text))
+                else writer.writeImage(requireNotNull(blobs).file(requireNotNull(item.blobId), requireNotNull(item.mime)))
+                written = true
+                queue.commit(lease)
+                notices.emit("已复制第 ${lease.position + 1} 项，请在目标应用粘贴")
+            } catch (error: Exception) {
+                lease?.let { queue.abort(it) }
+                if (error is CancellationException) throw error
+                if (error is UserFacingException && !written) throw error
+                diagnostics.record(Diagnostics.Code.ClipboardFailure)
+                throw UserFacingException(if (written) "已写入剪贴板，但进度保存失败；请确认后重试" else "复制未完成，队列进度已保留，请重试")
+            } finally { copying.value = false }
+        }
+        if (!accepted) copying.value = false
+        return accepted
     }
 }
 

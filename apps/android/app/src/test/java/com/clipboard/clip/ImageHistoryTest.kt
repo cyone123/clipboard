@@ -16,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -26,9 +27,10 @@ class ImageHistoryTest {
     private lateinit var store: PrivateBlobStore
     private lateinit var repo: LocalHistoryRepository
     private lateinit var clipboard: AndroidClipboard
+    private val time = AtomicLong(100)
     @Before fun setup() {
         context.deleteDatabase("clip.db")
-        db = ClipDatabase.open(context); repo = LocalHistoryRepository(db)
+        db = ClipDatabase.open(context); repo = LocalHistoryRepository(db) { time.getAndIncrement() }
         store = PrivateBlobStore(context) { Long.MAX_VALUE }
         clipboard = AndroidClipboard(context)
     }
@@ -117,5 +119,38 @@ class ImageHistoryTest {
         store.recover(retained.map { store.file(it.blobId!!, it.mime!!).name }.toSet(), retained.mapNotNull { it.thumbnail }.toSet())
         assertTrue(store.file(first.blobId!!, first.mime!!).exists())
         assertFalse(store.file(other.blobId!!, other.mime!!).exists())
+    }
+    @Test fun queueImageSnapshotSurvivesHistoryDeleteRestartAndCompletedRewind() = runBlocking {
+        var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            var service = ClipService(repo, clipboard, scope, Diagnostics(context), store); service.awaitIdle()
+            val src = source("transparent.png")
+            service.captureImage(ImageCapture(clipboard.uri(src), "1"), true); service.awaitIdle()
+            val item = repo.db.history().images().single()
+            val original = store.file(item.blobId!!, item.mime!!); val originalBytes = original.readBytes()
+            service.addToQueue(listOf(item.id)); service.awaitIdle(); service.delete(listOf(item.id)); service.awaitIdle()
+            assertTrue(original.exists()); assertTrue(service.usage.value.queueBytes > 0)
+            scope.cancel(); db.close(); db = ClipDatabase.open(context); repo = LocalHistoryRepository(db)
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            service = ClipService(repo, clipboard, scope, Diagnostics(context), store); service.awaitIdle()
+            service.copyNext(); service.awaitIdle(); assertEquals(1, service.queue.current().cursor)
+            assertArrayEquals(originalBytes, context.contentResolver.openInputStream(clipboard.read(true)!!.getItemAt(0).uri)!!.use { it.readBytes() })
+            service.rewindQueue(); service.awaitIdle(); service.copyNext(); service.awaitIdle()
+            assertTrue(original.exists()); assertEquals(1, service.queue.current().cursor)
+            service.clearQueue(); service.awaitIdle(); assertFalse(original.exists()); assertEquals(0L, service.usage.value.imageBytes)
+        } finally { scope.cancel() }
+    }
+    @Test fun localCapacityEvictionCannotDeleteQueueReferencedImage() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val service = ClipService(repo, clipboard, scope, Diagnostics(context), store); service.awaitIdle()
+            val src = source("transparent.png"); service.captureImage(ImageCapture(clipboard.uri(src), "1"), true); service.awaitIdle()
+            val image = repo.db.history().images().single()
+            service.addToQueue(listOf(image.id)); service.awaitIdle()
+            service.updateConfig(service.config.value.copy(historyLimit = 1)); service.capture(TextCapture("newer", "2"), true); service.awaitIdle()
+            assertEquals("evicted", repo.item(image.id)!!.state)
+            assertTrue(store.file(image.blobId!!, image.mime!!).exists())
+            service.copyNext(); service.awaitIdle(); assertEquals(1, service.queue.current().cursor)
+        } finally { scope.cancel() }
     }
 }

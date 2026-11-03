@@ -1,0 +1,156 @@
+{
+  "recordedAt": "2026-11-03T15:24:09+08:00",
+  "stages": "P3.1-P3.5",
+  "command": "./scripts/Build-Android.ps1 -Verify",
+  "build": "passed",
+  "host": "Windows-11-10.0.26100-SP0",
+  "java": "Zulu 21.0.4; JVM target 17",
+  "gradle": "8.14",
+  "agp": "8.11.1",
+  "robolectric": "4.16",
+  "sdkCoverage": [
+    29,
+    34
+  ],
+  "tests": {
+    "total": 46,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "suites": [
+      {
+        "suite": "com.clipboard.clip.HistoryManagementTest",
+        "tests": 9,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "cases": [
+          "unexpectedExceptionsNeverEnterDiagnosticText",
+          "shareParsingRejectsMultipleRemoteAndUnsupportedContent",
+          "tenThousandTextSearchRecordsHostP95",
+          "queuedIndependentSettingChangesCannotOverwriteEachOther",
+          "pauseDoesNotCollectOldContentButExplicitSaveAndNewEventsWork",
+          "deletingAndClearingKeepTombstonesButAllowNewLifecycles",
+          "settingsAndDeviceIdentityPersistAndInvalidLimitsRollback",
+          "literalSearchFiltersAndPagesWithoutWildcardExpansion",
+          "capacityEvictionIsLocalAndFavoritesSurvive"
+        ]
+      },
+      {
+        "suite": "com.clipboard.clip.ImageHistoryTest",
+        "tests": 9,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "cases": [
+          "localCapacityEvictionCannotDeleteQueueReferencedImage",
+          "duplicateImageUsesSameInstanceAndStartupRecoveryKeepsReferences",
+          "databaseFailureAfterAtomicMoveReclaimsUncommittedImage",
+          "imageBudgetEvictsOnlyLocalNonFavoritesAndRetainsProtectedOriginal",
+          "lowDiskAndMissingSourceFailSafely",
+          "bytePixelMimeAndCorruptionLimitsRejectWithoutDatabaseRows",
+          "jpegOrientationAndWebpKeepOriginalBytesAndCompatiblePng",
+          "originalPngSurvivesSourceRemovalWithAlphaAndDimensions",
+          "queueImageSnapshotSurvivesHistoryDeleteRestartAndCompletedRewind"
+        ]
+      },
+      {
+        "suite": "com.clipboard.clip.PlatformTest",
+        "tests": 8,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "cases": [
+          "providerServesOnlyPrivateImages[29]",
+          "settingsSurviveDatabaseReopen[29]",
+          "multiItemClipboardIsNeverSilentlyTruncated[29]",
+          "backgroundReadIsBlockedAndTextCanBeWritten[29]",
+          "providerServesOnlyPrivateImages",
+          "settingsSurviveDatabaseReopen",
+          "multiItemClipboardIsNeverSilentlyTruncated",
+          "backgroundReadIsBlockedAndTextCanBeWritten"
+        ]
+      },
+      {
+        "suite": "com.clipboard.clip.QueueTest",
+        "tests": 13,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "cases": [
+          "batchAddingAnUnavailableItemRollsBackTheWholeBatch",
+          "automaticDedupeManualDuplicatesFifoAndOwnWriteSuppression",
+          "schemaTwoUpgradeRetainsHistoryFavoritesAndSettings",
+          "clipboardFailureKeepsCursorAndCanRetry",
+          "emptyCompletedAndRewindAtStartAreSafe",
+          "restartRecoversCursorAndInterruptedLeaseWithoutAutomaticWrites",
+          "staleReordersConsumedPrefixAndRemovalsCannotCorruptProgress",
+          "cursorCommitFailureAfterWritingRemainsRetryable",
+          "acceptedCapturesFinishBeforeNextAndLaterCapturesStayOutOfQueue",
+          "appendReplaceAskAndPauseRespectCollectionPolicy",
+          "repeatedClickAndEditsAreRejectedWhileCopyIsPending",
+          "snapshotsOutliveDeletedHistoryAndClearNeverDeletesHistory",
+          "automaticQueueInsertFailureRollsBackHistoryAndObservation"
+        ]
+      },
+      {
+        "suite": "com.clipboard.clip.TextHistoryTest",
+        "tests": 7,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "cases": [
+          "exactUtf8IdentityMatchesWindowsAndNeverTrims",
+          "observationPersistsAcrossServiceRestart",
+          "sensitiveEmptyAndOversizeInputsDoNotEnterHistory",
+          "duplicatesTouchOneInstanceAndReopenKeepsFullText",
+          "callbacksRefocusAndOwnWritesCannotRetouchHistory",
+          "versionOneMigrationKeepsExistingSettings",
+          "failedCaptureDoesNotCommitObservationAndCanBeRetried"
+        ]
+      }
+    ]
+  },
+  "lint": {
+    "errors": 0,
+    "warnings": 20,
+    "warningKinds": {
+      "AndroidGradlePluginVersion": 1,
+      "GradleDependency": 8,
+      "NewerVersionAvailable": 4,
+      "ModifierParameter": 2,
+      "ObsoleteSdkInt": 1,
+      "UsableSpace": 2,
+      "MonochromeLauncherIcon": 1,
+      "UseKtx": 1
+    }
+  },
+  "searchBaseline": {
+    "rows": 10000,
+    "queries": 100,
+    "p95Ms": 6.0232,
+    "maxMs": 41.731,
+    "scope": "Windows JVM / Robolectric API 34; query flow to first result, not phone performance"
+  },
+  "apk": {
+    "path": "artifacts/Clip-Android/Clip-debug.apk",
+    "version": "0.3.5",
+    "versionCode": 5,
+    "bytes": 58334091,
+    "sha256": "94414c2d839d9646292a1ce067a32e37cee6f6ff0bef032b849d3fe1a3ebec06",
+    "package": "com.clipboard.clip",
+    "minSdk": 29,
+    "targetSdk": 36,
+    "signatureVerification": "apksigner verify passed; APK v2 signing",
+    "internetPermission": false
+  },
+  "deferredByUser": [
+    "emulator and physical-device visual validation",
+    "device installation and launch",
+    "Quick Settings focus and lock screen",
+    "cross-app URI revocation and image paste",
+    "real drag gestures and accessibility validation",
+    "ColorOS 16 and 24h battery observations"
+  ],
+  "nextMilestone": "P3.6; not executed"
+}

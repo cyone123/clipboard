@@ -11,8 +11,8 @@ android {
         applicationId = "com.clipboard.clip"
         minSdk = 29
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.4"
+        versionCode = 5
+        versionName = "0.3.5"
     }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -22,6 +22,7 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 tasks.withType<Test>().configureEach {
     systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    systemProperty("clip.schemaDir", file("schemas").absolutePath)
     maxHeapSize = "2g"
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.PersistableBundle
 import java.io.File
 import com.clipboard.clip.domain.*
+import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class CaptureCapability { Available, PermissionRequired, Unavailable, Error }
 interface ClipboardCaptureProvider {
@@ -23,13 +24,13 @@ class AndroidClipboard(private val context: Context) : ClipboardCaptureProvider,
     private val token = context.getSharedPreferences("clipboard", Context.MODE_PRIVATE).let { prefs ->
         prefs.getString("token", null) ?: ContentIdentity.newId().also { prefs.edit().putString("token", it).commit() }
     }
-    var capability = CaptureCapability.Available
-        private set
+    val capability = MutableStateFlow(CaptureCapability.Available)
+    val focused = MutableStateFlow(false)
     override fun read(hasFocus: Boolean): ClipData? {
-        if (!hasFocus) return null
-        return try { manager.primaryClip.also { capability = CaptureCapability.Available } }
-        catch (_: SecurityException) { capability = CaptureCapability.PermissionRequired; null }
-        catch (_: RuntimeException) { capability = CaptureCapability.Error; null }
+        if (!hasFocus) { capability.value = CaptureCapability.Unavailable; return null }
+        return try { manager.primaryClip.also { capability.value = CaptureCapability.Available } }
+        catch (_: SecurityException) { capability.value = CaptureCapability.PermissionRequired; null }
+        catch (_: RuntimeException) { capability.value = CaptureCapability.Error; null }
     }
     private fun write(clip: ClipData) {
         clip.description.extras = PersistableBundle().apply { putString(SELF_MARKER, token) }
@@ -49,7 +50,7 @@ class AndroidClipboard(private val context: Context) : ClipboardCaptureProvider,
     fun listen(listener: ClipboardManager.OnPrimaryClipChangedListener) = manager.addPrimaryClipChangedListener(listener)
     fun unlisten(listener: ClipboardManager.OnPrimaryClipChangedListener) = manager.removePrimaryClipChangedListener(listener)
     fun textInput(clip: ClipData): TextCapture? {
-        if (clip.itemCount == 0) return null
+        if (clip.itemCount != 1) return null
         val text = clip.getItemAt(0).text?.toString() ?: return null
         if (text.length > MAX_TEXT_BYTES) throw UserFacingException("文本超过 1 MiB，未保存")
         return TextCapture(text, "clipboard:${clip.description.timestamp}",
@@ -58,7 +59,7 @@ class AndroidClipboard(private val context: Context) : ClipboardCaptureProvider,
                 (lastWrittenTimestamp > 0 && clip.description.timestamp == lastWrittenTimestamp && text == lastWrittenText && android.os.SystemClock.elapsedRealtime() - writtenAt < 5000))
     }
     fun imageInput(clip: ClipData): ImageCapture? {
-        if (clip.itemCount == 0) return null
+        if (clip.itemCount != 1) return null
         val uri = clip.getItemAt(0).uri ?: return null
         if (uri.scheme != "content" || !clip.description.hasMimeType("image/*")) return null
         return ImageCapture(uri, "clipboard:${clip.description.timestamp}",

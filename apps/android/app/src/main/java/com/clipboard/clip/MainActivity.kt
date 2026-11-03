@@ -29,10 +29,11 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) receive(intent)
     }
     override fun onStart() { super.onStart(); app.clipboard.listen(listener) }
-    override fun onStop() { app.clipboard.unlisten(listener); super.onStop() }
+    override fun onStop() { app.clipboard.unlisten(listener); app.clipboard.focused.value = false; super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        app.clipboard.focused.value = hasFocus
         if (hasFocus) { capture(pendingCapture); pendingCapture = false }
     }
     private fun receive(intent: Intent) {

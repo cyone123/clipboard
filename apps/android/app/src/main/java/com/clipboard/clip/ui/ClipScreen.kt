@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -17,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,6 +73,7 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
             else Text("已选择 ${selection.size} 项", style = MaterialTheme.typography.titleLarge)
         }, navigationIcon = { if (selection.isNotEmpty()) IconButton(onClick = { selection = emptySet() }) { Icon(Icons.Outlined.Close, "取消选择") } }, actions = {
             if (selection.isNotEmpty()) {
+                IconButton(onClick = { service.addToQueue(history.filter { it.id in selection }.map { it.id }); selection = emptySet() }) { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, "加入队列") }
                 IconButton(onClick = { service.favorite(selection.toList(), true); selection = emptySet() }) { Icon(Icons.Outlined.StarOutline, "收藏所选") }
                 IconButton(onClick = { confirm = "delete" }) { Icon(Icons.Outlined.DeleteOutline, "删除所选") }
             } else {
@@ -116,7 +119,7 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
                     }
                     if (history.size < count) item { OutlinedButton(onClick = model::more, modifier = Modifier.fillMaxWidth()) { Text("加载更多") } }
                 } else if (tab == 2) DevicePage(service, config, ready)
-                else EmptyState(Icons.Outlined.Queue, "从历史中编排工作流", "本地队列将在下一阶段接入。")
+                else QueuePage(service, config)
             }
         }
     }
@@ -140,6 +143,7 @@ private fun HistoryCard(row: HistorySummary, service: ClipService, selected: Boo
                 if (!selecting) Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "更多操作") }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("加入队列") }, onClick = { menu = false; service.addToQueue(listOf(row.id)) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, null) })
                         DropdownMenuItem(text = { Text("预览内容") }, onClick = { menu = false; preview() }, leadingIcon = { Icon(Icons.Outlined.OpenInFull, null) })
                         DropdownMenuItem(text = { Text("选择此项") }, onClick = { menu = false; select() }, leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, null) })
                     }
@@ -168,6 +172,9 @@ fun CapabilityStrip(paused: Boolean) {
 @Composable
 private fun DevicePage(service: ClipService, config: AppConfig, ready: Boolean) {
     val usage by service.usage.collectAsStateWithLifecycle()
+    val clipboard = (LocalContext.current.applicationContext as com.clipboard.clip.ClipApplication).clipboard
+    val capability by clipboard.capability.collectAsStateWithLifecycle()
+    val focused by clipboard.focused.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
             Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -177,6 +184,11 @@ private fun DevicePage(service: ClipService, config: AppConfig, ready: Boolean) 
             }
         }
         CapabilityStrip(config.paused)
+        Text(when (capability) {
+            com.clipboard.clip.platform.CaptureCapability.PermissionRequired -> "系统拒绝剪贴板访问，请在前台重试。普通模式没有可用于解锁后台读取的权限开关。"
+            com.clipboard.clip.platform.CaptureCapability.Error -> "最近一次读取失败，可通过“保存当前内容”重试。"
+            else -> if (focused) "当前窗口有焦点，可尝试读取系统剪贴板。" else "当前窗口无焦点，读取暂不可用。"
+        }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("${usage.items} 条历史 · ${usage.favorites} 条收藏", style = MaterialTheme.typography.titleMedium)
         Text("图片 ${formatBytes(usage.imageBytes)}\n本地内容不上传，后台复制不保证采集。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider()

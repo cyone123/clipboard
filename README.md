@@ -1,6 +1,6 @@
 # Clip
 
-Windows 11 原生剪贴板历史工具。C# / WinUI 3 / SQLite，本地优先。
+Windows 11 / Android 原生剪贴板历史工具，本地优先。Windows 使用 C# / WinUI 3 / SQLite，Android 使用 Kotlin / Compose Material 3 / Room。
 
 已实现 Windows 历史、收藏和顺序粘贴队列。默认 `Ctrl+Alt+Q` 开始/结束收集，`Ctrl+Alt+J` 粘贴下一项，`Ctrl+Alt+K` 回退一项；快捷键均可在设置中修改。
 
@@ -31,7 +31,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [当前版本内存测量基线](docs/windows-memory-baseline-2026-11-02.md)
 - [使用与验收说明](docs/windows-mvp-user-guide.md)
 
-当前 Windows 版本不包含跨端同步；Android 普通模式本地 MVP 正按 P3 计划开发，构建与测试包说明见上方 Android 文档。
+当前 Windows 版本不包含跨端同步；Android 普通模式本地 MVP 的 P3.1～P3.5 已实现并通过宿主机验证，设备与视觉验收暂缓。构建与测试包说明见上方 Android 文档。
 
 ## 测试包
 

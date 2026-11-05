@@ -25,6 +25,10 @@ class PinnedTls(private val expectedKey: String? = null) : X509TrustManager {
     fun client(): OkHttpClient {
         val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(this@PinnedTls), null) }
         return OkHttpClient.Builder().sslSocketFactory(ssl.socketFactory, this)
+            .proxy(java.net.Proxy.NO_PROXY)
+            .dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String) = okhttp3.Dns.SYSTEM.lookup(hostname).filter { address -> address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress || address.address.size == 16 && (address.address[0].toInt() and 0xfe) == 0xfc }.ifEmpty { throw java.net.UnknownHostException("LAN address required") }
+            })
             // Identity is the pinned SPKI, not DHCP/mDNS hostname. Candidate remains untrusted until SAS confirmation.
             .hostnameVerifier { _, session -> try { Base64.getEncoder().encodeToString(session.peerCertificates[0].publicKey.encoded) == candidateKey } catch (_: Exception) { false } }
             .followRedirects(false).followSslRedirects(false).connectTimeout(10, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).callTimeout(40, TimeUnit.SECONDS).build()

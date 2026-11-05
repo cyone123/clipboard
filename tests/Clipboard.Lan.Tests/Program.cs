@@ -52,4 +52,5 @@ await using (var host = await LanHttpsHost.Start(a, (action, body, token) => Tas
 StoreChecks.Run(Check);
 await EndpointChecks.Run(Check);
 await BlobChecks.Run(Check);
+RealtimeChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

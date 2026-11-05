@@ -21,7 +21,9 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
     fun call(action: String, body: String): String {
         require(Regex("[a-z-]{1,39}").matches(action) && body.toByteArray().size <= 4194304)
         val request = Request.Builder().url("$base/v1/$action").post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        return client.newCall(request).execute().use { response ->
+        val call = client.newCall(request)
+        if (action == "realtime") call.timeout().timeout(3, java.util.concurrent.TimeUnit.SECONDS)
+        return call.execute().use { response ->
             if (!response.isSuccessful) throw LanHttpException(response.code)
             val responseBody = requireNotNull(response.body); require(responseBody.contentLength() <= 4194304)
             val out = ByteArrayOutputStream()

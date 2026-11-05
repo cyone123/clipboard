@@ -20,6 +20,7 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
     val ready = MutableStateFlow(false)
     val queue = LocalQueueRepository(repository.db)
     val copying = MutableStateFlow(false)
+    var externalCaptured: ((String) -> Unit)? = null
     private var skipObservationAfterResume = false
     private var resumedAt = 0L
     var deviceId = ""
@@ -109,11 +110,13 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         val store = blobs ?: throw UserFacingException("图片存储不可用")
         try {
             val image = store.import(input.uri, config.value.maxImageBytes)
-            repository.db.withTransaction {
+            val captured = repository.db.withTransaction {
                 val item = repository.saveImage(image)
                 if (!config.value.paused) queue.autoAppend(item)
                 repository.setting("lastImageObservation", observation)
+                item
             }
+            if (!explicit) externalCaptured?.invoke(captured.contentId)
             if (explicit) notices.emit("图片已保存到历史")
         } catch (error: UserFacingException) {
             if (onFailure == null) throw error
@@ -145,12 +148,14 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
             return@submit
         }
         if (!explicit && last == observation) return@submit
-        repository.db.withTransaction {
+        val captured = repository.db.withTransaction {
             val item = repository.saveText(input.text)
             if (!config.value.paused) queue.autoAppend(item)
             repository.setting("lastObservation", observation)
+            item
         }
         maintain()
+        if (!explicit) externalCaptured?.invoke(captured.contentId)
         if (explicit) notices.emit("已保存到历史")
     }
     fun copy(id: String) = submit {
@@ -159,6 +164,15 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         if (item.kind == "text") writer.writeText(requireNotNull(item.text))
         else writer.writeImage(requireNotNull(blobs).file(requireNotNull(item.blobId), requireNotNull(item.mime)))
         notices.emit("已复制")
+    }
+    /** Called only inside lanOperation's FIFO. It never captures, touches history or modifies the queue. */
+    suspend fun writeLanClipboard(content: String, allowed: () -> Boolean): Boolean {
+        if (!allowed()) return false
+        val item = repository.db.history().live(content)?.takeIf { it.state == "active" } ?: return false
+        if (!allowed()) return false
+        if (item.kind == "text") writer.writeText(requireNotNull(item.text))
+        else writer.writeImage(requireNotNull(blobs).file(requireNotNull(item.blobId), requireNotNull(item.mime)))
+        return true
     }
     private fun editQueue(action: suspend () -> Unit): Boolean {
         if (copying.value) { notices.tryEmit("正在复制，请稍候"); return false }

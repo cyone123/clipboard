@@ -6,6 +6,10 @@ namespace Clip;
 
 internal sealed partial class HistoryRepository : ISyncReplica
 {
+    internal Change? ActiveLanAsset(string content)
+    { lock (gate) { using var db = Open(); return SyncRepository.Project(db, null, content)?.Asset; } }
+    internal HistoryItem? ActiveLanItem(string content)
+    { lock (gate) { using var db = Open(); using var cmd = SyncRepository.Command(db, null, "SELECT * FROM items WHERE content_id=$c AND state='active'", ("$c", content)); using var r = cmd.ExecuteReader(); return r.Read() ? Read(r) : null; } }
     internal void EnableLan(string deviceId)
     {
         lock (gate)

@@ -14,10 +14,13 @@ public sealed record ExchangeResult(Dictionary<string, long> Cursors, List<Chang
 public sealed record PayloadRequest(string Hash, long Offset, int Count);
 public sealed record PayloadResult(string? Data);
 public sealed record UploadRequest(string Hash, long Offset, long Total, string? Data = null);
-public sealed record UploadResult(long Offset, bool Complete = false);
+public sealed record UploadResult(long Offset, bool Complete = false, string? Error = null);
 
 public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, string? stagingDirectory = null, Func<Change, string, CancellationToken, Task>? install = null)
 {
+    public RealtimeMailbox Realtime { get; } = new();
+    private readonly ConcurrentDictionary<string, byte> rejectedPayloads = new();
+    public void RetryContent() => rejectedPayloads.Clear();
     private readonly BlobTransfer staging = new(stagingDirectory ?? Path.Combine(Path.GetTempPath(), "ClipLan", identity.Hello.DeviceId));
     private readonly object gate = new();
     private long pairingDeadline;
@@ -103,9 +106,15 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
             store.Receive(request.Changes); store.Acknowledge(signed.DeviceId, request.Cursors); var changes = store.Changes(request.Cursors);
             if (changes.Count == 0 && request.Wait)
             {
-                for (var i = 0; i < 25 && changes.Count == 0; i++) { await Task.Delay(1000, token); if (!store.Peers().Any(p => p.Hello.DeviceId == signed.DeviceId)) throw new UnauthorizedAccessException(); changes = store.Changes(request.Cursors); }
+                for (var i = 0; i < 2 && changes.Count == 0; i++) { await Task.Delay(1000, token); if (!store.Peers().Any(p => p.Hello.DeviceId == signed.DeviceId)) throw new UnauthorizedAccessException(); changes = store.Changes(request.Cursors); }
             }
-            return Protocol.Encode(new ExchangeResult(store.Cursors(), changes, store.MissingPayloads()));
+            return Protocol.Encode(new ExchangeResult(store.Cursors(), changes, store.MissingPayloads().Where(a => !rejectedPayloads.ContainsKey(a.PayloadHash!)).ToList()));
+        }
+        if (action == "realtime")
+        {
+            token.ThrowIfCancellationRequested(); var request = Protocol.Decode<RealtimeRequest>(signed.Body);
+            if (!request.Baseline && request.Outbound is not null) Realtime.Receive(request.Outbound);
+            return Protocol.Encode(new RealtimeResult(Realtime.LatestId, request.Baseline ? null : Realtime.Export(request.Seen)));
         }
         if (action == "payload")
         {
@@ -122,11 +131,15 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
             if (action == "upload-offset") return Protocol.Encode(new UploadResult(staging.Offset(asset)));
             Protocol.Require(request.Data is not null && request.Data.Length <= 349528);
             var bytes = Convert.FromBase64String(request.Data!);
-            var complete = await staging.Append(asset, request.Offset, bytes, async path =>
+            bool complete;
+            try { complete = await staging.Append(asset, request.Offset, bytes, async path =>
             {
                 if (install is not null) await install(asset, path, token);
                 else { Protocol.Require(asset.ContentId.StartsWith("text:")); store.StoreText(asset.PayloadHash!, await File.ReadAllBytesAsync(path, token)); }
-            }, token);
+            }, token); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException)
+            { rejectedPayloads[asset.PayloadHash!] = 0; return Protocol.Encode(new UploadResult(0, false, "content-rejected")); }
             return Protocol.Encode(new UploadResult(complete ? asset.ByteSize : staging.Offset(asset), complete));
         }
         throw new InvalidDataException();
@@ -158,7 +171,7 @@ public sealed class SyncConnection(DeviceIdentity identity, TrustedPeer peer) : 
             asset.Validate();
             if (local.ReadPayload(asset.PayloadHash!, 0, 1) is null) continue;
             var progress = Protocol.Decode<UploadResult>(await Call("upload-offset", Protocol.Encode(new UploadRequest(asset.PayloadHash!, 0, asset.ByteSize)), token));
-            while (!progress.Complete && progress.Offset < asset.ByteSize)
+            while (!progress.Complete && progress.Error is null && progress.Offset < asset.ByteSize)
             {
                 var bytes = local.ReadPayload(asset.PayloadHash!, progress.Offset, (int)Math.Min(Protocol.ChunkSize, asset.ByteSize - progress.Offset));
                 if (bytes is null) break; Protocol.Require(bytes.Length > 0);

@@ -40,7 +40,7 @@ public sealed class DeviceIdentity : IDisposable
         }
         return new(id, Environment.MachineName.Length > 80 ? Environment.MachineName[..80] : Environment.MachineName, key);
     }
-    public string Sign(byte[] bytes) => Convert.ToBase64String(Key.SignData(bytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+    public string Sign(byte[] bytes) { lock (Key) return Convert.ToBase64String(Key.SignData(bytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence)); }
     public static bool Verify(string publicKey, byte[] bytes, string signature)
     {
         try { using var key = ECDsa.Create(); key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKey), out _); return key.VerifyData(bytes, Convert.FromBase64String(signature), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence); }

@@ -23,6 +23,7 @@ internal sealed class HistoryService
     internal bool QueueCollecting => collectionSession is not null;
     internal event Action? Changed;
     internal event Action<string>? Status;
+    internal event Action<string>? ExternalCaptured;
 
     internal HistoryService(IClipboardCapture clipboard, HistoryRepository repository, ImageStore? images = null,
         Func<long>? clock = null, bool disableCapture = false, Action<string, Exception>? log = null)
@@ -82,18 +83,20 @@ internal sealed class HistoryService
             if (Paused || Settings.Excludes(payload.SourceName, payload.SourcePath)) return;
             var automatic = Settings.QueueCollectionMode == "Automatic"
                 ? new AutomaticQueueCapture(payload.CopiedAtMilliseconds, Settings.AutoQueueIntervalSeconds) : null;
+            HistoryItem captured;
             if (payload.Image is not null)
             {
                 var drive = new DriveInfo(Path.GetPathRoot(HistoryRepository.DataDirectory)!);
                 if (drive.AvailableFreeSpace < Math.Max(payload.Image.Length * 3L, 100L * 1024 * 1024)) throw new IOException("Low storage");
                 var image = await Images.ImportAsync(payload.Image, payload.Format!, Settings.SingleImageMiB * 1024 * 1024).ConfigureAwait(false);
-                Repository.Upsert("image:" + image.Hash, "image", null, image.Hash, image.Mime, image.Width, image.Height, image.Bytes, image.Format, image.Representation, payload.SourceName, payload.CollectionSession, automatic);
+                captured = Repository.Upsert("image:" + image.Hash, "image", null, image.Hash, image.Mime, image.Width, image.Height, image.Bytes, image.Format, image.Representation, payload.SourceName, payload.CollectionSession, automatic);
             }
-            else Repository.Upsert("text:" + HistoryRepository.Hash(System.Text.Encoding.UTF8.GetBytes(payload.Text!)), "text", payload.Text,
+            else captured = Repository.Upsert("text:" + HistoryRepository.Hash(System.Text.Encoding.UTF8.GetBytes(payload.Text!)), "text", payload.Text,
                 null, null, 0, 0, 0, null, "original", payload.SourceName, payload.CollectionSession, automatic);
             UpdateCollectionSession();
             EnforceLimits();
             Changed?.Invoke();
+            ExternalCaptured?.Invoke(captured.ContentId);
         }
         catch (InvalidDataException ex) { log("image-validation", ex); Status?.Invoke("图片格式不受支持、已损坏或超过安全上限，未保存。"); }
         catch (Exception ex) { log("capture", ex); Status?.Invoke("历史保存失败，请检查磁盘空间。"); }

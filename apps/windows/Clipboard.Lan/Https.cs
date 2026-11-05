@@ -91,9 +91,22 @@ public sealed class LanHttpsClient : IDisposable
         Protocol.Require(pairing || publicKey is not null);
         CandidateKey = publicKey;
         var gate = new object();
-        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 };
-        handler.ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
+        handler.SslOptions.EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
+        handler.ConnectCallback = async (context, token) =>
         {
+            var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token);
+            foreach (var address in addresses.Where(LanHttpsHost.LocalAddress))
+            {
+                var socket = new System.Net.Sockets.Socket(address.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                try { await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), token); return new System.Net.Sockets.NetworkStream(socket, true); }
+                catch { socket.Dispose(); }
+            }
+            throw new HttpRequestException("No reachable LAN endpoint");
+        };
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+        {
+            var cert = certificate as X509Certificate2;
             if (cert is null || DateTime.UtcNow < cert.NotBefore.ToUniversalTime() || DateTime.UtcNow >= cert.NotAfter.ToUniversalTime()) return false;
             using var key = cert.GetECDsaPublicKey(); if (key is null || key.KeySize != 256) return false;
             var presented = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
@@ -103,6 +116,8 @@ public sealed class LanHttpsClient : IDisposable
     }
     public async Task<string> Call(string action, string body, CancellationToken token = default)
     {
+        using var realtimeTimeout = action == "realtime" ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+        if (realtimeTimeout is not null) { realtimeTimeout.CancelAfter(3000); token = realtimeTimeout.Token; }
         Protocol.Require(action.Length is > 0 and < 40 && action.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
         using var response = await http.PostAsync("v1/" + action, new StringContent(body, System.Text.Encoding.UTF8, "application/json"), token);
         response.EnsureSuccessStatusCode();

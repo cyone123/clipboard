@@ -10,6 +10,10 @@ import java.net.URI
 class LanTransport(address: String, pin: String?, pairing: Boolean = false) : AutoCloseable {
     private val tls = PinnedTls(pin)
     private val client = tls.client()
+    private val closer = IoResourceCloser {
+        try { client.dispatcher.cancelAll() }
+        finally { try { client.connectionPool.evictAll() } finally { client.dispatcher.executorService.shutdown() } }
+    }
     private val base: String
     val candidateKey get() = tls.candidateKey
     init {
@@ -19,6 +23,7 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
         base = address.trimEnd('/')
     }
     fun call(action: String, body: String): String {
+        check(!closer.isClosed) { "LAN transport closed" }
         require(Regex("[a-z-]{1,39}").matches(action) && body.toByteArray().size <= 4194304)
         val request = Request.Builder().url("$base/v1/$action").post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         val call = client.newCall(request)
@@ -32,6 +37,7 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
         }
     }
     fun range(hash: String, offset: Long, count: Int, proof: JSONObject): ByteArray? {
+        check(!closer.isClosed) { "LAN transport closed" }
         require(LanProtocol.hashId(hash) && offset >= 0 && count in 1..LanProtocol.CHUNK_SIZE)
         val request = Request.Builder().url("$base/v1/blob/$hash").header("Range", "bytes=$offset-${offset + count - 1}")
             .header("X-Clip-Proof", java.util.Base64.getEncoder().encodeToString(proof.toString().toByteArray(Charsets.UTF_8))).get().build()
@@ -42,7 +48,7 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
             val bytes = body.bytes(); require(bytes.size <= count); bytes
         }
     }
-    override fun close() { client.dispatcher.cancelAll(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
+    override fun close() = closer.close()
 }
 class LanHttpException(val status: Int) : java.io.IOException("LAN request rejected")
 
@@ -66,13 +72,13 @@ class LanConnection(private val identity: LanSigner, private val peer: JSONObjec
     }
 }
 
-class LanPairingClient(private val identity: LanSigner, val address: String) : AutoCloseable {
+class LanPairingClient(private val identity: LanSigner, override val address: String) : LanPairingSession {
     private val transport = LanTransport(address, null, true)
-    lateinit var server: JSONObject; private set
+    override lateinit var server: JSONObject; private set
     private lateinit var session: String
     private lateinit var exchange: PairingExchange
-    val code get() = exchange.code(false)
-    fun start() {
+    override val code get() = exchange.code(false)
+    override fun start() {
         val response = LanProtocol.objectFrom(transport.call("pair-start", identity.hello().toString()))
         server = response.getJSONObject("server"); LanProtocol.validateHello(server); require(server.getString("publicKey") == transport.candidateKey)
         session = response.getString("sessionId"); exchange = PairingExchange(session, server, identity.hello())
@@ -83,7 +89,7 @@ class LanPairingClient(private val identity: LanSigner, val address: String) : A
         val body = JSONObject().put("sessionId", session).put("value", value).toString()
         return transport.call(action, LanConnection.signed(identity, server.getString("deviceId"), action, session, body).toString())
     }
-    fun confirm(): Boolean { exchange.confirmLocal(code, false); val complete = LanProtocol.objectFrom(call("pair-confirm", code)).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete }
-    fun status(): Boolean { val complete = LanProtocol.objectFrom(call("pair-status", "")).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete && exchange.complete() }
+    override fun confirm(): Boolean { exchange.confirmLocal(code, false); val complete = LanProtocol.objectFrom(call("pair-confirm", code)).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete }
+    override fun status(): Boolean { val complete = LanProtocol.objectFrom(call("pair-status", "")).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete && exchange.complete() }
     override fun close() { if (::exchange.isInitialized) exchange.cancel(); transport.close() }
 }

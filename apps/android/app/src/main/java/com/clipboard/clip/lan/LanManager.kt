@@ -29,7 +29,6 @@ class LanManager(private val app: ClipApplication) {
     val background = MutableStateFlow(false)
     val receiveRealtime = MutableStateFlow(false)
     val peers = MutableStateFlow<List<JSONObject>>(emptyList())
-    val pairCode = MutableStateFlow<String?>(null)
     private val realtime = LanRealtime()
     @Volatile private var pendingLive: JSONObject? = null
     @Volatile private var appliedLiveId: String? = null
@@ -38,8 +37,14 @@ class LanManager(private val app: ClipApplication) {
     private val livePeers = ConcurrentHashMap<String, Pair<String?, String?>>()
     private val generation = AtomicLong()
     private var identity: LanIdentity? = null
-    private var pairing: LanPairingClient? = null
-    private var pairJob: Job? = null
+    private val pairing = LanPairingController(scope,
+        factory = { LanPairingClient(identity(), it) },
+        onPaired = { session, current ->
+            app.service.lanOperation { if (current()) store.savePeer(session.server, session.address) }
+            if (current()) { peers.value = store.peers(); retry() }
+        },
+        onStatus = { status.value = it }, onFailure = { problem.value = it })
+    val pairCode get() = pairing.code
     private var job: Job? = null
     @Volatile private var visible = false
     @Volatile private var hostAlive = false
@@ -240,28 +245,9 @@ class LanManager(private val app: ClipApplication) {
         generation.incrementAndGet(); job?.cancel(); job = null; active.values.forEach { it.close() }; active.clear(); realtime.clear(); livePeers.clear(); pendingLive = null; appliedLiveId = null
         connectionDiscovery.close()
     }
-    fun pair(address: String) = scope.launch {
-        try {
-            cancelPair(); val candidate = LanPairingClient(identity(), address); pairing = candidate
-            candidate.start(); if (pairing !== candidate) { candidate.close(); return@launch }; pairCode.value = candidate.code; status.value = "核对两端短码，双方确认后才会同步历史"
-        } catch (_: Exception) { cancelPair(); problem.value = "配对失败，请检查地址及 Windows 配对窗口" }
-    }
-    fun confirmPair() {
-        if (pairJob?.isActive == true) return
-        pairJob = scope.launch {
-            try {
-                val candidate = pairing ?: return@launch
-                var complete = candidate.confirm()
-                val deadline = SystemClock.elapsedRealtime() + 115000
-                while (!complete && SystemClock.elapsedRealtime() < deadline && pairing === candidate) { delay(1000); complete = candidate.status() }
-                if (complete && pairing === candidate) {
-                    app.service.lanOperation { store.savePeer(candidate.server, candidate.address) }; peers.value = store.peers(); candidate.close(); pairing = null; pairCode.value = null; status.value = "已配对"; retry()
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { cancelPair(); problem.value = "配对未完成，请重新开始" }
-        }
-    }
-    fun cancelPair() { pairJob?.cancel(); pairJob = null; pairing?.close(); pairing = null; pairCode.value = null }
+    fun pair(address: String) { problem.value = null; pairing.start(address) }
+    fun confirmPair() = pairing.confirm()
+    fun cancelPair() = pairing.cancel()
     fun revoke(id: String) = scope.launch { stopWorker(); app.service.lanOperation { store.removePeer(id) }; peers.value = store.peers(); if (enabled.value && (visible || hostAlive)) start() }
     fun diagnostics(): String = JSONObject().put("protocolVersion", 1).put("enabled", enabled.value).put("backgroundWanted", background.value)
         .put("trustedPeers", peers.value.size).put("updateLocalClipboard", receiveRealtime.value).put("deviceValidation", "pending").toString()

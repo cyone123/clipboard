@@ -78,7 +78,7 @@ class PairingExchange(sessionId: String, server: JSONObject, client: JSONObject,
     private val deadline = clock() + 120000
     private var remoteCommit: String? = null
     private var remoteNonce: String? = null
-    private var closed = false
+    @Volatile private var closed = false
     var localConfirmed = false; private set
     var remoteConfirmed = false; private set
     init {

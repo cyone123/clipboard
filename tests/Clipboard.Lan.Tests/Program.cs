@@ -37,4 +37,5 @@ await using (var host = await LanHttpsHost.Start(a, (action, body, token) => Tas
     var rejected = false; try { await wrong.Call("hello", "{}"); } catch (HttpRequestException) { rejected = true; }
     Check(rejected, "real TLS rejects substituted pinned key");
 }
+StoreChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

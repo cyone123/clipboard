@@ -1,5 +1,7 @@
 using Clip;
 
+LanHistoryChecks.Run((value, message) => { if (!value) throw new Exception(message); Console.WriteLine("PASS " + message); });
+
 if (args.Contains("--native-clipboard-test"))
 {
     NativeClipboardChecks.Run();

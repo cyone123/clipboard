@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Clip.Lan;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -24,7 +25,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(command.ExecuteScalar());
-        if (version > 5) throw new InvalidOperationException("Database created by a newer application");
+        if (version > 6) throw new InvalidOperationException("Database created by a newer application");
         command.CommandText = """
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -53,6 +54,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             UPDATE paste_queue SET state='Ready',revision=revision+1 WHERE state='Pasting';
             """;
         command.ExecuteNonQuery();
+        SyncRepository.Initialize(db);
         if (version < 5)
         {
             using var tx = db.BeginTransaction();
@@ -109,6 +111,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
                 image.Parameters.AddWithValue("$w", width); image.Parameters.AddWithValue("$h", height); image.Parameters.AddWithValue("$format", format!); image.Parameters.AddWithValue("$repr", representation);
                 image.ExecuteNonQuery();
             }
+            SyncRepository.LocalCapture(db, tx, contentId, text is null ? null : Encoding.UTF8.GetBytes(text), now, mime, bytes, width, height, representation, item.Favorite);
             var queueCleanup = automatic is not null && AppendAutomatic(db, tx, item, automatic);
             if (automatic is null && collectionSession is not null) AppendCaptured(db, tx, item, collectionSession);
             tx.Commit();
@@ -180,7 +183,10 @@ internal sealed partial class HistoryRepository : IHistoryRepository
         lock (gate)
         {
             using var db = Open(); using var tx = db.BeginTransaction();
-            foreach (var id in ids) { using var cmd = db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = "UPDATE items SET favorite=$value WHERE id=$id AND state='active'"; cmd.Parameters.AddWithValue("$value", value ? 1 : 0); cmd.Parameters.AddWithValue("$id", id); cmd.ExecuteNonQuery(); }
+            foreach (var id in ids) { using var cmd = db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = "UPDATE items SET favorite=$value WHERE id=$id AND state='active'"; cmd.Parameters.AddWithValue("$value", value ? 1 : 0); cmd.Parameters.AddWithValue("$id", id); cmd.ExecuteNonQuery();
+                using var lookup = SyncRepository.Command(db, tx, "SELECT content_id FROM items WHERE id=$id AND state='active'", ("$id", id));
+                if (lookup.ExecuteScalar() is string content) SyncRepository.LocalProperty(db, tx, content, value);
+            }
             tx.Commit();
         }
     }
@@ -192,6 +198,11 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             foreach (var id in ids?.Distinct() ?? new string?[] { null })
             {
                 using var cmd = db.CreateCommand(); cmd.Transaction = tx;
+                using (var lookup = SyncRepository.Command(db, tx, "SELECT content_id FROM items WHERE state!='deleted' AND ($id IS NULL OR id=$id)", ("$id", id)))
+                {
+                    var contents = new List<string>(); using (var r = lookup.ExecuteReader()) while (r.Read()) contents.Add(r.GetString(0));
+                    foreach (var content in contents) SyncRepository.LocalProperty(db, tx, content, null);
+                }
                 cmd.CommandText = "UPDATE items SET state='deleted',deleted_at=$now,text=NULL WHERE state!='deleted' AND ($id IS NULL OR id=$id)";
                 cmd.Parameters.AddWithValue("$id", (object?)id ?? DBNull.Value); cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()); cmd.ExecuteNonQuery();
             }
@@ -211,6 +222,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             {
                 if (count <= countLimit && (!row.Image || imageBytes <= imageByteLimit)) continue;
                 using var cmd = db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = "UPDATE items SET state='evicted',text=NULL WHERE id=$id"; cmd.Parameters.AddWithValue("$id", row.Id); cmd.ExecuteNonQuery();
+                using var evict = SyncRepository.Command(db, tx, "INSERT OR IGNORE INTO lan_evicted SELECT content_id FROM items WHERE id=$id", ("$id", row.Id)); evict.ExecuteNonQuery();
                 count--; if (row.Image) imageBytes -= row.Bytes; changed = true;
             }
             tx.Commit(); return changed;

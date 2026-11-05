@@ -6,6 +6,7 @@ namespace Clip;
 
 internal sealed partial class HistoryRepository : ISyncReplica
 {
+    internal bool HasLanHistoryConsent { get { lock (gate) { using var db = Open(); return SyncRepository.Meta(db, null, "enabled") == "true"; } } }
     internal Change? ActiveLanAsset(string content)
     { lock (gate) { using var db = Open(); return SyncRepository.Project(db, null, content)?.Asset; } }
     internal HistoryItem? ActiveLanItem(string content)

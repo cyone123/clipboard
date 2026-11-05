@@ -1,0 +1,77 @@
+{
+  "date": "2026-11-05",
+  "version": "0.4.1",
+  "implementation": "complete",
+  "automation": "passed",
+  "deviceValidation": "pending",
+  "windows": {
+    "lanChecks": 81,
+    "historyAndQueueChecks": 158,
+    "releaseBuildErrors": 0,
+    "releaseBuildWarnings": 0,
+    "isolatedSmoke": {
+      "passed": true,
+      "checks": [
+        "WinUI shell",
+        "settings XAML",
+        "settings lazy creation and disposal",
+        "queue navigation and bindings",
+        "queue collection controls",
+        "automatic collection stop before paste",
+        "queue collection preference binding and behavior",
+        "automatic queue settings and recovery UI",
+        "queue cursor and empty state",
+        "theme resources",
+        "native listener",
+        "SQLite"
+      ]
+    },
+    "smokeScope": "Existing shell/settings/queue; production LAN manager skipped. LAN state decisions tested headlessly; visual acceptance pending."
+  },
+  "android": {
+    "versionName": "0.4.1-lan",
+    "versionCode": 8,
+    "tests": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 113
+    },
+    "interop": "JVM OkHttp to isolated real Kestrel TLS passed during full suite",
+    "lintErrors": 0,
+    "lintWarnings": 17,
+    "dependencyVerification": "strict offline passed",
+    "signatureVerification": "passed",
+    "signingCertificateSha256": "687d8437cdf3cd7e06b1a1c7f5926e23ab5e1eeaa2629c95eb31104f465573e4",
+    "cancellationRegression": "API29 and API34: 6 cases passed; original phone crash not reproduced from device log"
+  },
+  "artifacts": [
+    {
+      "path": "artifacts/Clip-Android/Clip-debug.apk",
+      "sha256": "7fe6f096d7ebccbff7f932c99699dab2ed1d7b3a8c6ad39b7e14ad4cd3c496fd",
+      "bytes": 59732506
+    },
+    {
+      "path": "artifacts/Clip-Windows-0.4.1-x64.zip",
+      "sha256": "f42c2e958112211c77ee04701db80755cf098515fad550f2a3b1fde4f188ca61",
+      "bytes": 101691381
+    }
+  ],
+  "commands": [
+    ".tools/dotnet/dotnet.exe run --project tests/Clipboard.Lan.Tests",
+    ".tools/dotnet/dotnet.exe run --project tests/Clipboard.SelfTest",
+    "scripts/Test-Lan-Interop.ps1 -AllTests",
+    "scripts/Build-Android.ps1",
+    ":app:lintDebug --offline --dependency-verification=strict",
+    "scripts/Publish-Windows.ps1 -OutputDirectory artifacts/Clip-Windows-0.4.1-x64",
+    "Clipboard.App.exe --smoke-test",
+    "apksigner verify --print-certs"
+  ],
+  "publishingNote": "Default Windows folder was locked by running Clip; did not stop it. Successful delivery is independent 0.4.1 folder/zip.",
+  "pending": [
+    "L18 realtime directions on physical devices",
+    "R01 phone cancellation crash retest",
+    "R02-R05 Windows settings interaction and visual acceptance",
+    "Prior P4/Shizuku/P3.6 physical device acceptance remains open"
+  ]
+}

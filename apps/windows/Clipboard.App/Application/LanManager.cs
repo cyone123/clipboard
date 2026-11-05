@@ -24,6 +24,14 @@ internal sealed class LanManager : IAsyncDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string? Local, string? Remote)> realtimePeers = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Count, long Next)> retries = new();
     private bool wasPaused;
+    private bool contentFailed;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> successfulConnections = new();
+    internal bool HasConnectionErrors => !retries.IsEmpty;
+    internal string? ConnectionProblem => retries.IsEmpty ? null : retries.Values.Any(r => r.Next == long.MaxValue)
+        ? "设备认证或协议失败。请检查配对，再重新连接；必要时移除设备并重新配对。"
+        : "设备暂时无法连接，正在自动重试。请检查对方是否在线及防火墙设置。";
+    internal bool HasContentErrors => contentFailed || Endpoint.HasContentFailures;
+    internal bool IsConnected(string id) => Enabled && (Endpoint.RecentlyConnected(id) || successfulConnections.TryGetValue(id, out var at) && Environment.TickCount64 - at < 45000);
     internal int Port => int.TryParse(service.Repository.GetSetting("lan.port"), out var value) ? Math.Clamp(value, 1024, 65535) : Protocol.Port;
     internal LanManager(HistoryService service)
     {
@@ -45,6 +53,7 @@ internal sealed class LanManager : IAsyncDisposable
     private async Task EnableCore(int? port = null)
     {
         if (Enabled) return;
+        Problem = null;
         var selected = port ?? Port; Protocol.Require(selected is >= 1024 and <= 65535);
         service.Repository.SetSetting("lan.port", selected.ToString());
         Identity.SetListenPort(selected);
@@ -63,18 +72,19 @@ internal sealed class LanManager : IAsyncDisposable
             lifetime = new(); service.Repository.SetSetting("lan.running", "true");
             worker = Run(lifetime.Token); Status = "LAN 已开启 · 等待可信设备"; Notify();
         }
-        catch { if (host is not null) await host.DisposeAsync(); host = null; Status = "LAN 启动失败：检查端口占用或网络权限"; Notify(); throw; }
+        catch { if (host is not null) await host.DisposeAsync(); host = null; Problem = Status = "LAN 启动失败：检查端口占用或网络权限"; Notify(); throw; }
     }
     internal void Discover() => discovery.Browse();
     internal void SetRealtime(bool updateLocal)
     { service.Repository.SetSetting("lan.receive", updateLocal.ToString().ToLowerInvariant()); Endpoint.Realtime.Clear(); realtimePeers.Clear(); Notify(); }
-    internal void Retry() { retries.Clear(); realtimePeers.Clear(); Endpoint.RetryContent(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
+    internal void Retry() { retries.Clear(); realtimePeers.Clear(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
+    internal void RetryIncompleteSync() { contentFailed = false; Problem = null; Endpoint.RetryContent(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
     private async Task ReceiveLive(RealtimeMessage message)
     {
         bool Current() => Enabled && ReceiveRealtime && !service.Paused && Endpoint.Realtime.Current(message.MessageId);
         if (!Current() || WriteRequested is null) return;
         try { await WriteRequested(message.Asset, Current); }
-        catch { Status = "实时剪贴板未能写回，可从历史手动复制"; Notify(); }
+        catch { Problem = "实时剪贴板未能写回，可从历史手动复制"; Notify(); }
     }
     private async Task Run(CancellationToken token)
     {
@@ -99,13 +109,15 @@ internal sealed class LanManager : IAsyncDisposable
                         while (offset < asset.ByteSize)
                         {
                             var bytes = await connection.ReadRange(asset.PayloadHash!, offset, (int)Math.Min(Protocol.ChunkSize, asset.ByteSize - offset), token);
-                            if (bytes is null) { Problem = "对端已无可读取原件，部分历史尚未完成同步"; break; }
+                            if (bytes is null) { contentFailed = true; Problem = "对端已无可读取原件，部分历史尚未完成同步"; break; }
                             var complete = await transfer.Append(asset, offset, bytes, path => service.InstallLanAsync(asset, path, token), token); offset += bytes.Length;
                             if (complete) await connection.Call("payload-ack", Protocol.Encode(asset.PayloadHash!), token);
                         }
                         } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                        catch { Problem = "部分内容同步失败，文本与其他历史将继续；可手动重试"; }
+                        catch { contentFailed = true; Problem = "部分内容同步失败，文本与其他历史将继续；可手动重试"; }
                     }
+                    if (contentFailed && service.Repository.MissingPayloads().Count == 0)
+                    { contentFailed = false; Problem = null; }
                     await service.MutateAsync(_ => { }); Status = "LAN 已连接 · 历史已交换";
                     var baseline = !realtimePeers.TryGetValue(peer.Hello.DeviceId, out var seen);
                     var localId = Endpoint.Realtime.LatestId;
@@ -114,9 +126,11 @@ internal sealed class LanManager : IAsyncDisposable
                     realtimePeers[peer.Hello.DeviceId] = (localId, result.Latest);
                     if (!baseline && result.Message is not null && !service.Paused) Endpoint.Realtime.Receive(result.Message);
                     retries.TryRemove(peer.Hello.DeviceId, out _);
+                    successfulConnections[peer.Hello.DeviceId] = Environment.TickCount64;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch (Exception error) {
+                    successfulConnections.TryRemove(peer.Hello.DeviceId, out _);
                     realtimePeers.TryRemove(peer.Hello.DeviceId, out _);
                     var permanent = error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.BadRequest } || error is System.Security.Authentication.AuthenticationException || error.InnerException is System.Security.Authentication.AuthenticationException;
                     retries[peer.Hello.DeviceId] = (retry.Count + 1, permanent ? long.MaxValue : Environment.TickCount64 + (long)RetrySchedule.Delay(retry.Count + 1, Random.Shared.NextDouble()).TotalMilliseconds);
@@ -145,11 +159,12 @@ internal sealed class LanManager : IAsyncDisposable
     private async Task DisableCore(bool persist = true)
     {
         var old = lifetime; lifetime = null; old?.Cancel(); Endpoint.CancelPairing();
-        realtimePeers.Clear(); retries.Clear(); Endpoint.Realtime.Clear();
+        realtimePeers.Clear(); retries.Clear(); successfulConnections.Clear(); Endpoint.ForgetConnections(); Endpoint.Realtime.Clear();
         if (worker is not null) await worker; worker = null; old?.Dispose();
         if (host is not null) await host.DisposeAsync(); host = null;
+        successfulConnections.Clear(); Endpoint.ForgetConnections();
         discovery.Dispose();
-        if (persist) service.Repository.SetSetting("lan.running", "false"); Status = "LAN 已暂停，恢复后补齐历史"; Notify();
+        if (persist) service.Repository.SetSetting("lan.running", "false"); Status = "LAN 已关闭，开启后补齐历史"; Notify();
     }
     internal async Task Revoke(string id)
     {

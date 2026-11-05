@@ -23,7 +23,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null)
     {
         InitializeComponent();
-        if (lan is not null) { lanControl = new LanSettingsControl(service, lan); LanSection.Children.Add(lanControl); }
+        if (lan is not null) { lanControl = new LanSettingsControl(service, lan, ShowLanDialogAsync); LanSection.Children.Add(lanControl); }
         this.service = service; this.owner = owner; this.save = save; this.close = close; this.modalEnded = modalEnded;
         var settings = service.Settings;
         PausedToggle.IsOn = settings.Paused; EffectsToggle.IsOn = settings.VisualEffects;
@@ -113,6 +113,14 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         catch (HotkeyConflictException) { Show("该快捷键已被其他应用占用，请更换。原快捷键仍然有效。"); }
         catch (Exception ex) { Diagnostics.Log("settings-save", ex); Show("保存失败，请检查数据目录或磁盘空间。"); }
         finally { if (!IsDisposed) SaveButton.IsEnabled = true; }
+    }
+
+    private async Task<ContentDialogResult> ShowLanDialogAsync(ContentDialog dialog)
+    {
+        if (IsDisposed || HasModalOperation) return ContentDialogResult.None;
+        dialog.XamlRoot = Root.XamlRoot; activeDialog = dialog;
+        try { return await dialog.ShowAsync(); }
+        finally { dialog.Content = null; activeDialog = null; if (!IsDisposed) modalEnded?.Invoke(); }
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => close?.Invoke();

@@ -16,8 +16,13 @@ public sealed record PayloadResult(string? Data);
 public sealed record UploadRequest(string Hash, long Offset, long Total, string? Data = null);
 public sealed record UploadResult(long Offset, bool Complete = false, string? Error = null);
 
-public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, string? stagingDirectory = null, Func<Change, string, CancellationToken, Task>? install = null)
+public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, string? stagingDirectory = null, Func<Change, string, CancellationToken, Task>? install = null, Func<long>? time = null)
 {
+    private readonly Func<long> pairingClock = time ?? (() => Environment.TickCount64);
+    private readonly ConcurrentDictionary<string, long> contacts = new();
+    public void ForgetConnections() => contacts.Clear();
+    public bool RecentlyConnected(string id) => contacts.TryGetValue(id, out var at) && Environment.TickCount64 - at < 45000;
+    public bool HasContentFailures => !rejectedPayloads.IsEmpty;
     public RealtimeMailbox Realtime { get; } = new();
     private readonly ConcurrentDictionary<string, byte> rejectedPayloads = new();
     public void RetryContent() => rejectedPayloads.Clear();
@@ -30,15 +35,25 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
     private sealed record PairSession(string Id, PeerHello Client, PairingExchange Exchange, string? ReverseAddress);
     public string? PairCode { get { lock (gate) { try { return pair?.Exchange.Code(true); } catch (Exception e) when (e is InvalidDataException or InvalidOperationException) { return null; } } } }
     public string? PairName { get { lock (gate) return pair?.Client.Name; } }
+    public int PairingSecondsRemaining
+    {
+        get { lock (gate) {
+            if (failed >= 5 || pairingClock() >= pairingDeadline) return 0;
+            try { if (pair?.Exchange.Complete == true) return 0; } catch (InvalidOperationException) { return 0; }
+            return (int)Math.Clamp((pairingDeadline - pairingClock() + 999) / 1000, 0, 120);
+        } }
+    }
+    public bool HasPendingPair { get { lock (gate) return pair is not null && PairingSecondsRemaining > 0; } }
+    public bool PairConfirmedLocally { get { lock (gate) return HasPendingPair && pair!.Exchange.LocalConfirmed; } }
     public event Action? Changed;
-    public void OpenPairing() { lock (gate) { pair?.Exchange.Cancel(); pair = null; failed = 0; pairingDeadline = Environment.TickCount64 + 120000; } Changed?.Invoke(); }
+    public void OpenPairing() { lock (gate) { pair?.Exchange.Cancel(); pair = null; failed = 0; pairingDeadline = pairingClock() + 120000; } Changed?.Invoke(); }
     public void CancelPairing() { lock (gate) { pairingDeadline = 0; pair?.Exchange.Cancel(); pair = null; } Changed?.Invoke(); }
     public void ConfirmPairing(string displayedCode)
     {
         lock (gate) { RequireWindow(); var current = pair ?? throw new InvalidOperationException(); current.Exchange.ConfirmLocal(displayedCode, true); SaveIfComplete(current); }
         Changed?.Invoke();
     }
-    private void RequireWindow() { if (Environment.TickCount64 >= pairingDeadline || failed >= 5) throw new UnauthorizedAccessException(); }
+    private void RequireWindow() { if (pairingClock() >= pairingDeadline || failed >= 5) throw new UnauthorizedAccessException(); }
     private void SaveIfComplete(PairSession current)
     {
         if (current.Exchange.Complete) { store.SavePeer(new(current.Client, current.ReverseAddress)); Changed?.Invoke(); }
@@ -54,7 +69,7 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
                 if (pair is not null) { failed++; throw new InvalidOperationException("Pairing already active"); }
                 var remote = LanHttpsHost.RemoteAddress.Value;
                 var address = client.ListenPort == 0 || remote is null ? null : $"https://{(remote.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[" + remote + "]" : remote.ToString())}:{client.ListenPort}/";
-                var id = Protocol.Id(); pair = new(id, client, new(id, identity.Hello, client), address);
+                var id = Protocol.Id(); pair = new(id, client, new(id, identity.Hello, client, pairingClock), address);
                 Changed?.Invoke(); return Protocol.Encode(new PairStart(id, identity.Hello));
             }
         }
@@ -101,6 +116,7 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
             if (!challenges.Remove(signed.Nonce, out var challenge) || challenge.Device != signed.DeviceId || challenge.Deadline <= Environment.TickCount64 ||
                 !DeviceIdentity.Verify(peer.Hello.PublicKey, Protocol.RequestProof(identity.Hello.DeviceId, action, signed.Nonce, signed.Body), signed.Signature)) throw new UnauthorizedAccessException();
         }
+        contacts[signed.DeviceId] = Environment.TickCount64;
         if (action == "exchange")
         {
             var request = Protocol.Decode<ExchangeRequest>(signed.Body);

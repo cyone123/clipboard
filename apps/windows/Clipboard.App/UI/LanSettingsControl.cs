@@ -1,5 +1,6 @@
 using Clip.Lan;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Clip;
@@ -8,83 +9,179 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
 {
     private readonly HistoryService history;
     private readonly LanManager lan;
+    private readonly Func<ContentDialog, Task<ContentDialogResult>> showDialog;
     private readonly StackPanel panel = new() { Spacing = 12 };
-    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock scale = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
-    private readonly TextBlock pair = new() { TextWrapping = TextWrapping.Wrap, FontSize = 24 };
-    private readonly TextBox address = new() { Header = "另一台 Windows 的 HTTPS 地址", PlaceholderText = "https://192.168.1.10:47381/" };
-    private readonly NumberBox port = new() { Header = "本机监听端口", Minimum = 1024, Maximum = 65535, Value = Protocol.Port };
-    private readonly StackPanel devices = new() { Spacing = 8 };
-    private readonly StackPanel discovered = new() { Spacing = 8 };
+    private readonly TextBlock status = Text("", 16), description = Text(""), problem = Text(""), countdown = Text("");
+    private readonly TextBlock pairTitle = Text("核对两端短码", 16), code = Text("", 28), connectionInfo = Text("");
+    private readonly StackPanel addDevices = new() { Spacing = 10 }, pairCard = new() { Spacing = 10 };
+    private readonly StackPanel devices = new() { Spacing = 8 }, discovered = new() { Spacing = 8 };
+    private readonly TextBox address = new() { Header = "另一台电脑的地址", PlaceholderText = "https://192.168.1.10:47381/" };
+    private readonly NumberBox port = new() { Header = "本机监听端口（关闭 LAN 后可修改）", Minimum = 1024, Maximum = 65535 };
+    private readonly Button main, reconnect, retryContent, pairing, confirm, connect;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer timer;
-    private PairingClient? client;
     private readonly CancellationTokenSource lifetime = new();
-    private bool disposed;
-    private string? uiProblem;
+    private CancellationTokenSource? pairLifetime;
+    private PairingClient? client;
+    private string? clientCode, uiProblem;
+    private bool clientConfirmed, disposed, busy;
     private string deviceKey = "", foundKey = "";
-    internal LanSettingsControl(HistoryService history, LanManager lan)
+
+    internal LanSettingsControl(HistoryService history, LanManager lan, Func<ContentDialog, Task<ContentDialogResult>> showDialog)
     {
-        this.history = history; this.lan = lan; port.Value = lan.Port;
-        panel.Children.Add(new TextBlock { Text = "局域网同步", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        panel.Children.Add(status); panel.Children.Add(scale);
-        panel.Children.Add(new TextBlock { Text = "开启后，将当前保留历史和收藏同步给已配对设备。Windows 会汇集中继各设备的历史；队列保持本机独立。", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
-        panel.Children.Add(port);
-        Button("开启并同步现有历史", async () => { await lan.Enable((int)port.Value); lan.Retry(); });
-        Button("暂停 LAN", () => lan.Disable());
-        Button("立即重试", () => { lan.Retry(); return Task.CompletedTask; });
+        this.history = history; this.lan = lan; this.showDialog = showDialog; port.Value = lan.Port;
+        panel.Children.Add(Text("局域网同步", 20));
+        panel.Children.Add(status); panel.Children.Add(description);
+        main = ActionButton("开启 LAN", ToggleLan, true); panel.Children.Add(main);
+        panel.Children.Add(problem);
+        reconnect = ActionButton("重新连接设备", () => { lan.Retry(); return Task.CompletedTask; }); panel.Children.Add(reconnect);
+        retryContent = ActionButton("重试未完成的同步", () => { lan.RetryIncompleteSync(); return Task.CompletedTask; }); panel.Children.Add(retryContent);
         var update = new ToggleSwitch { Header = "实时更新本机剪贴板", IsOn = lan.ReceiveRealtime, OffContent = "仅同步历史", OnContent = "接收其他设备的新复制" };
         update.Toggled += (_, _) => lan.SetRealtime(update.IsOn);
         panel.Children.Add(update);
-        panel.Children.Add(new TextBlock { Text = "此开关只决定是否更新这台电脑的剪贴板。只在手机开启可实现电脑→手机；两端开启则双向实时复制。不会自动粘贴或加入队列。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
-        Button("允许新设备配对（120 秒）", () => { if (!lan.Enabled) throw new InvalidOperationException(); lan.Endpoint.OpenPairing(); return Task.CompletedTask; });
-        panel.Children.Add(pair);
-        Button("两端短码一致，确认配对", Confirm);
-        Button("取消配对", () => { client?.Dispose(); client = null; lan.Endpoint.CancelPairing(); return Task.CompletedTask; });
-        Button("发现 Windows 设备", () => { lan.Discover(); return Task.CompletedTask; });
-        panel.Children.Add(discovered); panel.Children.Add(address);
-        Button("连接并核对短码", async () =>
-        {
-            if (!lan.Enabled) throw new InvalidOperationException();
-            client?.Dispose(); client = new PairingClient(lan.Identity, address.Text.Trim()); await client.Start(lifetime.Token);
-        });
-        panel.Children.Add(new TextBlock { Text = "已配对设备", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }); panel.Children.Add(devices);
-        panel.Children.Add(new TextBlock { Text = "防火墙仅允许专用网络的本机监听端口。发现不可用时，可手动输入本机局域网地址；不要开放公网端口。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(Text("只决定这台电脑是否接收。只在手机开启：电脑→手机；两端开启：双向实时复制。不会自动粘贴或加入队列。"));
+
+        addDevices.Children.Add(Text("添加设备", 16));
+        addDevices.Children.Add(Text("与这台电脑配对后，设备可交换电脑汇集的历史和收藏；队列保持各自独立。"));
+        pairing = ActionButton("允许新设备配对", () => { CancelClient(); if (lan.Endpoint.PairingSecondsRemaining > 0) lan.Endpoint.CancelPairing(); else lan.Endpoint.OpenPairing(); return Task.CompletedTask; });
+        addDevices.Children.Add(pairing); addDevices.Children.Add(countdown);
+        pairCard.Children.Add(pairTitle); pairCard.Children.Add(code);
+        pairCard.Children.Add(Text("仅当两台设备显示的六位数字完全一致时确认。不一致请取消。"));
+        confirm = ActionButton("短码一致，确认配对", Confirm); pairCard.Children.Add(confirm);
+        pairCard.Children.Add(ActionButton("取消配对", () => { CancelClient(); lan.Endpoint.CancelPairing(); return Task.CompletedTask; }));
+        addDevices.Children.Add(pairCard);
+
+        var outgoing = new StackPanel { Spacing = 10 };
+        outgoing.Children.Add(Text("手机请直接连接这台电脑。以下入口用于连接另一台 Windows 电脑。"));
+        outgoing.Children.Add(ActionButton("查找附近的电脑", () => { lan.Discover(); return Task.CompletedTask; }));
+        outgoing.Children.Add(discovered); outgoing.Children.Add(address);
+        connect = ActionButton("连接并核对短码", StartPair, true); outgoing.Children.Add(connect);
+        addDevices.Children.Add(new Expander { Header = "连接另一台电脑", Content = outgoing, HorizontalAlignment = HorizontalAlignment.Stretch });
+        panel.Children.Add(addDevices);
+        panel.Children.Add(Text("已配对设备", 16)); panel.Children.Add(devices);
+
+        var details = new StackPanel { Spacing = 10 };
+        connectionInfo.IsTextSelectionEnabled = true; details.Children.Add(connectionInfo); details.Children.Add(port);
+        details.Children.Add(Text("手机发现不到电脑时，手动填写以上局域网地址。防火墙仅允许专用网络上的本机端口；不要开放公网端口。"));
+        panel.Children.Add(new Expander { Header = "连接信息", Content = details, HorizontalAlignment = HorizontalAlignment.Stretch });
         Content = panel; lan.Changed += OnChanged;
         timer = DispatcherQueue.CreateTimer(); timer.Interval = TimeSpan.FromSeconds(1); timer.Tick += (_, _) => Refresh();
-        Loaded += async (_, _) => { timer.Start(); var stats = await Task.Run(history.Repository.Statistics); if (!disposed) scale.Text = $"当前历史 {stats.Total:N0} 条（收藏 {stats.Favorites:N0}）· 图片 {stats.ImageBytes / 1048576d:0.#} MiB\n本机地址：{Addresses()}"; Refresh(); };
+        Loaded += (_, _) => { timer.Start(); Refresh(); };
+        Refresh();
     }
-    private static string Addresses() => string.Join("、", System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-        .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up).SelectMany(n => n.GetIPProperties().UnicastAddresses)
-        .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a.Address) && LanHttpsHost.LocalAddress(a.Address)).Select(a => a.Address.ToString()));
-    private void Button(string label, Func<Task> action)
+
+    private static TextBlock Text(string text, double size = 12) => new() { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap };
+    private static void Show(UIElement element, bool visible) => element.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    private Button ActionButton(string label, Func<Task> action, bool exclusive = false)
     {
         var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch };
         button.Click += async (_, _) =>
         {
-            if (disposed) return; button.IsEnabled = false; uiProblem = null;
+            if (disposed || (exclusive && busy)) return;
+            button.IsEnabled = false; uiProblem = null; if (exclusive) busy = true;
+            Refresh();
             try { await action(); }
             catch (OperationCanceledException) { }
-            catch { uiProblem = "操作未完成，请检查 LAN 状态、地址及配对窗口后重试"; }
-            finally { button.IsEnabled = !disposed; Refresh(); }
+            catch (Exception ex) { Diagnostics.Log("lan-settings", ex); uiProblem = "操作未完成。请检查地址、设备是否在线及配对窗口，然后重试。"; }
+            finally { if (exclusive) busy = false; if (!disposed) { button.IsEnabled = true; Refresh(); } }
         };
-        panel.Children.Add(button);
+        return button;
     }
+
+    private async Task ToggleLan()
+    {
+        if (lan.Enabled) { CancelClient(); await lan.Disable(); return; }
+        if (!double.IsFinite(port.Value) || port.Value != Math.Truncate(port.Value)) throw new InvalidDataException();
+        if (!history.Repository.HasLanHistoryConsent)
+        {
+            var stats = await Task.Run(history.Repository.Statistics, lifetime.Token);
+            if (disposed) return;
+            var dialog = new ContentDialog { Title = "开启局域网同步？", PrimaryButtonText = "开启并同步历史", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+                Content = $"当前保留 {stats.Total:N0} 条历史（收藏 {stats.Favorites:N0} 条），图片 {stats.ImageBytes / 1048576d:0.#} MiB。\n\n这些历史将与已配对设备共享；这台电脑也会中继各设备的历史。既往已删除内容和队列不会导出。" };
+            if (await showDialog(dialog) != ContentDialogResult.Primary || disposed) return;
+        }
+        await lan.Enable((int)port.Value);
+    }
+
+    private async Task StartPair()
+    {
+        if (!lan.Enabled) return;
+        CancelClient(); lan.Endpoint.CancelPairing();
+        var candidate = new PairingClient(lan.Identity, address.Text.Trim());
+        var attempt = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); attempt.CancelAfter(TimeSpan.FromSeconds(120));
+        client = candidate; pairLifetime = attempt; Refresh();
+        try { await candidate.Start(attempt.Token); if (client == candidate && !disposed) clientCode = candidate.Code; }
+        catch { if (client == candidate) CancelClient(); throw; }
+    }
+
     private async Task Confirm()
     {
         if (client is null) { lan.Endpoint.ConfirmPairing(lan.Endpoint.PairCode ?? throw new InvalidOperationException()); return; }
-        var candidate = client; var complete = await candidate.Confirm(lifetime.Token);
-        while (!complete && client == candidate && !lifetime.IsCancellationRequested) { await Task.Delay(1000, lifetime.Token); complete = await candidate.Status(lifetime.Token); }
-        if (complete && !disposed) { history.Repository.SavePeer(new(candidate.Server!, candidate.Address)); candidate.Dispose(); client = null; lan.Retry(); }
+        var candidate = client; var token = pairLifetime!.Token;
+        clientConfirmed = true; Refresh();
+        try
+        {
+            var complete = await candidate.Confirm(token);
+            while (!complete && client == candidate) { await Task.Delay(1000, token); complete = await candidate.Status(token); }
+            if (complete && client == candidate && !disposed && !token.IsCancellationRequested)
+            { history.Repository.SavePeer(new(candidate.Server!, candidate.Address)); CancelClient(); lan.Retry(); }
+        }
+        catch { if (client == candidate) CancelClient(); throw; }
+    }
+
+    private void CancelClient()
+    {
+        var old = client; client = null; clientCode = null; clientConfirmed = false;
+        pairLifetime?.Cancel(); pairLifetime?.Dispose(); pairLifetime = null; old?.Dispose();
     }
     private void OnChanged() => DispatcherQueue.TryEnqueue(Refresh);
     private void Refresh()
     {
-        if (disposed) return; status.Text = lan.Status + (lan.Problem is null ? "" : "\n" + lan.Problem) + (uiProblem is null ? "" : "\n" + uiProblem); port.IsEnabled = !lan.Enabled;
-        try { pair.Text = client is not null ? $"核对短码：{client.Code}" : lan.Endpoint.PairCode is { } code ? $"{lan.Endpoint.PairName} · {code}" : "双方打开配对窗口后核对同一短码"; } catch { client?.Dispose(); client = null; pair.Text = "配对已过期，请重新开始"; }
-        var peers = history.Repository.Peers(); var key = string.Join("|", peers.Select(p => p.Hello.DeviceId));
-        if (key != deviceKey) { deviceKey = key; devices.Children.Clear(); foreach (var peer in peers) { var button = new Button { Content = $"移除设备：{peer.Hello.Name}", HorizontalAlignment = HorizontalAlignment.Stretch }; button.Click += async (_, _) => { try { await lan.Revoke(peer.Hello.DeviceId); } catch { uiProblem = "设备移除未完成，请重试"; } }; devices.Children.Add(button); } }
+        if (disposed) return;
+        if (pairLifetime?.IsCancellationRequested == true) { CancelClient(); uiProblem = "配对已过期，请重新开始。"; }
+        var peers = history.Repository.Peers();
+        var seconds = lan.Endpoint.PairingSecondsRemaining;
+        var displayedCode = client is not null ? clientCode : lan.Endpoint.PairCode;
+        var state = new LanSettingsState(lan.Enabled, peers.Count, peers.Count(p => lan.IsConnected(p.Hello.DeviceId)), lan.HasConnectionErrors,
+            lan.HasContentErrors, seconds, client is not null || lan.Endpoint.HasPendingPair, displayedCode is not null, client is not null ? clientConfirmed : lan.Endpoint.PairConfirmedLocally);
+        status.Text = state.Summary; description.Text = state.Description;
+        main.Content = busy ? "正在处理…" : state.MainAction; main.IsEnabled = !busy;
+        connect.IsEnabled = !busy && lan.Enabled && client is null; port.IsEnabled = !busy && !lan.Enabled;
+        problem.Text = uiProblem ?? (lan.Enabled ? lan.ConnectionProblem ?? lan.Problem : null) ?? ""; Show(problem, problem.Text.Length > 0);
+        Show(reconnect, state.ShowReconnect); Show(retryContent, state.ShowContentRetry);
+        Show(addDevices, lan.Enabled); pairing.IsEnabled = client is null && !busy;
+        pairing.Content = seconds > 0 ? "停止等待新设备" : "允许新设备配对";
+        countdown.Text = state.ShowPairing ? $"配对剩余 {seconds / 60:00}:{seconds % 60:00}" : state.Countdown; Show(countdown, seconds > 0);
+        Show(pairCard, state.ShowPairing); Show(code, state.HasCode); Show(confirm, state.ShowConfirm);
+        pairTitle.Text = !state.HasCode ? "正在生成配对短码…" : client is not null ? $"与 {client.Server?.Name} 核对短码" : $"与 {lan.Endpoint.PairName} 核对短码";
+        code.Text = displayedCode ?? ""; AutomationProperties.SetName(code, "配对短码 " + string.Join(" ", code.Text.ToCharArray()));
+        confirm.Content = state.Confirmed ? "已确认，等待对方确认" : "短码一致，确认配对"; confirm.IsEnabled = state.CanConfirm;
+        var key = lan.Enabled + "|" + string.Join("|", peers.Select(p => p.Hello.DeviceId + p.Hello.Name + lan.IsConnected(p.Hello.DeviceId)));
+        if (key != deviceKey)
+        {
+            deviceKey = key; devices.Children.Clear();
+            if (peers.Count == 0) devices.Children.Add(Text("还没有配对设备。"));
+            foreach (var peer in peers)
+            {
+                var row = new StackPanel { Spacing = 4 };
+                row.Children.Add(Text(peer.Hello.Name + " · " + (!lan.Enabled ? "LAN 已关闭" : lan.IsConnected(peer.Hello.DeviceId) ? "已连接" : "等待设备上线"), 14));
+                row.Children.Add(ActionButton("移除设备", () => lan.Revoke(peer.Hello.DeviceId), true)); devices.Children.Add(row);
+            }
+        }
         var found = lan.Found; key = string.Join("|", found.Select(f => f.Address));
-        if (key != foundKey) { foundKey = key; discovered.Children.Clear(); foreach (var result in found) { var button = new Button { Content = result.Name, HorizontalAlignment = HorizontalAlignment.Stretch }; button.Click += (_, _) => address.Text = result.Address; discovered.Children.Add(button); } }
+        if (key != foundKey)
+        {
+            foundKey = key; discovered.Children.Clear();
+            foreach (var result in found) discovered.Children.Add(ActionButton(result.Name, () => { address.Text = result.Address; return Task.CompletedTask; }));
+        }
+        connectionInfo.Text = lan.Enabled ? "本机地址：\n" + Addresses(lan.Port) : "开启 LAN 后显示本机连接地址。";
     }
-    public void Dispose() { if (disposed) return; disposed = true; lifetime.Cancel(); timer.Stop(); lan.Changed -= OnChanged; client?.Dispose(); lan.Endpoint.CancelPairing(); lifetime.Dispose(); }
+    private static string Addresses(int port) => string.Join("\n", System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up).SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a.Address) && LanHttpsHost.LocalAddress(a.Address))
+        .Select(a => $"https://{a.Address}:{port}/").Distinct());
+    public void Dispose()
+    {
+        if (disposed) return; disposed = true; lifetime.Cancel(); timer.Stop(); lan.Changed -= OnChanged;
+        CancelClient(); lan.Endpoint.CancelPairing(); lifetime.Dispose();
+    }
 }

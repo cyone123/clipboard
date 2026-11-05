@@ -35,14 +35,26 @@ internal static class EndpointChecks
         using var raw = new LanHttpsClient(host.Address, serverId.Hello.PublicKey);
         var denied = false; try { await raw.Call("challenge", Protocol.Encode(clientId.Hello.DeviceId)); } catch (HttpRequestException) { denied = true; }
         check(denied, "unpaired TLS client cannot get authenticated challenge");
+        check(!endpoint.RecentlyConnected(clientId.Hello.DeviceId), "unauthenticated traffic cannot mark peer connected");
         endpoint.OpenPairing(); using var pair = new PairingClient(clientId, host.Address.ToString()); await pair.Start(default);
         check(pair.Code == endpoint.PairCode, "real TLS pairing commit/reveal agrees on SAS");
+        check(endpoint.HasPendingPair && !endpoint.PairConfirmedLocally, "actual TLS request exposes pairing card only while pending");
         check(!await pair.Confirm(default) && serverStore.Peers().Count == 0, "remote confirmation alone cannot expose history");
         endpoint.ConfirmPairing(endpoint.PairCode!); check(await pair.Status(default) && serverStore.Peers().Count == 1, "both explicit confirmations grant peer trust");
+        check(!endpoint.HasPendingPair && endpoint.PairingSecondsRemaining == 0, "completed pairing hides card and countdown");
+        using (var nextId = new DeviceIdentity(Protocol.Id(), "next client", ECDsa.Create(ECCurve.NamedCurves.nistP256)))
+        {
+            endpoint.OpenPairing(); using var next = new PairingClient(nextId, host.Address.ToString()); await next.Start(default);
+            endpoint.ConfirmPairing(endpoint.PairCode!);
+            check(endpoint.HasPendingPair && endpoint.PairConfirmedLocally, "local confirmation keeps pairing card in disabled waiting state");
+            check(await next.Confirm(default) && !endpoint.HasPendingPair, "second confirmation dismisses locally waiting pairing card");
+        }
         var peer = new TrustedPeer(serverId.Hello, host.Address.ToString()); clientStore.SavePeer(peer);
         serverStore.Copy("from server"); clientStore.Copy("from client");
         using var connection = new SyncConnection(clientId, peer);
         await connection.Exchange(clientStore, [], false, default);
+        check(endpoint.RecentlyConnected(clientId.Hello.DeviceId), "authenticated phone-style inbound sync marks peer connected");
+        endpoint.ForgetConnections(); check(!endpoint.RecentlyConnected(clientId.Hello.DeviceId), "LAN stop can clear stale connected state");
         check(clientStore.Changes([]).Count == 2 && serverStore.Changes([]).Count == 2, "real HTTPS exchanges both directions without new origin events");
         var serverAsset = serverStore.Changes([]).Single(c => c.OriginDeviceId == serverId.Hello.DeviceId);
         check(System.Text.Encoding.UTF8.GetString((await connection.ReadRange(serverAsset.PayloadHash!, 0, 262144, default))!) == "from server", "authenticated HTTP Range returns exact original bytes");

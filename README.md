@@ -22,6 +22,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [P4 LAN 实施计划](docs/lan-p4-development-plan.md)
 - [P4 LAN 开发记录](docs/lan-p4-progress.md)
 - [P4 LAN 真机验收](docs/lan-p4-acceptance.md)
+- [P4 LAN 使用反馈修订](docs/lan-p4-refinements.md)
 - [LAN 配对与使用](docs/lan-user-guide.md)
 
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)

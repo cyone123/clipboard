@@ -71,7 +71,22 @@ internal sealed partial class HistoryRepository : ISyncReplica
     }
     public void StoreText(string hash, byte[] bytes)
     {
-        lock (gate) { using var db = Open(); using var tx = db.BeginTransaction(); SyncRepository.PutPayload(db, tx, hash, bytes); MaterializeText(db, tx, "text:" + hash); tx.Commit(); }
+        lock (gate) { using var db = Open(); using var tx = db.BeginTransaction(); if (SyncRepository.Project(db, tx, "text:" + hash) is null) return; SyncRepository.PutPayload(db, tx, hash, bytes); MaterializeText(db, tx, "text:" + hash); tx.Commit(); }
+    }
+    internal void InstallLanImage(Change asset, ImportedImage image)
+    {
+        lock (gate)
+        {
+            using var db = Open(); using var tx = db.BeginTransaction(); var projection = SyncRepository.Project(db, tx, asset.ContentId);
+            if (projection is null) return;
+            using (var evicted = SyncRepository.Command(db, tx, "SELECT 1 FROM lan_evicted WHERE content=$c", ("$c", asset.ContentId))) if (evicted.ExecuteScalar() is not null) return;
+            Protocol.Require(image.Hash == asset.PayloadHash && image.Mime == asset.Mime && image.Width == asset.Width && image.Height == asset.Height && image.Bytes == asset.ByteSize);
+            using var cmd = SyncRepository.Command(db, tx, """
+              INSERT INTO items(id,content_id,kind,blob_id,mime,width,height,bytes,origin_format,representation,first_at,last_at,favorite)
+                VALUES($id,$c,'image',$hash,$mime,$w,$h,$bytes,'LAN',$repr,$at,$at,$f)
+              ON CONFLICT(content_id) WHERE state!='deleted' DO UPDATE SET blob_id=$hash,mime=$mime,width=$w,height=$h,bytes=$bytes,last_at=max(last_at,$at),favorite=$f,state='active';
+              """, ("$id", Protocol.Id()), ("$c", asset.ContentId), ("$hash", image.Hash), ("$mime", image.Mime), ("$w", image.Width), ("$h", image.Height), ("$bytes", image.Bytes), ("$repr", asset.Representation), ("$at", projection.CopiedAt), ("$f", projection.Favorite)); cmd.ExecuteNonQuery(); tx.Commit();
+        }
     }
     public List<Change> MissingPayloads()
     {
@@ -97,4 +112,11 @@ internal sealed partial class HistoryRepository : ISyncReplica
     { peer.Hello.Validate(); lock (gate) { using var db = Open(); using var cmd = SyncRepository.Command(db, null, "INSERT INTO lan_peers VALUES($id,$j) ON CONFLICT(id) DO UPDATE SET json=$j", ("$id", peer.Hello.DeviceId), ("$j", Protocol.Encode(peer))); cmd.ExecuteNonQuery(); } }
     public void RemovePeer(string id)
     { lock (gate) { using var db = Open(); using var cmd = SyncRepository.Command(db, null, "DELETE FROM lan_peers WHERE id=$id", ("$id", id)); cmd.ExecuteNonQuery(); } }
+    public void Acknowledge(string id, Dictionary<string, long> cursors)
+    { lock (gate) { using var db = Open(); SyncRepository.Meta(db, null, "ack:" + id, Protocol.Encode(cursors)); } }
+    public void AcknowledgePayload(string id, string hash)
+    {
+        Protocol.Require(Protocol.ValidHash(hash));
+        lock (gate) { using var db = Open(); var set = Protocol.Decode<HashSet<string>>(SyncRepository.Meta(db, null, "payload-ack:" + id) ?? "[]"); set.Add(hash); SyncRepository.Meta(db, null, "payload-ack:" + id, Protocol.Encode(set)); }
+    }
 }

@@ -18,6 +18,8 @@ internal sealed class TestReplica : ISyncReplica, IDisposable
     public List<TrustedPeer> Peers() { lock (gate) return peers.ToList(); }
     public void SavePeer(TrustedPeer peer) { lock (gate) { peers.RemoveAll(p => p.Hello.DeviceId == peer.Hello.DeviceId); peers.Add(peer); } }
     public void RemovePeer(string id) { lock (gate) peers.RemoveAll(p => p.Hello.DeviceId == id); }
+    public void Acknowledge(string id, Dictionary<string, long> cursors) { }
+    public void AcknowledgePayload(string id, string hash) { }
     public void Dispose() => db.Dispose();
 }
 
@@ -42,6 +44,10 @@ internal static class EndpointChecks
         using var connection = new SyncConnection(clientId, peer);
         await connection.Exchange(clientStore, [], false, default);
         check(clientStore.Changes([]).Count == 2 && serverStore.Changes([]).Count == 2, "real HTTPS exchanges both directions without new origin events");
+        var serverAsset = serverStore.Changes([]).Single(c => c.OriginDeviceId == serverId.Hello.DeviceId);
+        check(System.Text.Encoding.UTF8.GetString((await connection.ReadRange(serverAsset.PayloadHash!, 0, 262144, default))!) == "from server", "authenticated HTTP Range returns exact original bytes");
+        var clientAsset = clientStore.Changes([]).Single(c => c.OriginDeviceId == clientId.Hello.DeviceId);
+        check(System.Text.Encoding.UTF8.GetString(serverStore.ReadPayload(clientAsset.PayloadHash!, 0, 262144)!) == "from client", "client uploads missing content to server without Android listener");
         using var relayStore = new TestReplica(Protocol.Id()); relayStore.Receive(clientStore.Changes([])); serverStore.Receive(relayStore.Changes([]));
         check(serverStore.Changes([]).Count == 2, "relay cycle retains op identity and converges");
         var nonce = Protocol.Decode<string>(await raw.Call("challenge", Protocol.Encode(clientId.Hello.DeviceId)));

@@ -30,6 +30,25 @@ public sealed class LanHttpsHost : IAsyncDisposable
             { ServerCertificate = identity.Certificate, SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 }));
         });
         var app = builder.Build();
+        app.MapGet("/v1/blob/{hash}", async (HttpContext context, string hash) =>
+        {
+            if (!LocalAddress(context.Connection.RemoteIpAddress)) { context.Response.StatusCode = 403; return; }
+            try
+            {
+                var signed = Protocol.Decode<SignedRequest>(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(context.Request.Headers["X-Clip-Proof"].ToString())));
+                var range = Protocol.Decode<PayloadRequest>(signed.Body);
+                Protocol.Require(hash == range.Hash && Protocol.ValidHash(hash) && range.Offset >= 0 && range.Count is > 0 and <= Protocol.ChunkSize && context.Request.Headers.Range == $"bytes={range.Offset}-{range.Offset + range.Count - 1}");
+                var result = Protocol.Decode<PayloadResult>(await dispatch("payload", Protocol.Encode(signed), context.RequestAborted));
+                if (result.Data is null) { context.Response.StatusCode = 404; return; }
+                var bytes = Convert.FromBase64String(result.Data); Protocol.Require(bytes.Length > 0 && bytes.Length <= range.Count);
+                context.Response.StatusCode = 206; context.Response.ContentType = "application/octet-stream"; context.Response.ContentLength = bytes.Length;
+                context.Response.Headers.ContentRange = $"bytes {range.Offset}-{range.Offset + bytes.Length - 1}/*"; context.Response.Headers.CacheControl = "no-store";
+                await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
+            }
+            catch (UnauthorizedAccessException) { context.Response.StatusCode = 403; }
+            catch (OperationCanceledException) { }
+            catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException or FormatException or ArgumentException) { context.Response.StatusCode = 400; }
+        });
         app.MapPost("/v1/{action}", async (HttpContext context, string action) =>
         {
             if (!LocalAddress(context.Connection.RemoteIpAddress)) { context.Response.StatusCode = 403; return; }
@@ -92,6 +111,16 @@ public sealed class LanHttpsClient : IDisposable
         using var output = new MemoryStream(); var buffer = new byte[16384];
         while (true) { var n = await stream.ReadAsync(buffer, token); if (n == 0) break; if (output.Length + n > Protocol.BodyLimit * 2) throw new InvalidDataException(); output.Write(buffer, 0, n); }
         return new System.Text.UTF8Encoding(false, true).GetString(output.ToArray());
+    }
+    public async Task<byte[]?> Range(PayloadRequest range, SignedRequest proof, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "v1/blob/" + range.Hash);
+        request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(range.Offset, range.Offset + range.Count - 1);
+        request.Headers.Add("X-Clip-Proof", Convert.ToBase64String(Protocol.Utf8(Protocol.Encode(proof))));
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode(); Protocol.Require(response.StatusCode == HttpStatusCode.PartialContent && response.Content.Headers.ContentLength is > 0 and <= Protocol.ChunkSize);
+        var bytes = await response.Content.ReadAsByteArrayAsync(token); Protocol.Require(bytes.Length <= range.Count); return bytes;
     }
     public void Dispose() => http.Dispose();
 }

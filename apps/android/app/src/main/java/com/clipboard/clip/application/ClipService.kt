@@ -55,7 +55,8 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
     private suspend fun recoverFiles() {
         val store = blobs ?: return
         val images = repository.db.history().images() + repository.db.queue().images().map { it.snapshot }
-        store.recover(images.flatMap { listOfNotNull(store.file(it.blobId!!, it.mime!!).name, it.compatible) }.toSet(), images.mapNotNull { it.thumbnail }.toSet())
+        val pinned = repository.lan.pinnedImages()
+        store.recover((images.flatMap { listOfNotNull(store.file(it.blobId!!, it.mime!!).name, it.compatible) } + pinned.map { store.file(it.getString("payloadHash"), it.getString("mime")).name }).toSet(), images.mapNotNull { it.thumbnail }.toSet())
     }
     private suspend fun imageUsage(favoritesOnly: Boolean = false, queueOnly: Boolean = false): Long {
         val store = blobs ?: return 0

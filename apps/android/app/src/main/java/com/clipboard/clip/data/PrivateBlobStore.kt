@@ -28,13 +28,19 @@ class PrivateBlobStore(private val context: Context, private val freeBytes: () -
     private fun extension(mime: String) = when (mime) { "image/png" -> "png"; "image/jpeg" -> "jpg"; "image/webp" -> "webp"; else -> throw UserFacingException("暂不支持此图片格式") }
     override fun import(uri: Uri, maxBytes: Long): PreparedImage {
         if (uri.scheme != "content") throw UserFacingException("仅支持可读取的图片分享 URI")
+        return try { importStream({ context.contentResolver.openInputStream(uri) }, context.contentResolver.getType(uri)?.lowercase(), maxBytes) }
+        catch (_: SecurityException) { throw UserFacingException("图片来源已失效或没有读取权限") }
+        catch (_: IOException) { throw UserFacingException("图片来源已失效或没有读取权限") }
+    }
+    /** Only the LAN coordinator passes an app-private staged file; this does not grant access to external URIs. */
+    fun importLanFile(source: File, maxBytes: Long): PreparedImage = importStream({ source.inputStream() }, null, maxBytes)
+    private fun importStream(open: () -> InputStream?, mimeDeclared: String?, maxBytes: Long): PreparedImage {
         val temp = File(incoming, "${ContentIdentity.newId()}.tmp")
         try {
-            val mimeDeclared = context.contentResolver.getType(uri)?.lowercase()
             if (freeBytes() < maxBytes + 16L * 1024 * 1024) throw UserFacingException("存储空间不足，已暂停保存新图片")
             val digest = MessageDigest.getInstance("SHA-256")
             var size = 0L
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            open()?.use { input ->
                 FileOutputStream(temp).use { out ->
                     val buffer = ByteArray(8192)
                     while (true) {

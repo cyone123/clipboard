@@ -119,6 +119,23 @@ internal sealed class HistoryService
         }
         finally { serial.Release(); }
     }
+    internal Task InstallLanAsync(Clip.Lan.Change asset, string path, CancellationToken token) => captures.RunAsync(async () =>
+    {
+        await serial.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await recovery.ConfigureAwait(false);
+            if (asset.ContentId.StartsWith("text:")) Repository.StoreText(asset.PayloadHash!, await File.ReadAllBytesAsync(path, token));
+            else
+            {
+                if (asset.ByteSize > Settings.SingleImageMiB * 1024L * 1024 || asset.Width * (long)asset.Height > ImageStore.MaxPixels) throw new InvalidDataException("Image exceeds local limit");
+                var image = await Images.ImportAsync(await File.ReadAllBytesAsync(path, token), "LAN", Settings.SingleImageMiB * 1024 * 1024);
+                Repository.InstallLanImage(asset, image);
+            }
+            EnforceLimits(); Changed?.Invoke();
+        }
+        finally { serial.Release(); }
+    });
     internal Task SaveSettingsAsync(AppSettings settings) => captures.RunAsync(async () =>
     {
         await serial.WaitAsync().ConfigureAwait(false);

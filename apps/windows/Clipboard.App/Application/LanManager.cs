@@ -20,7 +20,7 @@ internal sealed class LanManager : IAsyncDisposable
     {
         this.service = service;
         Identity = DeviceIdentity.LoadWindows(HistoryRepository.DataDirectory);
-        Endpoint = new(Identity, service.Repository); Endpoint.Changed += Notify; discovery.Changed += Notify;
+        Endpoint = new(Identity, service.Repository, Path.Combine(HistoryRepository.DataDirectory, "lan-incoming"), service.InstallLanAsync); Endpoint.Changed += Notify; discovery.Changed += Notify;
         if (service.Repository.GetSetting("lan.running") == "true") _ = Enable();
     }
     private void Notify() => Changed?.Invoke();
@@ -56,16 +56,17 @@ internal sealed class LanManager : IAsyncDisposable
                 {
                     using var connection = new SyncConnection(Identity, peer);
                     states[peer.Hello.DeviceId] = await connection.Exchange(service.Repository, states.GetValueOrDefault(peer.Hello.DeviceId) ?? [], false, token);
-                    foreach (var asset in service.Repository.MissingPayloads().Where(a => a.ContentId.StartsWith("text:")))
+                    foreach (var asset in service.Repository.MissingPayloads())
                     {
-                        using var output = new MemoryStream();
-                        while (output.Length < asset.ByteSize)
+                        var transfer = new BlobTransfer(Path.Combine(HistoryRepository.DataDirectory, "lan-downloads"));
+                        var offset = transfer.Offset(asset);
+                        while (offset < asset.ByteSize)
                         {
-                            var response = Protocol.Decode<PayloadResult>(await connection.Call("payload", Protocol.Encode(new PayloadRequest(asset.PayloadHash!, output.Length, (int)Math.Min(Protocol.ChunkSize, asset.ByteSize - output.Length))), token));
-                            if (response.Data is null) break; var bytes = Convert.FromBase64String(response.Data);
-                            Protocol.Require(bytes.Length > 0 && bytes.Length <= Math.Min(Protocol.ChunkSize, asset.ByteSize - output.Length)); output.Write(bytes);
+                            var bytes = await connection.ReadRange(asset.PayloadHash!, offset, (int)Math.Min(Protocol.ChunkSize, asset.ByteSize - offset), token);
+                            if (bytes is null) break;
+                            var complete = await transfer.Append(asset, offset, bytes, path => service.InstallLanAsync(asset, path, token), token); offset += bytes.Length;
+                            if (complete) await connection.Call("payload-ack", Protocol.Encode(asset.PayloadHash!), token);
                         }
-                        if (output.Length == asset.ByteSize) service.Repository.StoreText(asset.PayloadHash!, output.ToArray());
                     }
                     await service.MutateAsync(_ => { }); Status = "LAN 已连接 · 历史已交换";
                 }

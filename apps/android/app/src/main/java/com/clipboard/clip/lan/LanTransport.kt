@@ -29,6 +29,17 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
             Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
         }
     }
+    fun range(hash: String, offset: Long, count: Int, proof: JSONObject): ByteArray? {
+        require(LanProtocol.hashId(hash) && offset >= 0 && count in 1..LanProtocol.CHUNK_SIZE)
+        val request = Request.Builder().url("$base/v1/blob/$hash").header("Range", "bytes=$offset-${offset + count - 1}")
+            .header("X-Clip-Proof", java.util.Base64.getEncoder().encodeToString(proof.toString().toByteArray(Charsets.UTF_8))).get().build()
+        return client.newCall(request).execute().use { response ->
+            if (response.code == 404) return@use null
+            if (response.code != 206) throw LanHttpException(response.code)
+            val body = requireNotNull(response.body); require(body.contentLength() in 1..count.toLong())
+            val bytes = body.bytes(); require(bytes.size <= count); bytes
+        }
+    }
     override fun close() { client.dispatcher.cancelAll(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
 }
 class LanHttpException(val status: Int) : java.io.IOException("LAN request rejected")
@@ -40,6 +51,11 @@ class LanConnection(private val identity: LanSigner, private val peer: JSONObjec
         val nonce = org.json.JSONTokener(transport.call("challenge", JSONObject.quote(identity.deviceId))).nextValue() as String
         val request = signed(identity, hello.getString("deviceId"), action, nonce, body)
         return transport.call(action, request.toString())
+    }
+    fun readRange(hash: String, offset: Long, count: Int): ByteArray? {
+        val nonce = org.json.JSONTokener(transport.call("challenge", JSONObject.quote(identity.deviceId))).nextValue() as String
+        val body = JSONObject().put("hash", hash).put("offset", offset).put("count", count).toString()
+        return transport.range(hash, offset, count, signed(identity, hello.getString("deviceId"), "payload", nonce, body))
     }
     override fun close() = transport.close()
     companion object {

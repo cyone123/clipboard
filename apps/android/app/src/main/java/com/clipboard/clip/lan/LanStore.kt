@@ -109,7 +109,17 @@ class LanStore(val room: ClipDatabase) {
         for (index in 0 until events.length()) { val event = events.getJSONObject(index); apply(event); contents.add(event.getString("contentId")) }
         for (content in contents) materialize(content)
     }
-    suspend fun storeText(hash: String, bytes: ByteArray) = room.withTransaction { putText(hash, bytes); materialize("text:$hash") }
+    suspend fun storeText(hash: String, bytes: ByteArray) = room.withTransaction { if (project("text:$hash") != null) { putText(hash, bytes); materialize("text:$hash") } }
+    suspend fun installImage(asset: JSONObject, image: PreparedImage) = room.withTransaction {
+        val content = asset.getString("contentId"); val projection = project(content) ?: return@withTransaction
+        if (evicted(content)) return@withTransaction
+        require(image.hash == asset.getString("payloadHash") && image.mime == asset.getString("mime") && image.width == asset.getInt("width") && image.height == asset.getInt("height") && image.bytes == asset.getLong("byteSize"))
+        val old = room.history().live(content)
+        room.history().put(HistoryEntity(old?.id ?: id(), content, content, "image", blobId = image.hash, mime = image.mime,
+            width = image.width, height = image.height, bytes = image.bytes, representation = asset.getString("representation"),
+            firstAt = old?.firstAt ?: projection.at, lastAt = maxOf(old?.lastAt ?: 0, projection.at), favorite = projection.favorite,
+            assetId = asset.getJSONArray("lifecycles").getString(0), thumbnail = image.thumbnail))
+    }
     suspend fun materialize(content: String) {
         val old = room.history().live(content); val projection = project(content)
         if (projection == null) { if (old != null) room.history().delete(listOf(old.id), System.currentTimeMillis()); return }
@@ -125,7 +135,7 @@ class LanStore(val room: ClipDatabase) {
     fun evict(content: String) = sql.execSQL("INSERT OR IGNORE INTO lan_evicted VALUES(?)", arrayOf(content))
     fun pending(): List<JSONObject> {
         val contents = sql.query("SELECT DISTINCT content FROM lan_lives WHERE deleted=0 AND upsert_json IS NOT NULL AND content NOT IN (SELECT content FROM lan_evicted)").use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-        return contents.mapNotNull { project(it)?.asset }.take(64)
+        return contents.mapNotNull { project(it)?.asset }
     }
     fun peers(): List<JSONObject> = sql.query("SELECT json FROM lan_peers").use { c -> buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) } }
     fun savePeer(hello: JSONObject, address: String) {
@@ -134,6 +144,18 @@ class LanStore(val room: ClipDatabase) {
         sql.execSQL("INSERT INTO lan_peers VALUES(?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json", arrayOf(hello.getString("deviceId"), value.toString()))
     }
     fun removePeer(id: String) = sql.execSQL("DELETE FROM lan_peers WHERE id=?", arrayOf(id))
+    fun acknowledge(id: String, cursors: JSONObject) = meta("ack:$id", cursors.toString())
+    fun acknowledgePayload(id: String, hash: String) {
+        require(LanProtocol.hashId(hash)); val values = JSONArray(meta("payload-ack:$id") ?: "[]")
+        if ((0 until values.length()).none { values.getString(it) == hash }) values.put(hash)
+        meta("payload-ack:$id", values.toString())
+    }
+    fun pinnedImages(): List<JSONObject> {
+        val acks = peers().map { peer -> val list = JSONArray(meta("payload-ack:" + peer.getJSONObject("hello").getString("deviceId")) ?: "[]"); (0 until list.length()).map { list.getString(it) }.toSet() }
+        return sql.query("SELECT upsert_json FROM lan_lives WHERE content LIKE 'image:%' AND deleted=0 AND upsert_json IS NOT NULL").use { c -> buildList {
+            while (c.moveToNext()) { val asset = JSONObject(c.getString(0)); if (acks.isEmpty() || acks.any { asset.getString("payloadHash") !in it }) add(asset) }
+        } }.distinctBy { it.getString("payloadHash") }
+    }
     companion object {
         fun equivalent(a: JSONObject, b: JSONObject): Boolean = a.keys().asSequence().toSet() == b.keys().asSequence().toSet() && a.keys().asSequence().all { key ->
             val x = a.get(key); val y = b.get(key)

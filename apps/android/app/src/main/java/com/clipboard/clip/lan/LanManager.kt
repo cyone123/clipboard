@@ -41,16 +41,38 @@ class LanManager(private val app: ClipApplication) {
                             val id = peer.getJSONObject("hello").getString("deviceId")
                             val request = app.service.lanOperation { JSONObject().put("cursors", store.cursors()).put("changes", store.changes(cursors[id] ?: JSONObject())).put("wait", false) }
                             val result = JSONObject(connection.call("exchange", request.toString()))
-                            app.service.lanOperation { store.receive(result.getJSONArray("changes")) }; cursors[id] = result.getJSONObject("cursors")
-                            for (asset in store.pending().filter { it.getString("contentId").startsWith("text:") && store.text(it.getString("payloadHash")) == null }) {
-                                val bytes = ByteArrayOutputStream(); val size = asset.getLong("byteSize")
-                                while (bytes.size() < size) {
-                                    val count = minOf(LanProtocol.CHUNK_SIZE.toLong(), size - bytes.size()).toInt()
-                                    val response = JSONObject(connection.call("payload", JSONObject().put("hash", asset.getString("payloadHash")).put("offset", bytes.size()).put("count", count).toString()))
-                                    if (response.isNull("data")) break
-                                    val part = Base64.getDecoder().decode(response.getString("data")); require(part.isNotEmpty() && part.size <= count); bytes.write(part)
+                            app.service.lanOperation { store.receive(result.getJSONArray("changes")); store.acknowledge(id, result.getJSONObject("cursors")) }; cursors[id] = result.getJSONObject("cursors")
+                            val requested = result.getJSONArray("missing")
+                            for (index in 0 until requested.length()) {
+                                val asset = requested.getJSONObject(index); LanProtocol.validate(asset)
+                                if (localPart(asset, 0, 1) == null) continue
+                                var progress = JSONObject(connection.call("upload-offset", uploadRequest(asset, 0).toString()))
+                                while (!progress.getBoolean("complete") && progress.getLong("offset") < asset.getLong("byteSize")) {
+                                    val offset = progress.getLong("offset"); require(offset >= 0)
+                                    val part = localPart(asset, offset, minOf(LanProtocol.CHUNK_SIZE.toLong(), asset.getLong("byteSize") - offset).toInt()) ?: break
+                                    require(part.isNotEmpty())
+                                    progress = JSONObject(connection.call("upload", uploadRequest(asset, offset).put("data", Base64.getEncoder().encodeToString(part)).toString()))
                                 }
-                                if (bytes.size().toLong() == size) app.service.lanOperation { store.storeText(asset.getString("payloadHash"), bytes.toByteArray()) }
+                                if (progress.getBoolean("complete")) store.acknowledgePayload(id, asset.getString("payloadHash"))
+                            }
+                            for (asset in store.pending().filter { localPart(it, 0, 1) == null }.take(64)) {
+                                try {
+                                    if (asset.getString("contentId").startsWith("image:") && (asset.getLong("byteSize") > app.service.config.value.maxImageBytes || asset.getLong("width") * asset.getLong("height") > com.clipboard.clip.data.MAX_IMAGE_PIXELS)) {
+                                        status.value = "部分图片超过本机限制，文本同步继续"; continue
+                                    }
+                                    val transfer = LanBlobTransfer(java.io.File(app.filesDir, "lan-downloads")); var offset = transfer.offset(asset)
+                                    while (offset < asset.getLong("byteSize")) {
+                                        val count = minOf(LanProtocol.CHUNK_SIZE.toLong(), asset.getLong("byteSize") - offset).toInt()
+                                        val part = connection.readRange(asset.getString("payloadHash"), offset, count) ?: break
+                                        require(part.isNotEmpty() && part.size <= count)
+                                        val complete = transfer.append(asset, offset, part) { file -> app.service.lanOperation {
+                                            if (asset.getString("contentId").startsWith("text:")) store.storeText(asset.getString("payloadHash"), file.readBytes())
+                                            else { val prepared = app.blobs.importLanFile(file, app.service.config.value.maxImageBytes); store.installImage(asset, prepared) }
+                                        } }; offset += part.size
+                                        if (complete) connection.call("payload-ack", JSONObject.quote(asset.getString("payloadHash")))
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { status.value = "部分内容未完成同步，可重试；已有历史保留" }
                             }
                             status.value = "LAN 已连接 · 历史已交换"
                         }
@@ -61,6 +83,15 @@ class LanManager(private val app: ClipApplication) {
                 delay(1500)
             }
         }
+    }
+    private fun uploadRequest(asset: JSONObject, offset: Long) = JSONObject().put("hash", asset.getString("payloadHash")).put("offset", offset).put("total", asset.getLong("byteSize")).put("data", JSONObject.NULL)
+    private fun localPart(asset: JSONObject, offset: Long, count: Int): ByteArray? {
+        require(offset >= 0 && count in 1..LanProtocol.CHUNK_SIZE)
+        if (store.project(asset.getString("contentId")) == null) return null
+        val hash = asset.getString("payloadHash")
+        if (asset.getString("contentId").startsWith("text:")) return store.text(hash)?.let { if (offset > it.size) null else it.copyOfRange(offset.toInt(), minOf(it.size.toLong(), offset + count).toInt()) }
+        val file = app.blobs.file(hash, asset.getString("mime")); if (!file.isFile || offset > file.length()) return null
+        return java.io.RandomAccessFile(file, "r").use { input -> input.seek(offset); ByteArray(minOf(count.toLong(), file.length() - offset).toInt()).also { input.readFully(it) } }
     }
     @Synchronized private fun stopWorker() { job?.cancel(); job = null }
     fun pair(address: String) = scope.launch {

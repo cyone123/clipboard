@@ -175,7 +175,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
         lock (gate)
         {
             using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT blob_id FROM items WHERE state='active' AND blob_id IS NOT NULL UNION SELECT blob_id FROM queue_entries WHERE blob_id IS NOT NULL UNION SELECT blob_id FROM previous_queue_entries WHERE blob_id IS NOT NULL";
-            using var r = cmd.ExecuteReader(); var hashes = new HashSet<string>(StringComparer.Ordinal); while (r.Read()) hashes.Add(r.GetString(0)); return hashes;
+            var hashes = new HashSet<string>(StringComparer.Ordinal); using (var r = cmd.ExecuteReader()) while (r.Read()) hashes.Add(r.GetString(0)); hashes.UnionWith(SyncRepository.PinnedImages(db)); return hashes;
         }
     }
     internal void SetFavorite(IEnumerable<string> ids, bool value)

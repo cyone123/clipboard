@@ -49,8 +49,10 @@ P4 LAN 双端同步已实现，设备发现、配对、后台与视觉仍待用�
 
 轻量自检：`dotnet run --project tests/Clipboard.SelfTest`。发布程序支持 `--smoke-test`，使用临时数据检查启动资源，不读取或修改实际剪贴板。
 
-设置页回收回归：`artifacts/Clip-Windows-x64/Clipboard.App.exe --smoke-test --settings-memory-test`。使用临时数据和关闭状态的 LAN，显示测试窗口并反复进入、退出设置 100 次，检查旧页面与 LAN 控件可回收；结果写入包目录的 `settings-memory-result.json` 和 `smoke-result.json`。强制 GC 仅用于此隔离诊断，正常运行不执行。
+设置页复用回归：`artifacts/Clip-Windows-x64/Clipboard.App.exe --smoke-test --settings-memory-test`。使用临时数据和关闭状态的 LAN，显示测试窗口并反复进入、退出设置 100 次，检查始终复用同一个页面与 LAN 控件、隐藏时停止定时器，以及最终销毁缓存后对象可回收；结果写入包目录的 `settings-memory-result.json` 和 `smoke-result.json`。强制 GC 仅用于此隔离诊断，正常运行不执行。
 
 设置页泄漏原因与修复前后数据见[排查记录](docs/windows-settings-memory-fix-2026-11-06.md)。追加 `--settings-memory-natural` 可在循环期间不主动 GC，仅在末尾验证对象可回收。
+
+设置页首次打开后复用的行为及验证见[设置页复用记录](docs/windows-settings-page-reuse-2026-11-06.md)。
 
 原生剪贴板回归：`dotnet run --project tests/Clipboard.SelfTest -- --native-clipboard-test`。使用独立进程和非交互窗口站的隔离剪贴板，检查自身写回抑制及队列不会循环追加，不触碰用户桌面的剪贴板。

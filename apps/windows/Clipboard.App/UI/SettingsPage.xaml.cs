@@ -13,11 +13,14 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     private Action? close;
     private Action? modalEnded;
     private readonly nint owner;
-    private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? visit;
+    private bool saving;
     private ContentDialog? activeDialog;
     private LanSettingsControl? lanControl;
     private IAsyncOperation<StorageFile>? pickerOperation;
     internal bool IsDisposed { get; private set; }
+    internal bool IsActive => visit is not null;
+    internal Task UsageRefresh { get; private set; } = Task.CompletedTask;
     internal WeakReference? LanControlReference => lanControl is null ? null : new(lanControl);
     internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null;
 
@@ -26,12 +29,20 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         InitializeComponent();
         if (lan is not null) { lanControl = new LanSettingsControl(service, lan, ShowLanDialogAsync); LanSection.Children.Add(lanControl); }
         this.service = service; this.owner = owner; this.save = save; this.close = close; this.modalEnded = modalEnded;
-        var settings = service.Settings;
+        HotkeyBox.ItemsSource = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).ToArray();
+        foreach (var box in new[] { CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = HotkeyBox.ItemsSource;
+        Loaded += Page_Loaded;
+    }
+
+    internal void Enter()
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (IsActive) return;
+        visit = new();
+        var settings = service!.Settings;
         PausedToggle.IsOn = settings.Paused; EffectsToggle.IsOn = settings.VisualEffects;
         ThemeBox.SelectedIndex = settings.Theme == "Dark" ? 2 : settings.Theme == "Light" ? 1 : 0;
-        HotkeyBox.ItemsSource = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).ToArray();
         HotkeyBox.SelectedItem = settings.Hotkey;
-        foreach (var box in new[] { CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = HotkeyBox.ItemsSource;
         CollectHotkeyBox.SelectedItem = settings.CollectHotkey;
         NextHotkeyBox.SelectedItem = settings.NextHotkey;
         BackHotkeyBox.SelectedItem = settings.BackHotkey;
@@ -41,18 +52,17 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         QueueCollectionModeBox.SelectedIndex = settings.QueueCollectionMode == "Automatic" ? 1 : 0;
         CountBox.Value = settings.HistoryLimit; BudgetBox.Value = settings.ImageBudgetMiB;
         SingleBox.Value = settings.SingleImageMiB; ExclusionsBox.Text = settings.Exclusions;
-        Loaded += Page_Loaded;
+        Notice.IsOpen = false;
+        SaveButton.IsEnabled = !saving;
+        UsageText.Text = "正在读取空间统计…";
+        lanControl?.Enter();
+        UsageRefresh = UpdateUsageAsync();
     }
 
-    private async void Page_Loaded(object sender, RoutedEventArgs e)
-    {
-        Loaded -= Page_Loaded;
-        if (IsDisposed) return;
-        FocusBack();
-        await UpdateUsageAsync();
-    }
+    private void Page_Loaded(object sender, RoutedEventArgs e) => FocusBack();
 
-    internal void FocusBack() { if (!IsDisposed) BackButton.Focus(FocusState.Programmatic); }
+    private bool Current(CancellationToken token) => !IsDisposed && visit?.Token == token && !token.IsCancellationRequested;
+    internal void FocusBack() { if (IsActive) BackButton.Focus(FocusState.Programmatic); }
     private void QueueCollectionMode_Changed(object sender, SelectionChangedEventArgs e)
     {
         var automatic = (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic";
@@ -64,29 +74,31 @@ public sealed partial class SettingsPage : UserControl, IDisposable
 
     private async Task UpdateUsageAsync()
     {
-        if (IsDisposed || service is not { } current) return;
-        var token = lifetime.Token;
+        if (visit is not { } session || service is not { } current) return;
+        var token = session.Token;
         try
         {
             var stats = await Task.Run(() => current.Repository.Statistics(), token);
             var queueStats = await Task.Run(() => current.Repository.QueueStatistics(), token);
-            if (IsDisposed || token.IsCancellationRequested) return;
+            if (!Current(token)) return;
             UsageText.Text = $"{stats.Total:N0} 条历史 · {stats.Favorites:N0} 条收藏\n图片 {stats.ImageBytes / 1048576d:0.#} MiB，其中收藏 {stats.FavoriteImageBytes / 1048576d:0.#} MiB\n队列 {queueStats.Count:N0} 项 · 上一队列 {queueStats.PreviousCount:N0} 项\n当前及上一队列引用图片 {queueStats.ImageBytes / 1048576d:0.#} MiB（可能与历史共用）";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { Diagnostics.Log("settings-usage", ex); Show("空间统计暂时不可用。"); }
+        catch (Exception ex) { Diagnostics.Log("settings-usage", ex); if (Current(token)) Show("空间统计暂时不可用。"); }
     }
 
-    private async void Save_Click(object sender, RoutedEventArgs e)
+    private async void Save_Click(object sender, RoutedEventArgs e) => await SaveAsync();
+    private async Task SaveAsync()
     {
-        if (IsDisposed || service is not { } current || save is not { } saveSettings) return;
+        if (visit is not { } session || saving || service is not { } current || save is not { } saveSettings) return;
+        var token = session.Token;
         if (!double.IsFinite(CountBox.Value) || !double.IsFinite(BudgetBox.Value) || !double.IsFinite(SingleBox.Value))
         { Show("请输入有效的容量数值。"); return; }
         var automatic = (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic";
         if (automatic && (!double.IsFinite(AutoQueueIntervalBox.Value) || AutoQueueIntervalBox.Value < 1
             || AutoQueueIntervalBox.Value > 86400 || AutoQueueIntervalBox.Value != Math.Truncate(AutoQueueIntervalBox.Value)))
         { Show("自动收集间隔请输入 1 至 86400 的整数秒数。"); return; }
-        SaveButton.IsEnabled = false;
+        saving = true; SaveButton.IsEnabled = false;
         try
         {
             var value = current.Settings with
@@ -109,32 +121,34 @@ public sealed partial class SettingsPage : UserControl, IDisposable
             if (value.HotkeyLetters.Distinct().Count() != 4) { Show("各项快捷键不能重复，请选择不同字母。"); return; }
             // An accepted save completes even if the popup is dismissed during disk I/O.
             await saveSettings(value);
-            if (!IsDisposed) close?.Invoke();
+            if (Current(token)) close?.Invoke();
         }
-        catch (HotkeyConflictException) { Show("该快捷键已被其他应用占用，请更换。原快捷键仍然有效。"); }
-        catch (Exception ex) { Diagnostics.Log("settings-save", ex); Show("保存失败，请检查数据目录或磁盘空间。"); }
-        finally { if (!IsDisposed) SaveButton.IsEnabled = true; }
+        catch (HotkeyConflictException) { if (Current(token)) Show("该快捷键已被其他应用占用，请更换。原快捷键仍然有效。"); }
+        catch (Exception ex) { Diagnostics.Log("settings-save", ex); if (Current(token)) Show("保存失败，请检查数据目录或磁盘空间。"); }
+        finally { saving = false; if (IsActive) SaveButton.IsEnabled = true; }
     }
 
     private async Task<ContentDialogResult> ShowLanDialogAsync(ContentDialog dialog)
     {
-        if (IsDisposed || HasModalOperation) return ContentDialogResult.None;
+        if (visit is not { } session || HasModalOperation) return ContentDialogResult.None;
+        var token = session.Token;
         dialog.XamlRoot = Root.XamlRoot; activeDialog = dialog;
         try { return await dialog.ShowAsync(); }
-        finally { dialog.Content = null; activeDialog = null; if (!IsDisposed) modalEnded?.Invoke(); }
+        finally { dialog.Content = null; if (ReferenceEquals(activeDialog, dialog)) activeDialog = null; if (Current(token)) modalEnded?.Invoke(); }
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e) => close?.Invoke();
+    private void Cancel_Click(object sender, RoutedEventArgs e) { if (IsActive) close?.Invoke(); }
     private void OpenData_Click(object sender, RoutedEventArgs e)
     {
-        if (IsDisposed) return;
+        if (!IsActive) return;
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(HistoryRepository.DataDirectory) { UseShellExecute = true }); }
         catch (Exception ex) { Diagnostics.Log("open-directory", ex); Show("无法打开数据目录。"); }
     }
 
     private async void Clear_Click(object sender, RoutedEventArgs e)
     {
-        if (IsDisposed || HasModalOperation || service is not { } current) return;
+        if (visit is not { } session || HasModalOperation || service is not { } current) return;
+        var token = session.Token;
         var confirm = new ContentDialog
         {
             XamlRoot = Root.XamlRoot,
@@ -147,58 +161,66 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         activeDialog = confirm;
         try
         {
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary || IsDisposed) return;
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary || !Current(token)) return;
             await current.MutateAsync(r => r.Delete());
-            if (IsDisposed) return;
-            await UpdateUsageAsync(); Show("历史和收藏已清空。");
+            if (!Current(token)) return;
+            await UpdateUsageAsync(); if (Current(token)) Show("历史和收藏已清空。");
         }
-        catch (Exception ex) { if (!IsDisposed) { Diagnostics.Log("clear", ex); Show("清空未能完成，请重试。"); } }
+        catch (Exception ex) { if (Current(token)) { Diagnostics.Log("clear", ex); Show("清空未能完成，请重试。"); } }
         finally
         {
-            confirm.Content = null; activeDialog = null;
-            if (!IsDisposed) modalEnded?.Invoke();
+            confirm.Content = null; if (ReferenceEquals(activeDialog, confirm)) activeDialog = null;
+            if (Current(token)) modalEnded?.Invoke();
         }
     }
 
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
-        if (IsDisposed || HasModalOperation) return;
+        if (visit is not { } session || HasModalOperation) return;
+        var token = session.Token;
+        IAsyncOperation<StorageFile>? operation = null;
         try
         {
             var picker = new FileSavePicker { SuggestedFileName = "Clip-diagnostics" };
             picker.FileTypeChoices.Add("文本日志", new List<string> { ".txt" });
             WinRT.Interop.InitializeWithWindow.Initialize(picker, owner);
-            pickerOperation = picker.PickSaveFileAsync();
-            var file = await pickerOperation;
-            if (file is null || IsDisposed) return;
+            pickerOperation = operation = picker.PickSaveFileAsync();
+            var file = await operation;
+            if (file is null || !Current(token)) return;
             var path = Path.Combine(HistoryRepository.DataDirectory, "diagnostics.log");
-            var contents = File.Exists(path) ? await File.ReadAllTextAsync(path, lifetime.Token) : "No diagnostic events recorded.";
-            if (IsDisposed) return;
+            var contents = File.Exists(path) ? await File.ReadAllTextAsync(path, token) : "No diagnostic events recorded.";
+            if (!Current(token)) return;
             await FileIO.WriteTextAsync(file, "Clip Windows MVP\n" + contents + "\nLAN status (no content/credentials/addresses):\n" + (service?.LanDiagnostic?.Invoke() ?? "unavailable"));
-            Show("诊断日志已导出，不包含剪贴板正文或凭证。");
+            if (Current(token)) Show("诊断日志已导出，不包含剪贴板正文或凭证。");
         }
-        catch (OperationCanceledException) when (IsDisposed) { }
-        catch (Exception ex) { if (!IsDisposed) { Diagnostics.Log("export-diagnostics", ex); Show("导出失败，请重试。"); } }
-        finally { pickerOperation = null; if (!IsDisposed) modalEnded?.Invoke(); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { if (Current(token)) { Diagnostics.Log("export-diagnostics", ex); Show("导出失败，请重试。"); } }
+        finally { if (ReferenceEquals(pickerOperation, operation)) pickerOperation = null; if (Current(token)) modalEnded?.Invoke(); }
     }
 
-    private void Show(string text) { if (!IsDisposed) { Notice.Message = text; Notice.IsOpen = true; } }
+    private void Show(string text) { if (IsActive) { Notice.Message = text; Notice.IsOpen = true; } }
 
-    public void Dispose()
+    internal void Leave()
     {
-        if (IsDisposed) return;
-        IsDisposed = true;
-        Loaded -= Page_Loaded;
-        lifetime.Cancel();
-        lanControl?.Dispose(); lanControl = null;
+        if (visit is not { } session) return;
+        visit = null;
+        session.Cancel(); session.Dispose();
+        lanControl?.Leave();
         var dialog = activeDialog; activeDialog = null;
         try { dialog?.Hide(); } catch (Exception ex) { Diagnostics.Log("settings-dialog-close", ex); }
         try { pickerOperation?.Cancel(); } catch (Exception ex) { Diagnostics.Log("picker-cancel", ex); }
         pickerOperation = null;
+    }
+
+    public void Dispose()
+    {
+        if (IsDisposed) return;
+        Leave(); IsDisposed = true;
+        Loaded -= Page_Loaded;
+        lanControl?.Dispose(); lanControl = null;
         service = null; save = null; close = null; modalEnded = null;
         foreach (var box in new[] { HotkeyBox, CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = null;
         DataContext = null; Content = null;
-        lifetime.Dispose();
     }
 }
 

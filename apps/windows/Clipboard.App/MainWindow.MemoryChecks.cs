@@ -22,18 +22,28 @@ public sealed partial class MainWindow
         for (var cycle = 1; cycle <= 100; cycle++)
         {
             OpenSettings();
-            pages.Add(new(settingsPage!));
-            controls.Add(settingsPage!.LanControlReference ?? throw new InvalidOperationException("LAN settings missing"));
+            if (pages.Count == 0)
+            {
+                pages.Add(new(settingsPage!));
+                controls.Add(settingsPage!.LanControlReference ?? throw new InvalidOperationException("LAN settings missing"));
+            }
+            else if (!ReferenceEquals(pages[0].Target, settingsPage)
+                || !ReferenceEquals(controls[0].Target, settingsPage!.LanControlReference?.Target))
+                throw new InvalidOperationException("Settings or LAN controls were recreated during navigation");
             await Task.Delay(100); // Exercise Loaded, templates and queued usage updates.
+            await settingsPage!.UsageRefresh;
             CloseSettings(restoreFocus: false);
+            CheckInactiveSettings();
             await Task.Delay(100); // Allow Unloaded and dispatcher callbacks to complete.
             if (cycle % 5 == 0) await Sample(cycle);
         }
         if (!collectBetweenCycles) await Sample(100, collect: true);
+        DisposeSettingsCache();
+        await Sample(100, collect: true);
         await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "settings-memory-result.json"),
             JsonSerializer.Serialize(samples, new JsonSerializerOptions { WriteIndented = true }));
         if (pages.Any(r => r.IsAlive) || controls.Any(r => r.IsAlive))
-            throw new InvalidOperationException("Closed settings pages or LAN controls survived diagnostic collections");
+            throw new InvalidOperationException("Disposed settings cache survived diagnostic collections");
 
         async Task Sample(int cycle, bool? collect = null)
         {
@@ -47,9 +57,17 @@ public sealed partial class MainWindow
             using var process = Process.GetCurrentProcess();
             samples.Add(new
             {
-                Cycle = cycle, Collected = collected, PagesAlive = pages.Count(r => r.IsAlive), LanControlsAlive = controls.Count(r => r.IsAlive),
+                Cycle = cycle, Collected = collected, CacheReleased = cachedSettingsPage is null,
+                PagesAlive = pages.Count(r => r.IsAlive), LanControlsAlive = controls.Count(r => r.IsAlive),
                 ManagedBytes = GC.GetTotalMemory(false), process.PrivateMemorySize64, process.WorkingSet64, process.HandleCount
             });
         }
+    }
+    private void CheckInactiveSettings()
+    {
+        if (settingsPage is not null || cachedSettingsPage?.IsActive != false
+            || cachedSettingsPage.LanControlReference?.Target is not LanSettingsControl control
+            || control.IsActive || control.RefreshTimerRunning)
+            throw new InvalidOperationException("Hidden settings retained an active visit or refresh timer");
     }
 }

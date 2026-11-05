@@ -17,13 +17,17 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
     private readonly StackPanel devices = new() { Spacing = 8 }, discovered = new() { Spacing = 8 };
     private readonly TextBox address = new() { Header = "另一台电脑的地址", PlaceholderText = "https://192.168.1.10:47381/" };
     private readonly NumberBox port = new() { Header = "本机监听端口（关闭 LAN 后可修改）", Minimum = 1024, Maximum = 65535 };
+    private readonly ToggleSwitch update = new() { Header = "实时更新本机剪贴板", OffContent = "仅同步历史", OnContent = "接收其他设备的新复制" };
     private readonly Button main, reconnect, retryContent, pairing, confirm, connect;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer timer;
-    private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? visit;
     private CancellationTokenSource? pairLifetime;
     private PairingClient? client;
     private string? clientCode, uiProblem;
     private bool clientConfirmed, disposed, busy;
+    private bool refreshing;
+    internal bool IsActive => visit is not null;
+    internal bool RefreshTimerRunning => timer.IsRunning;
     private string deviceKey = "", foundKey = "";
 
     internal LanSettingsControl(HistoryService history, LanManager lan, Func<ContentDialog, Task<ContentDialogResult>> showDialog)
@@ -35,8 +39,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         panel.Children.Add(problem);
         reconnect = ActionButton("重新连接设备", () => { lan.Retry(); return Task.CompletedTask; }); panel.Children.Add(reconnect);
         retryContent = ActionButton("重试未完成的同步", () => { lan.RetryIncompleteSync(); return Task.CompletedTask; }); panel.Children.Add(retryContent);
-        var update = new ToggleSwitch { Header = "实时更新本机剪贴板", IsOn = lan.ReceiveRealtime, OffContent = "仅同步历史", OnContent = "接收其他设备的新复制" };
-        update.Toggled += (_, _) => lan.SetRealtime(update.IsOn);
+        update.Toggled += (_, _) => { if (IsActive && !refreshing) lan.SetRealtime(update.IsOn); };
         panel.Children.Add(update);
         panel.Children.Add(Text("只决定这台电脑是否接收。只在手机开启：电脑→手机；两端开启：双向实时复制。不会自动粘贴或加入队列。"));
 
@@ -63,11 +66,24 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         connectionInfo.IsTextSelectionEnabled = true; details.Children.Add(connectionInfo); details.Children.Add(port);
         details.Children.Add(Text("手机发现不到电脑时，手动填写以上局域网地址。防火墙仅允许专用网络上的本机端口；不要开放公网端口。"));
         panel.Children.Add(new Expander { Header = "连接信息", Content = details, HorizontalAlignment = HorizontalAlignment.Stretch });
-        Content = panel; lan.Changed += OnChanged;
-        timer = DispatcherQueue.CreateTimer(); timer.Interval = TimeSpan.FromSeconds(1); timer.Tick += Timer_Tick;
+        Content = panel;
+        timer = DispatcherQueue.CreateTimer(); timer.Interval = TimeSpan.FromSeconds(1);
         Loaded += Control_Loaded;
+    }
+
+    internal void Enter()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (IsActive) return;
+        visit = new(); uiProblem = null; address.Text = ""; port.Value = lan.Port;
+        refreshing = true;
+        try { update.IsOn = lan.ReceiveRealtime; }
+        finally { refreshing = false; }
+        lan.Changed += OnChanged; timer.Tick += Timer_Tick;
+        if (IsLoaded) timer.Start();
         Refresh();
     }
+    private bool Current(CancellationToken token) => !disposed && visit?.Token == token && !token.IsCancellationRequested;
 
     private static TextBlock Text(string text, double size = 12) => new() { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap };
     private static void Show(UIElement element, bool visible) => element.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -76,38 +92,41 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch };
         button.Click += async (_, _) =>
         {
-            if (disposed || (exclusive && busy)) return;
+            if (visit is not { } session || (exclusive && busy)) return;
+            var token = session.Token;
             button.IsEnabled = false; uiProblem = null; if (exclusive) busy = true;
             Refresh();
             try { await action(); }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { Diagnostics.Log("lan-settings", ex); uiProblem = "操作未完成。请检查地址、设备是否在线及配对窗口，然后重试。"; }
-            finally { if (exclusive) busy = false; if (!disposed) { button.IsEnabled = true; Refresh(); } }
+            catch (Exception ex) { Diagnostics.Log("lan-settings", ex); if (Current(token)) uiProblem = "操作未完成。请检查地址、设备是否在线及配对窗口，然后重试。"; }
+            finally { if (exclusive) busy = false; if (!disposed) { button.IsEnabled = true; if (IsActive) Refresh(); } }
         };
         return button;
     }
 
     private async Task ToggleLan()
     {
+        if (visit is not { } session) return;
+        var token = session.Token;
         if (lan.Enabled) { CancelClient(); await lan.Disable(); return; }
         if (!double.IsFinite(port.Value) || port.Value != Math.Truncate(port.Value)) throw new InvalidDataException();
         if (!history.Repository.HasLanHistoryConsent)
         {
-            var stats = await Task.Run(history.Repository.Statistics, lifetime.Token);
-            if (disposed) return;
+            var stats = await Task.Run(history.Repository.Statistics, token);
+            if (!Current(token)) return;
             var dialog = new ContentDialog { Title = "开启局域网同步？", PrimaryButtonText = "开启并同步历史", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
                 Content = $"当前保留 {stats.Total:N0} 条历史（收藏 {stats.Favorites:N0} 条），图片 {stats.ImageBytes / 1048576d:0.#} MiB。\n\n这些历史将与已配对设备共享；这台电脑也会中继各设备的历史。既往已删除内容和队列不会导出。" };
-            if (await showDialog(dialog) != ContentDialogResult.Primary || disposed) return;
+            if (await showDialog(dialog) != ContentDialogResult.Primary || !Current(token)) return;
         }
         await lan.Enable((int)port.Value);
     }
 
     private async Task StartPair()
     {
-        if (!lan.Enabled) return;
+        if (!lan.Enabled || visit is not { } session) return;
         CancelClient(); lan.Endpoint.CancelPairing();
         var candidate = new PairingClient(lan.Identity, address.Text.Trim());
-        var attempt = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); attempt.CancelAfter(TimeSpan.FromSeconds(120));
+        var attempt = CancellationTokenSource.CreateLinkedTokenSource(session.Token); attempt.CancelAfter(TimeSpan.FromSeconds(120));
         client = candidate; pairLifetime = attempt; Refresh();
         try { await candidate.Start(attempt.Token); if (client == candidate && !disposed) clientCode = candidate.Code; }
         catch { if (client == candidate) CancelClient(); throw; }
@@ -137,12 +156,12 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
     private void Timer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => Refresh();
     private void Control_Loaded(object sender, RoutedEventArgs args)
     {
-        if (disposed) return;
+        if (!IsActive) return;
         timer.Start(); Refresh();
     }
     private void Refresh()
     {
-        if (disposed) return;
+        if (!IsActive) return;
         if (pairLifetime?.IsCancellationRequested == true) { CancelClient(); uiProblem = "配对已过期，请重新开始。"; }
         var peers = history.Repository.Peers();
         var seconds = lan.Endpoint.PairingSecondsRemaining;
@@ -185,13 +204,20 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up).SelectMany(n => n.GetIPProperties().UnicastAddresses)
         .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a.Address) && LanHttpsHost.LocalAddress(a.Address))
         .Select(a => $"https://{a.Address}:{port}/").Distinct());
-    public void Dispose()
+    internal void Leave()
     {
-        if (disposed) return; disposed = true; lifetime.Cancel(); timer.Stop(); lan.Changed -= OnChanged;
+        if (visit is not { } session) return;
+        visit = null; session.Cancel(); session.Dispose(); timer.Stop(); lan.Changed -= OnChanged;
         // Stop only prevents ticks; the native timer still holds its delegate. That
         // delegate roots this control and, via showDialog, the entire settings page.
         timer.Tick -= Timer_Tick;
+        CancelClient(); lan.Endpoint.CancelPairing();
+    }
+    public void Dispose()
+    {
+        if (disposed) return;
+        Leave(); disposed = true;
         Loaded -= Control_Loaded;
-        CancelClient(); lan.Endpoint.CancelPairing(); lifetime.Dispose();
+        Content = null;
     }
 }

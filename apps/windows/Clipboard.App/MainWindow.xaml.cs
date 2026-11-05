@@ -26,6 +26,7 @@ public sealed partial class MainWindow : Window
     private bool dialogOpen;
     private bool pasting;
     private SettingsPage? settingsPage;
+    private SettingsPage? cachedSettingsPage;
     private readonly ObservableCollection<HistoryRow> rows = new();
     private readonly Windows.UI.ViewManagement.AccessibilitySettings accessibility = new();
     private bool quitting;
@@ -495,9 +496,9 @@ public sealed partial class MainWindow : Window
         if (settingsPage is not null) { settingsPage.FocusBack(); return; }
         ++searchVersion;
         thumbnails.Reset(clearCache: false);
-        // ContentControl has no navigation cache: construct only on entry, detach on every exit.
-        settingsPage = new SettingsPage(service, host.Hwnd, SavePreferencesAsync,
+        settingsPage = cachedSettingsPage ??= new SettingsPage(service, host.Hwnd, SavePreferencesAsync,
             () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive), lan);
+        settingsPage.Enter();
         PageHost.Content = settingsPage;
     }
     private async Task SavePreferencesAsync(AppSettings settings)
@@ -513,7 +514,7 @@ public sealed partial class MainWindow : Window
         if (page is null) return;
         settingsPage = null;
         PageHost.Content = null;
-        page.Dispose();
+        page.Leave();
         PageHost.Content = HistorySurface;
         if (restoreFocus && !panelHidden && !quitting)
         {
@@ -556,6 +557,7 @@ public sealed partial class MainWindow : Window
     {
         if (quitting) return; quitting = true;
         CloseSettings(restoreFocus: false);
+        DisposeSettingsCache();
         idleReleaseTimer.Stop(); ++searchVersion;
         thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
@@ -569,6 +571,7 @@ public sealed partial class MainWindow : Window
         await service.SaveSettingsAsync(service.Settings with { Paused = true, VisualEffects = false, Theme = "Dark" });
         ApplyAppearance(); await RefreshAsync();
         CheckSettingsLifecycle();
+        await SettingsPage.CheckReuseAsync(service, host.Hwnd);
         await CheckQueueLifecycleAsync();
         await CheckHistoryRemovalAsync();
         await CheckThumbnailPresenterAsync();
@@ -620,17 +623,25 @@ public sealed partial class MainWindow : Window
     }
     private void CheckSettingsLifecycle()
     {
-        if (settingsPage is not null || PageHost.Content is SettingsPage)
+        if (settingsPage is not null || cachedSettingsPage is not null || PageHost.Content is SettingsPage)
             throw new InvalidOperationException("Settings allocated before navigation");
         OpenSettings();
         var first = settingsPage ?? throw new InvalidOperationException("Settings not created on entry");
         if (!ReferenceEquals(PageHost.Content, first)) throw new InvalidOperationException("Settings not attached");
         CloseSettings(restoreFocus: false);
-        if (!first.IsDisposed || first.Content is not null || settingsPage is not null || !ReferenceEquals(PageHost.Content, HistorySurface))
-            throw new InvalidOperationException("Settings were retained after leaving");
+        if (first.IsDisposed || first.IsActive || first.Content is null || settingsPage is not null || !ReferenceEquals(PageHost.Content, HistorySurface))
+            throw new InvalidOperationException("Settings did not become inactive after leaving");
+        ((TextBox)first.FindName("ExclusionsBox")).Text = "unsaved edit";
         OpenSettings();
-        if (ReferenceEquals(first, settingsPage)) throw new InvalidOperationException("Settings page was cached");
+        if (!ReferenceEquals(first, settingsPage) || !first.IsActive
+            || ((TextBox)first.FindName("ExclusionsBox")).Text.ReplaceLineEndings("\n") != service.Settings.Exclusions.ReplaceLineEndings("\n"))
+            throw new InvalidOperationException("Settings were recreated or retained unsaved edits");
         CloseSettings(restoreFocus: false);
+    }
+    private void DisposeSettingsCache()
+    {
+        cachedSettingsPage?.Dispose();
+        cachedSettingsPage = null;
     }
     private async Task CheckThumbnailPresenterAsync()
     {

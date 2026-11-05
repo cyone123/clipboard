@@ -1,0 +1,55 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace Clip;
+
+public sealed partial class MainWindow
+{
+    // Opt-in isolated diagnostic: --smoke-test --settings-memory-test. Never run
+    // collections in the normal application; here they distinguish retained pages
+    // from garbage that simply has not been collected yet.
+    internal async Task SettingsMemoryCheckAsync()
+    {
+        if (!App.IsSettingsMemoryTest || lan is null) throw new InvalidOperationException("Isolated LAN settings test unavailable");
+        await service.SaveSettingsAsync(service.Settings with { Paused = true, VisualEffects = false });
+        Activate();
+        await Task.Delay(300);
+        var pages = new List<WeakReference>();
+        var controls = new List<WeakReference>();
+        var samples = new List<object>();
+        var collectBetweenCycles = !Environment.GetCommandLineArgs().Contains("--settings-memory-natural");
+        await Sample(0);
+        for (var cycle = 1; cycle <= 100; cycle++)
+        {
+            OpenSettings();
+            pages.Add(new(settingsPage!));
+            controls.Add(settingsPage!.LanControlReference ?? throw new InvalidOperationException("LAN settings missing"));
+            await Task.Delay(100); // Exercise Loaded, templates and queued usage updates.
+            CloseSettings(restoreFocus: false);
+            await Task.Delay(100); // Allow Unloaded and dispatcher callbacks to complete.
+            if (cycle % 5 == 0) await Sample(cycle);
+        }
+        if (!collectBetweenCycles) await Sample(100, collect: true);
+        await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "settings-memory-result.json"),
+            JsonSerializer.Serialize(samples, new JsonSerializerOptions { WriteIndented = true }));
+        if (pages.Any(r => r.IsAlive) || controls.Any(r => r.IsAlive))
+            throw new InvalidOperationException("Closed settings pages or LAN controls survived diagnostic collections");
+
+        async Task Sample(int cycle, bool? collect = null)
+        {
+            var collected = collect ?? collectBetweenCycles;
+            if (collected)
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                await Task.Delay(150);
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            }
+            using var process = Process.GetCurrentProcess();
+            samples.Add(new
+            {
+                Cycle = cycle, Collected = collected, PagesAlive = pages.Count(r => r.IsAlive), LanControlsAlive = controls.Count(r => r.IsAlive),
+                ManagedBytes = GC.GetTotalMemory(false), process.PrivateMemorySize64, process.WorkingSet64, process.HandleCount
+            });
+        }
+    }
+}

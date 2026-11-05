@@ -18,6 +18,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     private LanSettingsControl? lanControl;
     private IAsyncOperation<StorageFile>? pickerOperation;
     internal bool IsDisposed { get; private set; }
+    internal WeakReference? LanControlReference => lanControl is null ? null : new(lanControl);
     internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null;
 
     internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null)

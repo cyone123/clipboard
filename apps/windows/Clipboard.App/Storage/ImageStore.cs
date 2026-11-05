@@ -132,7 +132,11 @@ internal sealed class ImageStore : IBlobStore
                 if (!liveHashes.Contains(Path.GetFileNameWithoutExtension(file))) File.Delete(file);
     }
     private static async Task<InMemoryRandomAccessStream> ToStreamAsync(byte[] bytes)
-    { var stream = new InMemoryRandomAccessStream(); await stream.WriteAsync(bytes.AsBuffer()); stream.Seek(0); return stream; }
+    {
+        var stream = new InMemoryRandomAccessStream();
+        try { await stream.WriteAsync(bytes.AsBuffer()); stream.Seek(0); return stream; }
+        catch { stream.Dispose(); throw; }
+    }
     internal static async Task<byte[]> EncodeAsync(SoftwareBitmap bitmap, Guid encoderId)
     {
         using var stream = new InMemoryRandomAccessStream(); var encoder = await BitmapEncoder.CreateAsync(encoderId, stream); encoder.SetSoftwareBitmap(bitmap); await encoder.FlushAsync();

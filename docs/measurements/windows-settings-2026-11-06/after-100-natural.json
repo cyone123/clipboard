@@ -1,0 +1,222 @@
+[
+  {
+    "Cycle": 0,
+    "Collected": false,
+    "PagesAlive": 0,
+    "LanControlsAlive": 0,
+    "ManagedBytes": 1471928,
+    "PrivateMemorySize64": 53145600,
+    "WorkingSet64": 140201984,
+    "HandleCount": 920
+  },
+  {
+    "Cycle": 5,
+    "Collected": false,
+    "PagesAlive": 5,
+    "LanControlsAlive": 5,
+    "ManagedBytes": 2225176,
+    "PrivateMemorySize64": 84721664,
+    "WorkingSet64": 176889856,
+    "HandleCount": 1026
+  },
+  {
+    "Cycle": 10,
+    "Collected": false,
+    "PagesAlive": 10,
+    "LanControlsAlive": 10,
+    "ManagedBytes": 1616416,
+    "PrivateMemorySize64": 112013312,
+    "WorkingSet64": 201912320,
+    "HandleCount": 1062
+  },
+  {
+    "Cycle": 15,
+    "Collected": false,
+    "PagesAlive": 15,
+    "LanControlsAlive": 15,
+    "ManagedBytes": 2101056,
+    "PrivateMemorySize64": 137142272,
+    "WorkingSet64": 224325632,
+    "HandleCount": 1093
+  },
+  {
+    "Cycle": 20,
+    "Collected": false,
+    "PagesAlive": 20,
+    "LanControlsAlive": 20,
+    "ManagedBytes": 2642696,
+    "PrivateMemorySize64": 165675008,
+    "WorkingSet64": 250114048,
+    "HandleCount": 1130
+  },
+  {
+    "Cycle": 25,
+    "Collected": false,
+    "PagesAlive": 15,
+    "LanControlsAlive": 15,
+    "ManagedBytes": 2507720,
+    "PrivateMemorySize64": 184954880,
+    "WorkingSet64": 266342400,
+    "HandleCount": 1141
+  },
+  {
+    "Cycle": 30,
+    "Collected": false,
+    "PagesAlive": 20,
+    "LanControlsAlive": 20,
+    "ManagedBytes": 2984616,
+    "PrivateMemorySize64": 208908288,
+    "WorkingSet64": 287043584,
+    "HandleCount": 1175
+  },
+  {
+    "Cycle": 35,
+    "Collected": false,
+    "PagesAlive": 25,
+    "LanControlsAlive": 25,
+    "ManagedBytes": 3477784,
+    "PrivateMemorySize64": 235548672,
+    "WorkingSet64": 310272000,
+    "HandleCount": 1206
+  },
+  {
+    "Cycle": 40,
+    "Collected": false,
+    "PagesAlive": 20,
+    "LanControlsAlive": 20,
+    "ManagedBytes": 2814672,
+    "PrivateMemorySize64": 239730688,
+    "WorkingSet64": 314683392,
+    "HandleCount": 1202
+  },
+  {
+    "Cycle": 45,
+    "Collected": false,
+    "PagesAlive": 10,
+    "LanControlsAlive": 10,
+    "ManagedBytes": 2468432,
+    "PrivateMemorySize64": 219516928,
+    "WorkingSet64": 299327488,
+    "HandleCount": 1182
+  },
+  {
+    "Cycle": 50,
+    "Collected": false,
+    "PagesAlive": 15,
+    "LanControlsAlive": 15,
+    "ManagedBytes": 2937048,
+    "PrivateMemorySize64": 225812480,
+    "WorkingSet64": 302866432,
+    "HandleCount": 1192
+  },
+  {
+    "Cycle": 55,
+    "Collected": false,
+    "PagesAlive": 20,
+    "LanControlsAlive": 20,
+    "ManagedBytes": 3438496,
+    "PrivateMemorySize64": 241582080,
+    "WorkingSet64": 314937344,
+    "HandleCount": 1196
+  },
+  {
+    "Cycle": 60,
+    "Collected": false,
+    "PagesAlive": 19,
+    "LanControlsAlive": 19,
+    "ManagedBytes": 2522720,
+    "PrivateMemorySize64": 238747648,
+    "WorkingSet64": 318914560,
+    "HandleCount": 1207
+  },
+  {
+    "Cycle": 65,
+    "Collected": false,
+    "PagesAlive": 24,
+    "LanControlsAlive": 24,
+    "ManagedBytes": 3024136,
+    "PrivateMemorySize64": 245387264,
+    "WorkingSet64": 323153920,
+    "HandleCount": 1217
+  },
+  {
+    "Cycle": 70,
+    "Collected": false,
+    "PagesAlive": 29,
+    "LanControlsAlive": 29,
+    "ManagedBytes": 3500832,
+    "PrivateMemorySize64": 257916928,
+    "WorkingSet64": 331636736,
+    "HandleCount": 1228
+  },
+  {
+    "Cycle": 75,
+    "Collected": false,
+    "PagesAlive": 18,
+    "LanControlsAlive": 18,
+    "ManagedBytes": 2805816,
+    "PrivateMemorySize64": 280764416,
+    "WorkingSet64": 350720000,
+    "HandleCount": 1218
+  },
+  {
+    "Cycle": 80,
+    "Collected": false,
+    "PagesAlive": 23,
+    "LanControlsAlive": 23,
+    "ManagedBytes": 3299168,
+    "PrivateMemorySize64": 280764416,
+    "WorkingSet64": 350945280,
+    "HandleCount": 1224
+  },
+  {
+    "Cycle": 85,
+    "Collected": false,
+    "PagesAlive": 28,
+    "LanControlsAlive": 28,
+    "ManagedBytes": 3784136,
+    "PrivateMemorySize64": 291672064,
+    "WorkingSet64": 359120896,
+    "HandleCount": 1252
+  },
+  {
+    "Cycle": 90,
+    "Collected": false,
+    "PagesAlive": 33,
+    "LanControlsAlive": 33,
+    "ManagedBytes": 4285512,
+    "PrivateMemorySize64": 315228160,
+    "WorkingSet64": 378974208,
+    "HandleCount": 1286
+  },
+  {
+    "Cycle": 95,
+    "Collected": false,
+    "PagesAlive": 5,
+    "LanControlsAlive": 5,
+    "ManagedBytes": 2109576,
+    "PrivateMemorySize64": 296345600,
+    "WorkingSet64": 367681536,
+    "HandleCount": 1265
+  },
+  {
+    "Cycle": 100,
+    "Collected": false,
+    "PagesAlive": 10,
+    "LanControlsAlive": 10,
+    "ManagedBytes": 2610728,
+    "PrivateMemorySize64": 296800256,
+    "WorkingSet64": 367542272,
+    "HandleCount": 1243
+  },
+  {
+    "Cycle": 100,
+    "Collected": true,
+    "PagesAlive": 0,
+    "LanControlsAlive": 0,
+    "ManagedBytes": 1059432,
+    "PrivateMemorySize64": 186826752,
+    "WorkingSet64": 271454208,
+    "HandleCount": 1220
+  }
+]

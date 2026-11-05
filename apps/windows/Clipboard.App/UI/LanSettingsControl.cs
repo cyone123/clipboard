@@ -64,8 +64,8 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         details.Children.Add(Text("手机发现不到电脑时，手动填写以上局域网地址。防火墙仅允许专用网络上的本机端口；不要开放公网端口。"));
         panel.Children.Add(new Expander { Header = "连接信息", Content = details, HorizontalAlignment = HorizontalAlignment.Stretch });
         Content = panel; lan.Changed += OnChanged;
-        timer = DispatcherQueue.CreateTimer(); timer.Interval = TimeSpan.FromSeconds(1); timer.Tick += (_, _) => Refresh();
-        Loaded += (_, _) => { timer.Start(); Refresh(); };
+        timer = DispatcherQueue.CreateTimer(); timer.Interval = TimeSpan.FromSeconds(1); timer.Tick += Timer_Tick;
+        Loaded += Control_Loaded;
         Refresh();
     }
 
@@ -134,6 +134,12 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         pairLifetime?.Cancel(); pairLifetime?.Dispose(); pairLifetime = null; old?.Dispose();
     }
     private void OnChanged() => DispatcherQueue.TryEnqueue(Refresh);
+    private void Timer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => Refresh();
+    private void Control_Loaded(object sender, RoutedEventArgs args)
+    {
+        if (disposed) return;
+        timer.Start(); Refresh();
+    }
     private void Refresh()
     {
         if (disposed) return;
@@ -182,6 +188,10 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
     public void Dispose()
     {
         if (disposed) return; disposed = true; lifetime.Cancel(); timer.Stop(); lan.Changed -= OnChanged;
+        // Stop only prevents ticks; the native timer still holds its delegate. That
+        // delegate roots this control and, via showDialog, the entire settings page.
+        timer.Tick -= Timer_Tick;
+        Loaded -= Control_Loaded;
         CancelClient(); lan.Endpoint.CancelPairing(); lifetime.Dispose();
     }
 }

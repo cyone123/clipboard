@@ -5,6 +5,7 @@ namespace Clip;
 public partial class App : Application
 {
     internal static bool IsSmokeTest => Environment.GetCommandLineArgs().Contains("--smoke-test");
+    internal static bool IsSettingsMemoryTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--settings-memory-test");
     private Mutex? instance;
     private MainWindow? window;
     public App()
@@ -25,6 +26,14 @@ public partial class App : Application
             window = new MainWindow();
             if (IsSmokeTest)
             {
+                if (IsSettingsMemoryTest)
+                {
+                    await window.SettingsMemoryCheckAsync();
+                    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"),
+                        "{\"passed\":true,\"checks\":[\"100 settings navigation cycles with LAN controls\",\"closed settings pages and LAN controls are collectable\"]}");
+                    window.Quit();
+                    return;
+                }
                 await window.SmokeCheckAsync();
                 await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), "{\"passed\":true,\"checks\":[\"WinUI shell\",\"settings XAML\",\"settings lazy creation and disposal\",\"queue navigation and bindings\",\"queue collection controls\",\"automatic collection stop before paste\",\"queue collection preference binding and behavior\",\"automatic queue settings and recovery UI\",\"queue cursor and empty state\",\"theme resources\",\"native listener\",\"SQLite\"]}");
                 window.Quit();

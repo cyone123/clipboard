@@ -52,7 +52,7 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd, Native.ClipboardSource);
         service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
-        if (!App.IsSmokeTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; service.LanDiagnostic = lan.DiagnosticsJson; }
+        if (!App.IsSmokeTest || App.IsSettingsMemoryTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; service.LanDiagnostic = lan.DiagnosticsJson; }
         catch { ShowStatus("LAN 身份初始化失败，本地功能可继续使用。"); }
         thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
         var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
@@ -431,6 +431,7 @@ public sealed partial class MainWindow : Window
         if ((sender as FrameworkElement)?.Tag is not HistorySummary summary || dialogOpen) return;
         dialogOpen = true;
         Image? previewImage = null;
+        Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource? previewSource = null;
         ContentDialog? dialog = null;
         try
         {
@@ -444,9 +445,9 @@ public sealed partial class MainWindow : Window
                 using var decoded = await Task.Run(() => service.Images.LoadPreviewAsync(item,
                     (int)Math.Clamp(Math.Ceiling(width * scale), 1, 4096),
                     (int)Math.Clamp(Math.Ceiling(380 * scale), 1, 4096)));
-                var source = new Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource();
-                await source.SetBitmapAsync(decoded);
-                previewImage = new Image { Source = source, MaxWidth = width, MaxHeight = 380, Stretch = Stretch.Uniform };
+                previewSource = new Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource();
+                await previewSource.SetBitmapAsync(decoded);
+                previewImage = new Image { Source = previewSource, MaxWidth = width, MaxHeight = 380, Stretch = Stretch.Uniform };
                 preview = previewImage;
             }
             else preview = new TextBox { Text = item.Text ?? item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxHeight = 380, MinWidth = 280 };
@@ -458,6 +459,9 @@ public sealed partial class MainWindow : Window
         {
             if (previewImage is not null) previewImage.Source = null;
             if (dialog is not null) dialog.Content = null;
+            // Detaching Image.Source does not close the native bitmap allocation. The
+            // source must also be closed if SetBitmapAsync or ShowAsync fails.
+            previewSource?.Dispose();
             dialogOpen = false;
         }
     }

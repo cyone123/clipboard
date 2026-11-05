@@ -86,7 +86,13 @@ public sealed class WindowsDnsSd : IDisposable
         if (registerRequest != 0) { if (stopping) throw new InvalidOperationException("DNS-SD is stopping"); return; }
         Roots[this] = 0;
         stopping = false;
-        service = DnsServiceConstructInstance($"Clip-{deviceId[..8]}.{Type}", Dns.GetHostName() + ".local", 0, 0, (ushort)port, 0, 0, 0, 0, 0);
+        var strings = new[] { "v", "id", "1", deviceId }.Select(Marshal.StringToHGlobalUni).ToArray();
+        var keys = Marshal.AllocHGlobal(IntPtr.Size * 2); var values = Marshal.AllocHGlobal(IntPtr.Size * 2);
+        try {
+            Marshal.WriteIntPtr(keys, 0, strings[0]); Marshal.WriteIntPtr(keys, IntPtr.Size, strings[1]);
+            Marshal.WriteIntPtr(values, 0, strings[2]); Marshal.WriteIntPtr(values, IntPtr.Size, strings[3]);
+            service = DnsServiceConstructInstance($"Clip-{deviceId[..8]}.{Type}", Dns.GetHostName() + ".local", 0, 0, (ushort)port, 0, 0, 2, keys, values);
+        } finally { foreach (var value in strings) Marshal.FreeHGlobal(value); Marshal.FreeHGlobal(keys); Marshal.FreeHGlobal(values); }
         if (service == 0) throw new InvalidOperationException("DNS-SD instance creation failed");
         registerRequest = Allocate(new RegisterRequest { Version = 1, Service = service, Callback = Marshal.GetFunctionPointerForDelegate(registerCallback) });
         registering = true; var status = DnsServiceRegister(registerRequest, 0);

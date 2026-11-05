@@ -15,6 +15,7 @@ internal sealed partial class HistoryRepository : ISyncReplica
         lock (gate)
         {
             using var db = Open(); using var tx = db.BeginTransaction();
+            if (SyncRepository.Meta(db, tx, "device") is { } previous && previous != deviceId) SyncRepository.Meta(db, tx, "seq", "0");
             SyncRepository.Meta(db, tx, "device", deviceId);
             SyncRepository.Meta(db, tx, "enabled", "true");
             var rows = new List<HistoryItem>();
@@ -46,7 +47,9 @@ internal sealed partial class HistoryRepository : ISyncReplica
         {
             using var deleted = SyncRepository.Command(db, tx, "UPDATE items SET state='deleted',text=NULL,deleted_at=$at WHERE content_id=$c AND state!='deleted'", ("$at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), ("$c", content)); deleted.ExecuteNonQuery(); return;
         }
-        using (var evicted = SyncRepository.Command(db, tx, "SELECT 1 FROM lan_evicted WHERE content=$c", ("$c", content))) if (evicted.ExecuteScalar() is not null) return;
+        using (var evicted = SyncRepository.Command(db, tx, "SELECT 1 FROM lan_evicted WHERE content=$c", ("$c", content)))
+            if (evicted.ExecuteScalar() is not null)
+            { if (!projection.Favorite) return; using var restore = SyncRepository.Command(db, tx, "DELETE FROM lan_evicted WHERE content=$c", ("$c", content)); restore.ExecuteNonQuery(); }
         if (!content.StartsWith("text:"))
         {
             using var favorite = SyncRepository.Command(db, tx, "UPDATE items SET favorite=$f,last_at=max(last_at,$at) WHERE content_id=$c AND state='active'", ("$f", projection.Favorite), ("$at", projection.CopiedAt), ("$c", content)); favorite.ExecuteNonQuery(); return;
@@ -89,7 +92,12 @@ internal sealed partial class HistoryRepository : ISyncReplica
               INSERT INTO items(id,content_id,kind,blob_id,mime,width,height,bytes,origin_format,representation,first_at,last_at,favorite)
                 VALUES($id,$c,'image',$hash,$mime,$w,$h,$bytes,'LAN',$repr,$at,$at,$f)
               ON CONFLICT(content_id) WHERE state!='deleted' DO UPDATE SET blob_id=$hash,mime=$mime,width=$w,height=$h,bytes=$bytes,last_at=max(last_at,$at),favorite=$f,state='active';
-              """, ("$id", Protocol.Id()), ("$c", asset.ContentId), ("$hash", image.Hash), ("$mime", image.Mime), ("$w", image.Width), ("$h", image.Height), ("$bytes", image.Bytes), ("$repr", asset.Representation), ("$at", projection.CopiedAt), ("$f", projection.Favorite)); cmd.ExecuteNonQuery(); tx.Commit();
+              """, ("$id", Protocol.Id()), ("$c", asset.ContentId), ("$hash", image.Hash), ("$mime", image.Mime), ("$w", image.Width), ("$h", image.Height), ("$bytes", image.Bytes), ("$repr", asset.Representation), ("$at", projection.CopiedAt), ("$f", projection.Favorite)); cmd.ExecuteNonQuery();
+            using var metadata = SyncRepository.Command(db, tx, """
+              INSERT OR IGNORE INTO blobs VALUES($hash,$mime,$bytes,$path);
+              INSERT OR IGNORE INTO image_assets(asset_id,item_id,original_blob_id,width,height,origin_format,representation)
+                SELECT $asset,id,$hash,$w,$h,'LAN',$repr FROM items WHERE content_id=$c AND state='active';
+              """, ("$hash", image.Hash), ("$mime", image.Mime), ("$bytes", image.Bytes), ("$path", "blobs/" + image.Hash), ("$asset", asset.Lifecycles[0]), ("$w", image.Width), ("$h", image.Height), ("$repr", asset.Representation), ("$c", asset.ContentId)); metadata.ExecuteNonQuery(); tx.Commit();
         }
     }
     public List<Change> MissingPayloads()
@@ -102,7 +110,7 @@ internal sealed partial class HistoryRepository : ISyncReplica
             foreach (var content in contents)
             {
                 var asset = SyncRepository.Project(db, null, content)!.Asset;
-                if (ReadPayload(asset.PayloadHash!, 0, 1) is null) result.Add(asset);
+                if (ReadPayload(asset.PayloadHash!, 0, 1) is null || content.StartsWith("image:") && ActiveLanItem(content) is null) result.Add(asset);
                 if (result.Count == 64) break;
             }
             return result;
@@ -113,7 +121,7 @@ internal sealed partial class HistoryRepository : ISyncReplica
         lock (gate) { using var db = Open(); using var cmd = SyncRepository.Command(db, null, "SELECT json FROM lan_peers"); using var r = cmd.ExecuteReader(); var list = new List<TrustedPeer>(); while (r.Read()) list.Add(Protocol.Decode<TrustedPeer>(r.GetString(0))); return list; }
     }
     public void SavePeer(TrustedPeer peer)
-    { peer.Hello.Validate(); lock (gate) { using var db = Open(); using var cmd = SyncRepository.Command(db, null, "INSERT INTO lan_peers VALUES($id,$j) ON CONFLICT(id) DO UPDATE SET json=$j", ("$id", peer.Hello.DeviceId), ("$j", Protocol.Encode(peer))); cmd.ExecuteNonQuery(); } }
+    { peer.Hello.Validate(); lock (gate) { Protocol.Require(Peers().Count < 16 || Peers().Any(p => p.Hello.DeviceId == peer.Hello.DeviceId)); using var db = Open(); using var cmd = SyncRepository.Command(db, null, "INSERT INTO lan_peers VALUES($id,$j) ON CONFLICT(id) DO UPDATE SET json=$j", ("$id", peer.Hello.DeviceId), ("$j", Protocol.Encode(peer))); cmd.ExecuteNonQuery(); } }
     public void RemovePeer(string id)
     { lock (gate) { using var db = Open(); using var cmd = SyncRepository.Command(db, null, "DELETE FROM lan_peers WHERE id=$id", ("$id", id)); cmd.ExecuteNonQuery(); } }
     public void Acknowledge(string id, Dictionary<string, long> cursors)

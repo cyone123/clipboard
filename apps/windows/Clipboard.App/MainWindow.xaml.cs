@@ -15,6 +15,7 @@ public sealed partial class MainWindow : Window
     private readonly Native host;
     private readonly ClipboardAccess clipboard;
     private readonly HistoryService service;
+    private readonly LanManager? lan;
     private readonly ThumbnailPresenter thumbnails;
     private int searchVersion;
     private const int PageSize = 100;
@@ -51,6 +52,8 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd, Native.ClipboardSource);
         service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
+        if (!App.IsSmokeTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; service.LanDiagnostic = lan.DiagnosticsJson; }
+        catch { ShowStatus("LAN 身份初始化失败，本地功能可继续使用。"); }
         thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
         var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
         ApplyAppearance(); UpdateCaptureStatus();
@@ -396,6 +399,28 @@ public sealed partial class MainWindow : Window
         }
         else clipboard.WriteText(item.Text ?? "");
     }
+    private Task WriteLanClipboardAsync(Clip.Lan.Change asset, Func<bool> allowed)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                if (!allowed()) { done.SetResult(); return; }
+                var item = await Task.Run(() => service.Repository.ActiveLanItem(asset.ContentId));
+                if (item is null) throw new InvalidOperationException("Realtime content unavailable");
+                if (item.Kind == "image")
+                {
+                    var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
+                    if (allowed()) clipboard.WriteImage(data.Png, data.Dib);
+                }
+                else if (allowed()) clipboard.WriteText(item.Text ?? "");
+                done.SetResult();
+            }
+            catch (Exception error) { done.SetException(error); }
+        })) done.SetException(new InvalidOperationException("UI dispatcher unavailable"));
+        return done.Task;
+    }
     private async void RowCopy_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not HistorySummary item) return;
@@ -468,7 +493,7 @@ public sealed partial class MainWindow : Window
         thumbnails.Reset(clearCache: false);
         // ContentControl has no navigation cache: construct only on entry, detach on every exit.
         settingsPage = new SettingsPage(service, host.Hwnd, SavePreferencesAsync,
-            () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive));
+            () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive), lan);
         PageHost.Content = settingsPage;
     }
     private async Task SavePreferencesAsync(AppSettings settings)
@@ -517,7 +542,7 @@ public sealed partial class MainWindow : Window
         if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
         try
         {
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？", Content = "所选内容（包括收藏）将从本机历史中删除，无法撤销。已加入队列的内容快照会保留，可在队列中单独移除。", PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？", Content = "所选内容（包括收藏）将删除，并向可信设备传播已同步内容的删除，无法撤销。已加入队列的内容快照会保留，可在队列中单独移除。", PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
         }
         catch (Exception ex) { Diagnostics.Log("delete", ex); ShowStatus("删除失败，请重试。"); }
@@ -530,6 +555,7 @@ public sealed partial class MainWindow : Window
         idleReleaseTimer.Stop(); ++searchVersion;
         thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
+        if (lan is not null) await lan.DisposeAsync();
         await service.DrainAsync();
         Application.Current.Exit();
     }

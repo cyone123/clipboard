@@ -21,6 +21,7 @@ class LanManager(private val app: ClipApplication) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val store get() = app.service.repository.lan
     val discovery = LanDiscovery(app)
+    private val connectionDiscovery = LanDiscovery(app)
     val notifications = LanNotifications(app)
     val status = MutableStateFlow("LAN 已关闭")
     val problem = MutableStateFlow<String?>(null)
@@ -114,6 +115,7 @@ class LanManager(private val app: ClipApplication) {
         if (!loaded || !enabled.value || job?.isActive == true || (!visible && !hostAlive)) return
         if (connectivity.activeNetwork == null) { status.value = "等待可用的局域网"; return }
         val epoch = generation.incrementAndGet()
+        connectionDiscovery.start()
         job = scope.launch {
             val cursors = ConcurrentHashMap<String, JSONObject>(); val limit = Semaphore(4)
             while (isActive && epoch == generation.get()) {
@@ -134,7 +136,7 @@ class LanManager(private val app: ClipApplication) {
             LanConnection(identity(), peer).use { connection ->
                 active[id] = connection
                 val request = app.service.lanOperation { JSONObject().put("cursors", store.cursors()).put("changes", store.changes(cursors[id] ?: JSONObject())).put("wait", true) }
-                val result = JSONObject(connection.call("exchange", request.toString()))
+                val result = LanProtocol.objectFrom(connection.call("exchange", request.toString()))
                 if (!valid(epoch)) return
                 app.service.lanOperation { if (valid(epoch)) { store.receive(result.getJSONArray("changes")); store.acknowledge(id, result.getJSONObject("cursors")) } }
                 cursors[id] = result.getJSONObject("cursors")
@@ -145,19 +147,29 @@ class LanManager(private val app: ClipApplication) {
             }
         } catch (e: CancellationException) { throw e }
         catch (error: Exception) {
-            livePeers.remove(id)
             if (!valid(epoch)) return
+            livePeers.remove(id)
             val permanent = error is LanHttpException && error.status in listOf(400, 403) || error is javax.net.ssl.SSLException || error is IllegalArgumentException
             retries[id] = (retry.first + 1) to if (permanent) Long.MAX_VALUE else SystemClock.elapsedRealtime() + LanRetry.delayMillis(retry.first + 1, Math.random())
             status.value = if (permanent) "设备认证或协议失败，请检查配对并手动重试" else "LAN 暂未连接，已有历史保留；将退避重试"
-        } finally { active.remove(id) }
+            if (!permanent) for (candidate in connectionDiscovery.found.value.filter { it.name.startsWith("Clip-" + id.take(8)) && it.address != peer.getString("address") }) {
+                try {
+                    LanTransport(candidate.address, peer.getJSONObject("hello").getString("publicKey")).use { probe ->
+                        val hello = LanProtocol.objectFrom(probe.call("hello", "{}")); LanProtocol.validateHello(hello)
+                        if (hello.getString("deviceId") == id && hello.getString("publicKey") == peer.getJSONObject("hello").getString("publicKey") && valid(epoch)) {
+                            app.service.lanOperation { store.savePeer(hello, candidate.address) }; retries.remove(id)
+                        }
+                    }
+                } catch (_: Exception) { }
+            }
+        } finally { if (generation.get() == epoch) active.remove(id) }
     }
     private suspend fun exchangeLive(connection: LanConnection, id: String, epoch: Long) {
         if (!valid(epoch)) return
         val seen = livePeers[id]; val baseline = seen == null; val localId = realtime.latestId
         val outgoing = if (baseline || app.service.config.value.paused) null else realtime.export(seen?.first)
         val request = JSONObject().put("baseline", baseline).put("seen", seen?.second ?: JSONObject.NULL).put("outbound", outgoing ?: JSONObject.NULL)
-        val result = JSONObject(connection.call("realtime", request.toString()))
+        val result = LanProtocol.objectFrom(connection.call("realtime", request.toString()))
         if (!valid(epoch)) return
         livePeers[id] = localId to if (result.isNull("latest")) null else result.getString("latest")
         if (!baseline && !result.isNull("message") && !app.service.config.value.paused) {
@@ -178,26 +190,31 @@ class LanManager(private val app: ClipApplication) {
             if (!valid(epoch)) return
             val asset = requested.getJSONObject(index); LanProtocol.validate(asset)
             if (localPart(asset, 0, 1) == null) continue
-            var progress = JSONObject(connection.call("upload-offset", uploadRequest(asset, 0).toString()))
+            var progress = LanProtocol.objectFrom(connection.call("upload-offset", uploadRequest(asset, 0).toString()))
             while (valid(epoch) && !progress.getBoolean("complete") && progress.isNull("error") && progress.getLong("offset") < asset.getLong("byteSize")) {
                 val offset = progress.getLong("offset"); require(offset >= 0)
                 val part = localPart(asset, offset, minOf(LanProtocol.CHUNK_SIZE.toLong(), asset.getLong("byteSize") - offset).toInt()) ?: break
                 require(part.isNotEmpty())
-                progress = JSONObject(connection.call("upload", uploadRequest(asset, offset).put("data", Base64.getEncoder().encodeToString(part)).toString()))
+                progress = LanProtocol.objectFrom(connection.call("upload", uploadRequest(asset, offset).put("data", Base64.getEncoder().encodeToString(part)).toString()))
             }
             if (!progress.isNull("error")) problem.value = "对端拒绝部分内容，文本及其他历史同步继续"
             if (valid(epoch) && progress.getBoolean("complete")) store.acknowledgePayload(id, asset.getString("payloadHash"))
         }
-        for (asset in store.pending().filter { localPart(it, 0, 1) == null }.take(64)) {
+        for (asset in store.pending().filter { localPart(it, 0, 1) == null || it.getString("contentId").startsWith("image:") && needsImage(it) }.take(64)) {
             if (!valid(epoch)) return
             try {
                 if (asset.getString("contentId").startsWith("image:") && (asset.getLong("byteSize") > app.service.config.value.maxImageBytes || asset.getLong("width") * asset.getLong("height") > com.clipboard.clip.data.MAX_IMAGE_PIXELS)) {
                     problem.value = "部分图片超过本机限制，文本同步继续"; continue
                 }
+                if (asset.getString("contentId").startsWith("image:") && localPart(asset, 0, 1) != null) {
+                    app.service.lanOperation { store.installImage(asset, app.blobs.importLanFile(app.blobs.file(asset.getString("payloadHash"), asset.getString("mime")), app.service.config.value.maxImageBytes)) }
+                    connection.call("payload-ack", JSONObject.quote(asset.getString("payloadHash"))); continue
+                }
                 val transfer = LanBlobTransfer(java.io.File(app.filesDir, "lan-downloads")); var offset = transfer.offset(asset)
                 while (valid(epoch) && offset < asset.getLong("byteSize")) {
                     val count = minOf(LanProtocol.CHUNK_SIZE.toLong(), asset.getLong("byteSize") - offset).toInt()
-                    val part = connection.readRange(asset.getString("payloadHash"), offset, count) ?: break
+                    val part = connection.readRange(asset.getString("payloadHash"), offset, count)
+                    if (part == null) { problem.value = "对端已无可读取原件，部分历史尚未完成同步"; break }
                     require(part.isNotEmpty() && part.size <= count)
                     val complete = transfer.append(asset, offset, part) { file -> app.service.lanOperation {
                         if (valid(epoch)) {
@@ -212,6 +229,7 @@ class LanManager(private val app: ClipApplication) {
         }
     }
     private fun uploadRequest(asset: JSONObject, offset: Long) = JSONObject().put("hash", asset.getString("payloadHash")).put("offset", offset).put("total", asset.getLong("byteSize")).put("data", JSONObject.NULL)
+    private suspend fun needsImage(asset: JSONObject) = app.database.history().live(asset.getString("contentId"))?.state != "active"
     private fun localPart(asset: JSONObject, offset: Long, count: Int): ByteArray? {
         require(offset >= 0 && count in 1..LanProtocol.CHUNK_SIZE)
         if (store.project(asset.getString("contentId")) == null) return null
@@ -222,11 +240,12 @@ class LanManager(private val app: ClipApplication) {
     }
     @Synchronized private fun stopWorker() {
         generation.incrementAndGet(); job?.cancel(); job = null; active.values.forEach { it.close() }; active.clear(); realtime.clear(); livePeers.clear(); pendingLive = null; appliedLiveId = null
+        connectionDiscovery.close()
     }
     fun pair(address: String) = scope.launch {
         try {
             cancelPair(); val candidate = LanPairingClient(identity(), address); pairing = candidate
-            candidate.start(); pairCode.value = candidate.code; status.value = "核对两端短码，双方确认后才会同步历史"
+            candidate.start(); if (pairing !== candidate) { candidate.close(); return@launch }; pairCode.value = candidate.code; status.value = "核对两端短码，双方确认后才会同步历史"
         } catch (_: Exception) { cancelPair(); problem.value = "配对失败，请检查地址及 Windows 配对窗口" }
     }
     fun confirmPair() {
@@ -246,4 +265,6 @@ class LanManager(private val app: ClipApplication) {
     }
     fun cancelPair() { pairJob?.cancel(); pairJob = null; pairing?.close(); pairing = null; pairCode.value = null }
     fun revoke(id: String) = scope.launch { stopWorker(); app.service.lanOperation { store.removePeer(id) }; peers.value = store.peers(); if (enabled.value && (visible || hostAlive)) start() }
+    fun diagnostics(): String = JSONObject().put("protocolVersion", 1).put("enabled", enabled.value).put("backgroundWanted", background.value)
+        .put("trustedPeers", peers.value.size).put("sendRealtime", sendRealtime.value).put("receiveRealtime", receiveRealtime.value).put("deviceValidation", "pending").toString()
 }

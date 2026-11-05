@@ -1,6 +1,6 @@
 # P4：LAN 协议与双端同步实施计划
 
-基线：2026-11-05。Windows 服务端，Android 客户端，Windows 之间可连接；多设备经可信 Windows 中继。
+基线：2026-11-05。实施状态：P4.1～P4.6已实现并通过宿主机验证，真机项目待用户验收。详见[开发记录](lan-p4-progress.md)与[验收表](lan-p4-acceptance.md)。Windows 服务端，Android 客户端，Windows 之间可连接；多设备经可信 Windows 中继。
 
 ## 阶段与退出条件
 

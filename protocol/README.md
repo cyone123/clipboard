@@ -31,3 +31,28 @@ Queues, cursor, settings and capture source app remain local. Real-time notifica
 - https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/endpoints?view=aspnetcore-8.0
 - https://square.github.io/okhttp/
 - https://learn.microsoft.com/windows/win32/api/windns/nf-windns-dnsservicebrowse
+
+## API and capabilities (frozen v1)
+
+Hello: `protocolVersion,deviceId,name,publicKey,listenPort` (0 means client-only; Windows advertises its configured port). At most16 direct peers and256 origin cursors. Windows↔Windows records the reverse endpoint from the observed LAN address and declared port; the lexicographically smaller ID initiates, while Android always initiates. Address changes are accepted only after TLS pin and exact deviceId verification.
+
+| Action | Request body | Response |
+| --- | --- | --- |
+| hello | `{}` | PeerHello; no history |
+| pair-start | PeerHello | sessionId/server |
+| pair-commit / pair-reveal | SignedRequest containing sessionId/value | commitment / nonce |
+| pair-confirm / pair-status | SignedRequest containing sessionId/value | complete; server confirmation only through local UI |
+| challenge | JSON deviceId string | random one-use nonce for a currently trusted peer |
+| exchange | SignedRequest containing cursors/changes/wait | cursors/changes/missing assets |
+| payload | SignedRequest containing hash/offset/count | Base64 data or null |
+| upload-offset / upload | SignedRequest containing hash/offset/total/data | offset/complete/error; content rejection is separate from authentication failure |
+| payload-ack | SignedRequest containing JSON hash string | `{}` |
+| realtime | SignedRequest containing baseline/seen/outbound | latest/message |
+
+SignedRequest fields: deviceId,nonce,body(exact JSON string),signature. Metadata pages max64 events/256KiB, top-level HTTP bodies max4MiB, depth16, no duplicate keys. Response missing-assets max64. Text is also a separate hash-addressed payload, not event JSON. Receipt cursor does not acknowledge payload availability. Original bytes remain pinned for known offline peers until explicit payload ACK; revocation releases that peer's pin.
+
+HTTP GET `/v1/blob/{sha256}` supports `Range: bytes=start-end` with256KiB max and `X-Clip-Proof: Base64(UTF8(SignedRequest))`, signed as action `payload` with the exact hash/offset/count body. Range must match the proof. Response206 with Content-Range and binary bytes,404 if unavailable. No arbitrary paths or URLs.
+
+RealtimeMessage: messageId,originDeviceId,logicalCounter,asset(upsert metadata),remainingMs. It is never a durable change. Each hop reserves3s from its remaining lifetime; realtime HTTP calls time out after3s. Baseline calls return latest ID but no message. Latest-value selection is(logicalCounter,originDeviceId), dedupe max512 IDs for15s. Images use the ordinary validated payload path and are written only while still current, opted in and unpaused. History reception cannot enqueue or re-broadcast a capture.
+
+No event/tombstone metadata GC in P4. Rejected payloads can be retried explicitly; application limits can be lower than wire limits (Android16M pixels). A local eviction marker suppresses stale automatic downloads; a new remote favorite may restore it to honor favorite retention. Relays preserve original IDs but are trusted data aggregators, not origin signature authorities.

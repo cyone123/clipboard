@@ -21,7 +21,26 @@ public static partial class Protocol
     public static bool ValidId(string value) => value is not null && IdPattern().IsMatch(value);
     public static bool ValidHash(string value) => value is not null && HashPattern().IsMatch(value);
     public static string Encode<T>(T value) => JsonSerializer.Serialize(value, Json);
-    public static T Decode<T>(string value) => JsonSerializer.Deserialize<T>(value, Json) ?? throw new InvalidDataException();
+    public static T Decode<T>(string value)
+    {
+        using var document = JsonDocument.Parse(value, new JsonDocumentOptions { MaxDepth = 16 });
+        void Unique(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                var names = new HashSet<string>(); foreach (var property in element.EnumerateObject()) { Require(names.Add(property.Name)); Unique(property.Value); }
+                if (names.Contains("kind") && names.Contains("contentId")) Require(new[] { "protocolVersion", "opId", "originDeviceId", "seq", "logicalCounter", "lifecycles", "copiedAt", "favorite", "payloadHash", "byteSize", "mime", "width", "height", "representation" }.All(names.Contains));
+            }
+            else if (element.ValueKind == JsonValueKind.Array) foreach (var item in element.EnumerateArray()) Unique(item);
+        }
+        Unique(document.RootElement);
+        if (typeof(T) == typeof(Change))
+        {
+            string[] required = ["protocolVersion", "opId", "originDeviceId", "seq", "logicalCounter", "kind", "contentId", "lifecycles", "copiedAt", "favorite", "payloadHash", "byteSize", "mime", "width", "height", "representation"];
+            Require(document.RootElement.ValueKind == JsonValueKind.Object && required.All(k => document.RootElement.TryGetProperty(k, out _)));
+        }
+        return JsonSerializer.Deserialize<T>(value, Json) ?? throw new InvalidDataException();
+    }
     // Explicit LF-separated ASCII fields, never implementation-dependent JSON canonicalization.
     public static byte[] Fields(params string[] fields)
     {
@@ -32,11 +51,11 @@ public static partial class Protocol
     public static byte[] RequestProof(string target, string action, string nonce, string body) => Fields("clip-request-v1", target, action, nonce, Hash(Utf8(body)));
 }
 
-public sealed record PeerHello(int ProtocolVersion, string DeviceId, string Name, string PublicKey)
+public sealed record PeerHello(int ProtocolVersion, string DeviceId, string Name, string PublicKey, int ListenPort = 0)
 {
     public void Validate()
     {
-        Protocol.Require(ProtocolVersion == 1 && Protocol.ValidId(DeviceId) && Name.Length is > 0 and <= 80 && !Name.Any(char.IsControl));
+        Protocol.Require(ProtocolVersion == 1 && Protocol.ValidId(DeviceId) && Name.Length is > 0 and <= 80 && !Name.Any(char.IsControl) && (ListenPort == 0 || ListenPort is >= 1024 and <= 65535));
         using var key = ECDsa.Create(); key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(PublicKey), out var read);
         Protocol.Require(read == Convert.FromBase64String(PublicKey).Length && key.KeySize == 256 && key.ExportParameters(false).Curve.Oid.Value == "1.2.840.10045.3.1.7");
     }

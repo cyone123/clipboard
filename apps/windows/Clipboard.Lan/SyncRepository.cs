@@ -127,6 +127,7 @@ public static class SyncRepository
     public static HashSet<string> PinnedImages(SqliteConnection db)
     {
         var peers = new List<string>(); using (var cmd = Command(db, null, "SELECT id FROM lan_peers")) using (var r = cmd.ExecuteReader()) while (r.Read()) peers.Add(r.GetString(0));
+        if (peers.Count == 0) return [];
         var acks = peers.Select(id => Protocol.Decode<HashSet<string>>(Meta(db, null, "payload-ack:" + id) ?? "[]")).ToList();
         var result = new HashSet<string>();
         using var query = Command(db, null, "SELECT upsert_json FROM lan_lives WHERE content LIKE 'image:%' AND deleted=0 AND upsert_json IS NOT NULL");

@@ -5,7 +5,8 @@ namespace Clip.Lan;
 
 public sealed class DeviceIdentity : IDisposable
 {
-    public PeerHello Hello { get; }
+    public PeerHello Hello { get; private set; }
+    public void SetListenPort(int port) { Protocol.Require(port is >= 1024 and <= 65535); Hello = Hello with { ListenPort = port }; }
     public ECDsa Key { get; }
     public X509Certificate2 Certificate { get; }
     public DeviceIdentity(string id, string name, ECDsa key)

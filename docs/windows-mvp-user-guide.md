@@ -108,3 +108,7 @@ dotnet run --project tests/Clipboard.SelfTest
 构建固定 .NET SDK 8.0.427 及 NuGet 锁文件。`artifacts/Clip-Windows-x64` 是默认发布目录；后续构建固定覆盖该目录，不再生成带功能后缀的新目录。`Clipboard.App.exe --smoke-test` 使用独立临时数据目录，检查 WinUI/设置资源、队列页切换/绑定/游标/空状态、自动结束收集、自动模式和恢复入口及原生监听后退出，在程序目录写入 `smoke-result.json`；不读取或修改实际剪贴板，不进行视觉验收。
 
 本轮只执行构建、轻量逻辑自检和启动自检。完整目标应用兼容性、连续复制、强杀恢复、多显示器/DPI、无障碍及性能指标由用户统一验收；没有将这些未执行项目记为通过。
+
+## P4 LAN 同步
+
+局域网同步使用说明见 [LAN 用户指南](lan-user-guide.md)，真机与视觉验收仍待用户执行。默认仅同步历史，实时收发默认关闭。

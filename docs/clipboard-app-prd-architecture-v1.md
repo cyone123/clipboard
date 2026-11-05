@@ -404,7 +404,7 @@ WebDAV 使用 HTTPS（不允许默认明文 HTTP 到公网），凭证分别存�
 
 ## 10. 开发分阶段计划与交付物
 
-P4 实施按 [LAN 分阶段计划](lan-p4-development-plan.md) 拆分 P4.1～P4.6；多设备 Windows 端点、Android 客户端、双方短码配对，实时发送/接收默认关闭。宿主机验证与真机验收分别记录。
+P4 实施按 [LAN 分阶段计划](lan-p4-development-plan.md) 拆分 P4.1～P4.6；多设备 Windows 端点、Android 客户端、双方短码配对，实时发送/接收默认关闭。P4.1～P4.6已实现并完成宿主机验证，AT-13/15/16/17/21仍待用户真机结果；详见[开发记录](lan-p4-progress.md)。
 
 P1 的逐次开发范围、验收条件与交付边界见 [Windows P1 分阶段开发计划](windows-p1-development-plan.md)。
 

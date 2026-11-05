@@ -127,7 +127,7 @@ fun EnhancementSheet(dismiss: () -> Unit) {
             }
             Text("文本优先，图片尽力保存", style = MaterialTheme.typography.titleMedium)
             Text("图片仅在 Clip 自身具备读取权限时保存；失败可通过系统分享导入。敏感标记、自身复制与超限内容仍会跳过。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("不上传内容，不自动粘贴。不开机自启；强行停止或系统杀进程时可能无法即时提醒，下次打开会重新连接。ColorOS 可手动允许后台运行，不保证永久存活。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("捕获内容先保存在本机；LAN 同步由独立开关控制，不自动粘贴。不开机自启；强行停止或系统杀进程时可能无法即时提醒，下次打开会重新连接。ColorOS 可手动允许后台运行，不保证永久存活。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = dismiss, modifier = Modifier.fillMaxWidth()) { Text("完成") }
         }
     }

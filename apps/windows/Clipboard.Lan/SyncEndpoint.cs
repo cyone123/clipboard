@@ -27,7 +27,7 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
     private int failed;
     private PairSession? pair;
     private readonly Dictionary<string, (string Device, long Deadline)> challenges = [];
-    private sealed record PairSession(string Id, PeerHello Client, PairingExchange Exchange);
+    private sealed record PairSession(string Id, PeerHello Client, PairingExchange Exchange, string? ReverseAddress);
     public string? PairCode { get { lock (gate) { try { return pair?.Exchange.Code(true); } catch (Exception e) when (e is InvalidDataException or InvalidOperationException) { return null; } } } }
     public string? PairName { get { lock (gate) return pair?.Client.Name; } }
     public event Action? Changed;
@@ -41,7 +41,7 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
     private void RequireWindow() { if (Environment.TickCount64 >= pairingDeadline || failed >= 5) throw new UnauthorizedAccessException(); }
     private void SaveIfComplete(PairSession current)
     {
-        if (current.Exchange.Complete) { store.SavePeer(new(current.Client, null)); Changed?.Invoke(); }
+        if (current.Exchange.Complete) { store.SavePeer(new(current.Client, current.ReverseAddress)); Changed?.Invoke(); }
     }
     public async Task<string> Dispatch(string action, string body, CancellationToken token)
     {
@@ -52,7 +52,9 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
             {
                 RequireWindow(); var client = Protocol.Decode<PeerHello>(body); client.Validate();
                 if (pair is not null) { failed++; throw new InvalidOperationException("Pairing already active"); }
-                var id = Protocol.Id(); pair = new(id, client, new(id, identity.Hello, client));
+                var remote = LanHttpsHost.RemoteAddress.Value;
+                var address = client.ListenPort == 0 || remote is null ? null : $"https://{(remote.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[" + remote + "]" : remote.ToString())}:{client.ListenPort}/";
+                var id = Protocol.Id(); pair = new(id, client, new(id, identity.Hello, client), address);
                 Changed?.Invoke(); return Protocol.Encode(new PairStart(id, identity.Hello));
             }
         }
@@ -138,8 +140,9 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
                 else { Protocol.Require(asset.ContentId.StartsWith("text:")); store.StoreText(asset.PayloadHash!, await File.ReadAllBytesAsync(path, token)); }
             }, token); }
             catch (OperationCanceledException) { throw; }
-            catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException)
+            catch (Exception)
             { rejectedPayloads[asset.PayloadHash!] = 0; return Protocol.Encode(new UploadResult(0, false, "content-rejected")); }
+            if (complete) store.AcknowledgePayload(signed.DeviceId, asset.PayloadHash!);
             return Protocol.Encode(new UploadResult(complete ? asset.ByteSize : staging.Offset(asset), complete));
         }
         throw new InvalidDataException();

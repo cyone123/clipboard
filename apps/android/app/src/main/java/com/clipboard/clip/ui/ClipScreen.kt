@@ -31,14 +31,14 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
-fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit, openEnhancement: Boolean = false, consumed: () -> Unit = {}) {
+fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit, openEnhancement: Boolean = false, consumed: () -> Unit = {}, openLan: Boolean = false, lanConsumed: () -> Unit = {}) {
     val config by model.service.config.collectAsStateWithLifecycle()
-    ClipTheme(config.dynamicColor) { ClipContent(model, config, capture, openEnhancement, consumed) }
+    ClipTheme(config.dynamicColor) { ClipContent(model, config, capture, openEnhancement, consumed, openLan, lanConsumed) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boolean) -> Unit, openEnhancement: Boolean, consumed: () -> Unit) {
+private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boolean) -> Unit, openEnhancement: Boolean, consumed: () -> Unit, openLan: Boolean, lanConsumed: () -> Unit) {
     val service = model.service
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val history by model.history.collectAsStateWithLifecycle()
@@ -48,6 +48,8 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
     var selection by remember { mutableStateOf(setOf<String>()) }
     var enhancement by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(openEnhancement) { if (openEnhancement) { enhancement = true; consumed() } }
+    var lan by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openLan) { if (openLan) { lan = true; lanConsumed() } }
     var settings by rememberSaveable { mutableStateOf(false) }
     var preview by remember { mutableStateOf<HistoryEntity?>(null) }
     var confirm by remember { mutableStateOf<String?>(null) }
@@ -62,12 +64,13 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
         icon = { Icon(Icons.Outlined.PrivacyTip, null) }, title = { Text("属于你的本地剪贴板") },
         text = { Text("普通模式在应用获得焦点时读取剪贴板，也可通过系统分享或快捷磁贴主动保存。后台复制不保证被记录。\n\n内容仅存在本机；敏感标记可识别时将拒绝保存。") },
         confirmButton = { TextButton(onClick = { service.updateConfig(config.copy(introduced = true)) }) { Text("开始使用") } })
+    if (lan) LanSheet { lan = false }
     if (enhancement) EnhancementSheet { enhancement = false }
     if (settings && !enhancement) SettingsSheet(service, { settings = false }) { settings = false; confirm = "clear" }
     preview?.let { ContentPreview(it, service) { preview = null } }
     if (confirm != null) AlertDialog(onDismissRequest = { confirm = null }, icon = { Icon(Icons.Outlined.DeleteOutline, null) },
         title = { Text(if (confirm == "clear") "清空所有历史？" else "删除 ${selection.size} 条历史？") },
-        text = { Text("将移除本机历史（含收藏），当前队列的独立快照会保留。此操作无法撤销。当前尚未启用跨设备同步。") },
+        text = { Text("将删除历史与收藏，并向可信设备传播已同步内容的删除。当前队列的独立快照会保留。此操作无法撤销。") },
         confirmButton = { TextButton(onClick = { if (confirm == "clear") service.clearHistory() else service.delete(selection.toList()); selection = emptySet(); confirm = null }) { Text("确认删除", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } })
     Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = {
@@ -192,6 +195,7 @@ private fun DevicePage(service: ClipService, config: AppConfig, ready: Boolean) 
             }
         }
         CapabilityStrip(config.paused)
+        LanStatusCard()
         EnhancementStatusCard()
         Text("普通入口：" + when (capability) {
             com.clipboard.clip.platform.CaptureCapability.PermissionRequired -> "系统拒绝剪贴板访问，请在前台重试。普通模式没有可用于解锁后台读取的权限开关。"
@@ -199,11 +203,11 @@ private fun DevicePage(service: ClipService, config: AppConfig, ready: Boolean) 
             else -> if (focused) "当前窗口有焦点，可尝试读取系统剪贴板。" else "当前窗口无焦点，读取暂不可用。"
         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("${usage.items} 条历史 · ${usage.favorites} 条收藏", style = MaterialTheme.typography.titleMedium)
-        Text("图片 ${formatBytes(usage.imageBytes)}\n本地内容不上传；后台捕获能力见增强状态。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("图片 ${formatBytes(usage.imageBytes)}\n开启 LAN 后可与可信设备同步；后台捕获能力见增强状态。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider()
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(Icons.Outlined.Devices, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text("跨设备连接", style = MaterialTheme.typography.titleMedium); Text("尚未接入。当前版本支持离线管理本机内容。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text("跨设备连接", style = MaterialTheme.typography.titleMedium); Text("通过上方局域网同步卡片添加可信 Windows 设备。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

@@ -26,7 +26,7 @@ class EnhancementNotifications(private val context: Context) {
             EnhancementPhase.Paused -> "Clip · 捕获已暂停"
             EnhancementPhase.Connecting -> "Clip · 正在连接 Shizuku"
             else -> "Clip · 增强模式已降级"
-        }).setContentText(state.problem ?: "内容仅保存在本机 · 点按管理增强模式")
+        }).setContentText(state.problem ?: "点按管理后台捕获 · 跨设备共享由 LAN 设置控制")
         .setContentIntent(open()).setOngoing(true).setOnlyAlertOnce(true)
         .setVisibility(NotificationCompat.VISIBILITY_SECRET)
         .addAction(0, if (state.phase == EnhancementPhase.Paused) "恢复" else "暂停", action(EnhancedCaptureService.PAUSE, 81))

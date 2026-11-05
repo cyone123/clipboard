@@ -76,7 +76,10 @@
       "type": "boolean"
     },
     "payloadHash": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "byteSize": {
       "type": "integer",
@@ -84,7 +87,10 @@
       "maximum": 9007199254740991
     },
     "mime": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "width": {
       "type": "integer",
@@ -102,5 +108,124 @@
         "null"
       ]
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "upsert"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payloadHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "byteSize": {
+            "minimum": 1,
+            "maximum": 104857600
+          },
+          "lifecycles": {
+            "maxItems": 1
+          },
+          "mime": {
+            "enum": [
+              "text/plain",
+              "image/png",
+              "image/jpeg",
+              "image/webp"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "payloadHash": {
+            "type": "null"
+          },
+          "byteSize": {
+            "const": 0
+          },
+          "mime": {
+            "type": "null"
+          },
+          "width": {
+            "const": 0
+          },
+          "height": {
+            "const": 0
+          },
+          "representation": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "upsert"
+          },
+          "contentId": {
+            "pattern": "^text:"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "byteSize": {
+            "maximum": 1048576
+          },
+          "mime": {
+            "const": "text/plain"
+          },
+          "width": {
+            "const": 0
+          },
+          "height": {
+            "const": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "upsert"
+          },
+          "contentId": {
+            "pattern": "^image:"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "width": {
+            "minimum": 1
+          },
+          "height": {
+            "minimum": 1
+          },
+          "representation": {
+            "enum": [
+              "original",
+              "normalized"
+            ]
+          },
+          "mime": {
+            "enum": [
+              "image/png",
+              "image/jpeg",
+              "image/webp"
+            ]
+          }
+        }
+      }
+    }
+  ]
 }

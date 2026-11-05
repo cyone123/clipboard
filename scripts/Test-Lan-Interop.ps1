@@ -1,3 +1,4 @@
+param([switch]$AllTests)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $dotnet = Join-Path $repo '.tools/dotnet/dotnet.exe'
@@ -5,6 +6,7 @@ if (-not (Test-Path -LiteralPath $dotnet)) { $dotnet = (Get-Command dotnet).Sour
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('clip-lan-interop-' + [guid]::NewGuid().ToString('N') + '.json')
 $process = $null
 $oldFixture = $env:CLIP_INTEROP_FIXTURE
+$oldJava = $env:JAVA_HOME; $oldSdk = $env:ANDROID_HOME; $oldGradle = $env:GRADLE_USER_HOME
 try {
     & $dotnet build (Join-Path $repo 'tests/Clipboard.Lan.Tests') --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Interop server build failed' }
@@ -14,10 +16,13 @@ try {
     if (-not (Test-Path -LiteralPath $fixture)) { throw 'Isolated interop server did not become ready' }
     $env:CLIP_INTEROP_FIXTURE = $fixture
     $env:JAVA_HOME = 'D:\Java\Zulu'; $env:ANDROID_HOME = 'D:\Java\Android\Sdk'; $env:GRADLE_USER_HOME = 'D:\Java\Android\Gradle'
-    & (Join-Path $repo 'apps/android/gradlew.bat') -p (Join-Path $repo 'apps/android') :app:testDebugUnitTest --tests com.clipboard.clip.LanInteropTest --max-workers=4 --console=plain
+    $tasks = @(':app:testDebugUnitTest')
+    if (-not $AllTests) { $tasks += @('--tests', 'com.clipboard.clip.LanInteropTest') }
+    & (Join-Path $repo 'apps/android/gradlew.bat') -p (Join-Path $repo 'apps/android') @tasks --max-workers=4 --console=plain
     if ($LASTEXITCODE -ne 0) { throw 'Cross-language LAN interop failed' }
 } finally {
     $env:CLIP_INTEROP_FIXTURE = $oldFixture
+    $env:JAVA_HOME = $oldJava; $env:ANDROID_HOME = $oldSdk; $env:GRADLE_USER_HOME = $oldGradle
     if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id }
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
 }

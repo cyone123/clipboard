@@ -7,6 +7,7 @@ internal sealed class HistoryService
     private readonly IClipboardCapture clipboard;
     internal HistoryRepository Repository { get; }
     internal ImageStore Images { get; }
+    internal Func<string>? LanDiagnostic { get; set; }
     private readonly Task recovery;
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly CaptureQueue captures;
@@ -86,6 +87,8 @@ internal sealed class HistoryService
             HistoryItem captured;
             if (payload.Image is not null)
             {
+                if (Images.OriginalBytes > Settings.ImageBudgetMiB * 1024L * 1024)
+                { Status?.Invoke("图片占用已达上限，请先同步或整理收藏、队列及待传输内容。"); return; }
                 var drive = new DriveInfo(Path.GetPathRoot(HistoryRepository.DataDirectory)!);
                 if (drive.AvailableFreeSpace < Math.Max(payload.Image.Length * 3L, 100L * 1024 * 1024)) throw new IOException("Low storage");
                 var image = await Images.ImportAsync(payload.Image, payload.Format!, Settings.SingleImageMiB * 1024 * 1024).ConfigureAwait(false);

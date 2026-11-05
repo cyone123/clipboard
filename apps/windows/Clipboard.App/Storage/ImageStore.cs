@@ -19,6 +19,7 @@ internal sealed class ImageStore : IBlobStore
     }
     public string OriginalPath(string hash) => SafePath("blobs", hash);
     internal string ThumbnailPath(string hash) => SafePath("thumbs", hash + ".png");
+    internal long OriginalBytes => Directory.EnumerateFiles(Path.Combine(root, "blobs")).Sum(path => new FileInfo(path).Length);
     private string SafePath(string folder, string name)
     {
         if (name.Replace(".png", "").Length != 64 || name.Replace(".png", "").Any(c => !Uri.IsHexDigit(c))) throw new InvalidDataException();

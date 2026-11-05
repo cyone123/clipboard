@@ -215,5 +215,148 @@
       "height": 0,
       "representation": null
     }
+  },
+  {
+    "name": "fractional width",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0.5,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "string favorite",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": "true",
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "missing required field",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0
+    }
+  },
+  {
+    "name": "valid touch",
+    "valid": true,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "touch",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": null,
+      "byteSize": 0,
+      "mime": null,
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "valid favorite",
+    "valid": true,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "favorite",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": null,
+      "byteSize": 0,
+      "mime": null,
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "valid delete",
+    "valid": true,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "delete",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": null,
+      "byteSize": 0,
+      "mime": null,
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
   }
 ]

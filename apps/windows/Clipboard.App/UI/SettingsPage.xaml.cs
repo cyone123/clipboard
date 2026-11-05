@@ -15,13 +15,15 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     private readonly nint owner;
     private readonly CancellationTokenSource lifetime = new();
     private ContentDialog? activeDialog;
+    private LanSettingsControl? lanControl;
     private IAsyncOperation<StorageFile>? pickerOperation;
     internal bool IsDisposed { get; private set; }
     internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null;
 
-    internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded)
+    internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null)
     {
         InitializeComponent();
+        if (lan is not null) { lanControl = new LanSettingsControl(service, lan); LanSection.Children.Add(lanControl); }
         this.service = service; this.owner = owner; this.save = save; this.close = close; this.modalEnded = modalEnded;
         var settings = service.Settings;
         PausedToggle.IsOn = settings.Paused; EffectsToggle.IsOn = settings.VisualEffects;
@@ -128,7 +130,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         {
             XamlRoot = Root.XamlRoot,
             Title = "清空全部历史？",
-            Content = "将删除本机全部历史记录、收藏及未被队列引用的图片文件，无法撤销。当前及上一队列快照和系统剪贴板内容会保留；如需移除队列内容，请单独清空队列。",
+            Content = "将删除历史记录、收藏及不再引用的图片，并向可信设备传播已同步历史的删除，无法撤销。当前及上一队列快照和系统剪贴板内容会保留；如需移除队列内容，请单独清空队列。",
             PrimaryButtonText = "清空历史",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
@@ -163,7 +165,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
             var path = Path.Combine(HistoryRepository.DataDirectory, "diagnostics.log");
             var contents = File.Exists(path) ? await File.ReadAllTextAsync(path, lifetime.Token) : "No diagnostic events recorded.";
             if (IsDisposed) return;
-            await FileIO.WriteTextAsync(file, "Clip Windows MVP\n" + contents);
+            await FileIO.WriteTextAsync(file, "Clip Windows MVP\n" + contents + "\nLAN status (no content/credentials/addresses):\n" + (service?.LanDiagnostic?.Invoke() ?? "unavailable"));
             Show("诊断日志已导出，不包含剪贴板正文或凭证。");
         }
         catch (OperationCanceledException) when (IsDisposed) { }
@@ -179,6 +181,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         IsDisposed = true;
         Loaded -= Page_Loaded;
         lifetime.Cancel();
+        lanControl?.Dispose(); lanControl = null;
         var dialog = activeDialog; activeDialog = null;
         try { dialog?.Hide(); } catch (Exception ex) { Diagnostics.Log("settings-dialog-close", ex); }
         try { pickerOperation?.Cancel(); } catch (Exception ex) { Diagnostics.Log("picker-cancel", ex); }

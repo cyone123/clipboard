@@ -31,6 +31,8 @@ var proof = Protocol.RequestProof(a.Hello.DeviceId, "changes", new string('a', 6
 Check(DeviceIdentity.Verify(b.Hello.PublicKey, proof, b.Sign(proof)), "DER ECDSA request proof");
 Check(!DeviceIdentity.Verify(a.Hello.PublicKey, proof, b.Sign(proof)), "wrong identity rejected");
 var replay = new ReplayWindow(); Check(replay.Accept(new string('a', 64), 0) && !replay.Accept(new string('a', 64), 1), "request replay rejected");
+Reject(() => Protocol.Decode<Dictionary<string, long>>("{\"seq\":1,\"seq\":2}"), "duplicate JSON keys rejected before interpretation");
+Reject(() => Protocol.Decode<Dictionary<string, long>>("{} {}"), "trailing JSON data rejected");
 foreach (var fixture in System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "changes.v1.json"))).RootElement.EnumerateArray())
 {
     var value = fixture.GetProperty("change").GetRawText(); var valid = fixture.GetProperty("valid").GetBoolean();

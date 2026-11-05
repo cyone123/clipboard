@@ -123,7 +123,7 @@ class LanStore(val room: ClipDatabase) {
     suspend fun materialize(content: String) {
         val old = room.history().live(content); val projection = project(content)
         if (projection == null) { if (old != null) room.history().delete(listOf(old.id), System.currentTimeMillis()); return }
-        if (evicted(content)) return
+        if (evicted(content)) { if (!projection.favorite) return; sql.execSQL("DELETE FROM lan_evicted WHERE content=?", arrayOf(content)) }
         val asset = projection.asset
         if (content.startsWith("image:")) { if (old?.state == "active") room.history().put(old.copy(favorite = projection.favorite, lastAt = maxOf(old.lastAt, projection.at))); return }
         val bytes = text(asset.getString("payloadHash")) ?: return
@@ -139,7 +139,8 @@ class LanStore(val room: ClipDatabase) {
     }
     fun peers(): List<JSONObject> = sql.query("SELECT json FROM lan_peers").use { c -> buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) } }
     fun savePeer(hello: JSONObject, address: String) {
-        require(LanProtocol.id(hello.getString("deviceId")))
+        LanProtocol.validateHello(hello)
+        require(peers().size < 16 || peers().any { it.getJSONObject("hello").getString("deviceId") == hello.getString("deviceId") })
         val value = JSONObject().put("hello", hello).put("address", address)
         sql.execSQL("INSERT INTO lan_peers VALUES(?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json", arrayOf(hello.getString("deviceId"), value.toString()))
     }
@@ -152,6 +153,7 @@ class LanStore(val room: ClipDatabase) {
     }
     fun pinnedImages(): List<JSONObject> {
         val acks = peers().map { peer -> val list = JSONArray(meta("payload-ack:" + peer.getJSONObject("hello").getString("deviceId")) ?: "[]"); (0 until list.length()).map { list.getString(it) }.toSet() }
+        if (acks.isEmpty()) return emptyList()
         return sql.query("SELECT upsert_json FROM lan_lives WHERE content LIKE 'image:%' AND deleted=0 AND upsert_json IS NOT NULL").use { c -> buildList {
             while (c.moveToNext()) { val asset = JSONObject(c.getString(0)); if (acks.isEmpty() || acks.any { asset.getString("payloadHash") !in it }) add(asset) }
         } }.distinctBy { it.getString("payloadHash") }

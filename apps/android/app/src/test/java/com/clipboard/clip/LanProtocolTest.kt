@@ -39,4 +39,10 @@ class LanProtocolTest {
         assertTrue(runCatching { LanProtocol.strictText(ByteArray(1048577)) }.isFailure)
         assertEquals("A\r\n", LanProtocol.strictText("A\r\n".toByteArray()))
     }
+    @Test fun strictJsonRejectsDuplicatesDepthAndTrailingData() {
+        assertTrue(runCatching { LanProtocol.objectFrom("{\"seq\":1,\"seq\":2}") }.isFailure)
+        assertTrue(runCatching { LanProtocol.objectFrom("{} {}") }.isFailure)
+        assertTrue(runCatching { LanProtocol.objectFrom("{\"x\":".repeat(17) + "0" + "}".repeat(17)) }.isFailure)
+        assertEquals(2L, LanProtocol.objectFrom("{\"seq\":2}").getLong("seq"))
+    }
 }

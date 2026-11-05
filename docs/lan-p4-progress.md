@@ -43,3 +43,44 @@
 - 实时收发默认关闭；15秒内存消息、3秒逐跳网络预算、重连基线、全序裁决和512项有界去重；不自动粘贴/入队。全局捕获暂停停止实时但不停止历史。
 - .NET52项LAN检查与Windows完整自检通过。Android上轮全量102项（101通过、1互通项待专用脚本），另新增两API的FIFO实时写回测试，LanRealtimeTest6项通过。Lint通过，最终全量在P4.6执行。
 - 图片拒绝隔离为内容错误，不使设备认证失败或阻断后续文本。手机前台服务、通知权限和实际耗电仍待用户验收。
+
+## P4.6 双端界面、集成验证与交付
+
+实现完成；宿主机验证通过；真机验证待用户执行。
+
+- Windows Fluent设置接入规模确认、监听端口、发现/手动地址、双向配对、设备移除、实时发送/接收与状态；Android MD3设置/设备页、配对短码、常驻通知权限和独立后台开关。
+- 同步清空/删除确认明确传播范围；后台LAN与Shizuku捕获独立。更新隐私说明、使用指南和L01～L28人工验收表。
+- Windows之间交换反向端点，由较小ID发起逻辑会话；地址变更必须通过原公钥和准确设备ID校验。撤销会关闭连接，启动/关闭操作串行化。
+- 完善图片失败隔离、待传输原件引用/正文ACK、空间反馈、被收藏的淘汰内容恢复、私有分块和迟到回调隔离；原件不可得时显示未完成。
+- 共享15条协议向量，补充重复JSON键、缺字段、类型/深度/尾随数据拒绝；Schema结构验证与双语言语义断言通过。图片Schema与API文档已落成。
+
+### 最终宿主机验证
+
+| 验证 | 结果 |
+| --- | --- |
+| Windows本地/迁移/原生图片/队列自检 | 158项通过 |
+| .NET LAN协议/安全/TLS/一致性/分块/实时检查 | 60项通过 |
+| Android全量（专用互通服务器参与） | 105项通过，0失败/错误/跳过 |
+| JVM OkHttp→真实Kestrel TLS | 公钥固定、SAS、DER签名、增量及UTF-8/哈希通过 |
+| Windows Release win-x64自包含发布 | 0警告，0错误 |
+| Windows隔离WinUI smoke | passed；临时数据库、不改真实剪贴板 |
+| Android构建/Lint/离线严格依赖校验 | 通过；Lint 0 errors、17 warnings |
+| APK静态Manifest与签名 | API29～36、versionCode7、connectedDevice非导出；APK v2调试签名通过 |
+| Schema与git diff检查 | 通过 |
+
+Windows原生解码测试已验证PNG透明样本、旋转JPEG与静态WebP的LAN导入保持原始字节；平台目标应用粘贴仍待人工验收。Lint警告包含依赖版本建议、Modifier参数、私有SPKI固定TLS信任管理器及磁盘空间检查等，未抑制阻断错误。
+
+机器报告：[host-validation.json](measurements/lan-2026-11-05/host-validation.json)。没有安装/运行Android模拟器或真机，没有调整防火墙或读写用户真实剪贴板。设备发现广播、ColorOS后台/Keystore、Fluent/MD3视觉、无障碍、目标应用粘贴与24小时耗电都保持待用户验收。
+
+### 测试包与校验
+
+- Android `artifacts/Clip-Android/Clip-debug.apk`，版本0.4.0-lan（7），SHA256：`54e6550b7e81a67f436b7d56c0ffe93baf28873a992ee7e6c41df25db8edd919`。
+- APK签名证书SHA256：`687d8437cdf3cd7e06b1a1c7f5926e23ab5e1eeaa2629c95eb31104f465573e4`，与上一调试包一致，可覆盖安装。
+- Windows完整目录 `artifacts/Clip-Windows-x64/`；压缩包 `artifacts/Clip-Windows-x64.zip`，SHA256：`4dea32b9517fc12f460c0627bacc8fd2ae6559c1dfa00169bde443d927c4ed54`。Windows为未签名测试构建，请保留完整发布目录。
+- 旁侧`.sha256`及机器报告记录完整校验，不能只复制Windows EXE运行。
+
+### 分阶段提交
+
+P4.1 `e490d87`；P4.2 `6c12b3d`；P4.3 `25c7718`；P4.4 `5ed148b`；P4.5 `e53c849`；P4.6为本记录所在集成提交。未推送远端。
+
+AT-13/15/16/17/21仍待用户真机结果，P3.6、AT-11/12不自动关闭。WebDAV、Android服务端和开机自启未进入本轮。

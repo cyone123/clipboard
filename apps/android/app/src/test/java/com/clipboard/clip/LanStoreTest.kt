@@ -31,12 +31,19 @@ class LanStoreTest {
                 for (j in 0 until indices.length()) old.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
             }
             old.execSQL("INSERT INTO settings VALUES('deviceId',?)", arrayOf("a".repeat(32)))
+            val content = "text:" + LanProtocol.hash("legacy".toByteArray())
+            old.execSQL("INSERT INTO items(id,contentId,liveKey,kind,width,height,bytes,representation,firstAt,lastAt,favorite,state,text) VALUES('legacy',?,?,'text',0,0,0,'original',1,1,1,'active','legacy')", arrayOf(content, content))
+            old.execSQL("INSERT INTO paste_queue VALUES(1,'Ready',1,4)")
+            old.execSQL("INSERT INTO queue_entries SELECT 'legacy-entry',0,items.* FROM items")
             old.version = 3
         }
         val upgraded = Room.databaseBuilder(context, ClipDatabase::class.java, name).addMigrations(LanStore.migration).allowMainThreadQueries().build()
         try {
             assertEquals(4, upgraded.openHelper.writableDatabase.version)
             assertEquals("a".repeat(32), upgraded.settings().get("deviceId"))
+            assertTrue(upgraded.history().item("legacy")!!.favorite)
+            assertEquals("legacy", upgraded.history().item("legacy")!!.text)
+            assertEquals(1, upgraded.queue().count()); assertEquals(1, upgraded.queue().meta().cursor)
             assertEquals(0, LanStore(upgraded).changes(JSONObject()).length())
         } finally { upgraded.close(); context.deleteDatabase(name) }
     }

@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as ClipApplication
     private var captureSubscription: AutoCloseable? = null
     private var pendingCapture = false
+    private var lanSettings by androidx.compose.runtime.mutableStateOf(false)
     private var enhancementSettings by androidx.compose.runtime.mutableStateOf(false)
     private val model by viewModels<ClipViewModel> { object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = ClipViewModel(app.service) as T
@@ -28,7 +29,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ClipScreen(model, ::capture, enhancementSettings) { enhancementSettings = false } }
+        setContent { ClipScreen(model, ::capture, enhancementSettings, consumed = { enhancementSettings = false }, openLan = lanSettings, lanConsumed = { lanSettings = false }) }
         if (savedInstanceState == null) receive(intent)
     }
     override fun onResume() { super.onResume(); app.enhancement.visible(true); app.lan.visible(true) }
@@ -42,6 +43,7 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) { capture(pendingCapture); pendingCapture = false }
     }
     private fun receive(intent: Intent) {
+        if (intent.getBooleanExtra("lanSettings", false)) { lanSettings = true; intent.removeExtra("lanSettings") }
         if (intent.getBooleanExtra("enhancementSettings", false)) { enhancementSettings = true; intent.removeExtra("enhancementSettings") }
         if (intent.getBooleanExtra("capture", false)) {
             pendingCapture = true

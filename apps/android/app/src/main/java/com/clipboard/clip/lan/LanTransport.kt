@@ -73,17 +73,17 @@ class LanPairingClient(private val identity: LanSigner, val address: String) : A
     private lateinit var exchange: PairingExchange
     val code get() = exchange.code(false)
     fun start() {
-        val response = JSONObject(transport.call("pair-start", identity.hello().toString()))
-        server = response.getJSONObject("server"); require(server.getString("publicKey") == transport.candidateKey)
+        val response = LanProtocol.objectFrom(transport.call("pair-start", identity.hello().toString()))
+        server = response.getJSONObject("server"); LanProtocol.validateHello(server); require(server.getString("publicKey") == transport.candidateKey)
         session = response.getString("sessionId"); exchange = PairingExchange(session, server, identity.hello())
-        exchange.receiveCommit(JSONObject(call("pair-commit", exchange.commitment)).getString("commitment"))
-        exchange.receiveReveal(JSONObject(call("pair-reveal", exchange.reveal())).getString("nonce"))
+        exchange.receiveCommit(LanProtocol.objectFrom(call("pair-commit", exchange.commitment)).getString("commitment"))
+        exchange.receiveReveal(LanProtocol.objectFrom(call("pair-reveal", exchange.reveal())).getString("nonce"))
     }
     private fun call(action: String, value: String): String {
         val body = JSONObject().put("sessionId", session).put("value", value).toString()
         return transport.call(action, LanConnection.signed(identity, server.getString("deviceId"), action, session, body).toString())
     }
-    fun confirm(): Boolean { exchange.confirmLocal(code, false); val complete = JSONObject(call("pair-confirm", code)).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete }
-    fun status(): Boolean { val complete = JSONObject(call("pair-status", "")).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete && exchange.complete() }
+    fun confirm(): Boolean { exchange.confirmLocal(code, false); val complete = LanProtocol.objectFrom(call("pair-confirm", code)).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete }
+    fun status(): Boolean { val complete = LanProtocol.objectFrom(call("pair-status", "")).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete && exchange.complete() }
     override fun close() { if (::exchange.isInitialized) exchange.cancel(); transport.close() }
 }

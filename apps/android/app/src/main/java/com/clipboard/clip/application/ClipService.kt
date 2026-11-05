@@ -63,7 +63,8 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         val store = blobs ?: return 0
         val history = if (queueOnly) emptyList() else repository.db.history().images().filter { !favoritesOnly || it.favorite }
         val images = history + if (favoritesOnly) emptyList() else repository.db.queue().images().map { it.snapshot }
-        return images.flatMap { listOfNotNull(store.file(it.blobId!!, it.mime!!), it.compatible?.let { name -> java.io.File(store.root, name) }, it.thumbnail?.let { name -> java.io.File(store.thumbnails, name) }) }
+        val pinned = if (favoritesOnly || queueOnly) emptyList() else repository.lan.pinnedImages().map { store.file(it.getString("payloadHash"), it.getString("mime")) }
+        return (images.flatMap { listOfNotNull(store.file(it.blobId!!, it.mime!!), it.compatible?.let { name -> java.io.File(store.root, name) }, it.thumbnail?.let { name -> java.io.File(store.thumbnails, name) }) } + pinned)
             .distinctBy { it.path }.sumOf { it.length() }
     }
     private suspend fun maintain() {
@@ -109,6 +110,7 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         if (!explicit && repository.setting("lastImageObservation") == observation) return@submit
         val store = blobs ?: throw UserFacingException("图片存储不可用")
         try {
+            if (imageUsage() > config.value.imageBudget) throw UserFacingException("图片占用已达上限，请先同步或整理收藏、队列及待传输内容")
             val image = store.import(input.uri, config.value.maxImageBytes)
             val captured = repository.db.withTransaction {
                 val item = repository.saveImage(image)

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "clip:image-asset:v1",
+  "title": "LAN image asset is an upsert change referencing original bytes",
+  "allOf": [
+    {
+      "$ref": "change.v1.json"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "upsert"
+        },
+        "contentId": {
+          "pattern": "^image:"
+        },
+        "mime": {
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -13,6 +13,7 @@ namespace Clip.Lan;
 
 public sealed class LanHttpsHost : IAsyncDisposable
 {
+    public static readonly AsyncLocal<IPAddress?> RemoteAddress = new();
     private readonly WebApplication app;
     public Uri Address => new(app.Urls.Single());
     private LanHttpsHost(WebApplication app) => this.app = app;
@@ -54,6 +55,7 @@ public sealed class LanHttpsHost : IAsyncDisposable
             if (!LocalAddress(context.Connection.RemoteIpAddress)) { context.Response.StatusCode = 403; return; }
             try
             {
+                RemoteAddress.Value = context.Connection.RemoteIpAddress;
                 using var reader = new StreamReader(context.Request.Body, new System.Text.UTF8Encoding(false, true));
                 var body = await reader.ReadToEndAsync(context.RequestAborted);
                 Protocol.Require(Protocol.Utf8(body).Length <= Protocol.BodyLimit * 2);
@@ -91,7 +93,7 @@ public sealed class LanHttpsClient : IDisposable
         Protocol.Require(pairing || publicKey is not null);
         CandidateKey = publicKey;
         var gate = new object();
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(10) };
         handler.SslOptions.EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
         handler.ConnectCallback = async (context, token) =>
         {

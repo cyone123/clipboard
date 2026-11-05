@@ -1,0 +1,218 @@
+{
+  "date": "2026-11-05",
+  "status": {
+    "implementation": "complete",
+    "hostValidation": "passed",
+    "deviceValidation": "pending"
+  },
+  "android": {
+    "versionName": "0.4.0-lan",
+    "versionCode": 7,
+    "minSdk": 29,
+    "targetSdk": 36,
+    "tests": {
+      "tests": 105,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "suites": [
+      {
+        "name": "com.clipboard.clip.EnhancedCaptureTest",
+        "tests": 22
+      },
+      {
+        "name": "com.clipboard.clip.EnhancedImageTest",
+        "tests": 2
+      },
+      {
+        "name": "com.clipboard.clip.EnhancementLifecycleTest",
+        "tests": 10
+      },
+      {
+        "name": "com.clipboard.clip.EnhancementNotificationTest",
+        "tests": 4
+      },
+      {
+        "name": "com.clipboard.clip.EnhancementStateTest",
+        "tests": 2
+      },
+      {
+        "name": "com.clipboard.clip.HistoryManagementTest",
+        "tests": 9
+      },
+      {
+        "name": "com.clipboard.clip.ImageHistoryTest",
+        "tests": 9
+      },
+      {
+        "name": "com.clipboard.clip.LanBlobTest",
+        "tests": 2
+      },
+      {
+        "name": "com.clipboard.clip.LanInteropTest",
+        "tests": 1
+      },
+      {
+        "name": "com.clipboard.clip.LanProtocolTest",
+        "tests": 4
+      },
+      {
+        "name": "com.clipboard.clip.LanRealtimeTest",
+        "tests": 6
+      },
+      {
+        "name": "com.clipboard.clip.LanStoreTest",
+        "tests": 6
+      },
+      {
+        "name": "com.clipboard.clip.PlatformTest",
+        "tests": 8
+      },
+      {
+        "name": "com.clipboard.clip.QueueTest",
+        "tests": 13
+      },
+      {
+        "name": "com.clipboard.clip.TextHistoryTest",
+        "tests": 7
+      }
+    ],
+    "lint": {
+      "Warning": 17
+    },
+    "lintById": {
+      "NewerVersionAvailable": 5,
+      "ModifierParameter": 2,
+      "CustomX509TrustManager": 1,
+      "ObsoleteSdkInt": 1,
+      "UsableSpace": 3,
+      "MonochromeLauncherIcon": 1,
+      "UseKtx": 4
+    },
+    "apk": {
+      "path": "artifacts/Clip-Android/Clip-debug.apk",
+      "bytes": 59716122,
+      "sha256": "54e6550b7e81a67f436b7d56c0ffe93baf28873a992ee7e6c41df25db8edd919",
+      "signature": "APK v2, Android Debug",
+      "certificateSha256": "687d8437cdf3cd7e06b1a1c7f5926e23ab5e1eeaa2629c95eb31104f465573e4"
+    },
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.ACCESS_NETWORK_STATE",
+      "android.permission.CHANGE_NETWORK_STATE",
+      "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+      "android.permission.POST_NOTIFICATIONS",
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+      "com.clipboard.clip.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+      "moe.shizuku.manager.permission.API_V23"
+    ],
+    "services": [
+      {
+        "name": "com.clipboard.clip.lan.LanSyncService",
+        "exported": "false",
+        "foregroundServiceType": "connectedDevice"
+      },
+      {
+        "name": "com.clipboard.clip.platform.EnhancedCaptureService",
+        "exported": "false",
+        "foregroundServiceType": "specialUse"
+      },
+      {
+        "name": "com.clipboard.clip.platform.CaptureTileService",
+        "exported": "true",
+        "icon": "@drawable/ic_clip",
+        "label": "保存到 Clip",
+        "permission": "android.permission.BIND_QUICK_SETTINGS_TILE"
+      },
+      {
+        "name": "androidx.room.MultiInstanceInvalidationService",
+        "directBootAware": "true",
+        "exported": "false"
+      }
+    ],
+    "providers": [
+      {
+        "name": "rikka.shizuku.ShizukuProvider",
+        "authorities": "com.clipboard.clip.shizuku",
+        "exported": "true",
+        "multiprocess": "false",
+        "permission": "android.permission.INTERACT_ACROSS_USERS_FULL"
+      },
+      {
+        "name": "com.clipboard.clip.platform.ImageProvider",
+        "authorities": "com.clipboard.clip.images",
+        "exported": "false",
+        "grantUriPermissions": "true"
+      },
+      {
+        "name": "androidx.startup.InitializationProvider",
+        "authorities": "com.clipboard.clip.androidx-startup",
+        "exported": "false"
+      }
+    ],
+    "strictOfflineDependencyVerification": "passed"
+  },
+  "windows": {
+    "version": "0.4.0",
+    "build": "Release win-x64 self-contained",
+    "buildErrors": 0,
+    "buildWarnings": 0,
+    "selftestChecks": 158,
+    "protocolChecks": 60,
+    "smoke": {
+      "passed": true,
+      "checks": [
+        "WinUI shell",
+        "settings XAML",
+        "settings lazy creation and disposal",
+        "queue navigation and bindings",
+        "queue collection controls",
+        "automatic collection stop before paste",
+        "queue collection preference binding and behavior",
+        "automatic queue settings and recovery UI",
+        "queue cursor and empty state",
+        "theme resources",
+        "native listener",
+        "SQLite"
+      ]
+    },
+    "exe": {
+      "path": "artifacts/Clip-Windows-x64/Clipboard.App.exe",
+      "sha256": "4135102337f425b996a44cd04042adaae731339d47ca954e2938c602e7bc7502"
+    },
+    "authenticode": "unsigned test build",
+    "zip": {
+      "path": "artifacts/Clip-Windows-x64.zip",
+      "bytes": 101651221,
+      "sha256": "4dea32b9517fc12f460c0627bacc8fd2ae6559c1dfa00169bde443d927c4ed54"
+    }
+  },
+  "interop": {
+    "transport": "actual JVM OkHttp -> actual .NET Kestrel HTTPS over loopback",
+    "tests": "commit/reveal + two confirmations, DER ECDSA request proof, pinned TLS rejection, strict UTF8/hash payload",
+    "storage": "isolated memory SQLite and temporary identity",
+    "deviceRun": false
+  },
+  "schema": "shared 15 vectors; structural schema passed; content/hash correlation additionally checked in both languages",
+  "deviceItemsPending": [
+    "AT-13",
+    "AT-15",
+    "AT-16",
+    "AT-17",
+    "AT-21",
+    "P3.6",
+    "AT-11",
+    "AT-12",
+    "LAN discovery and firewall on actual network",
+    "ColorOS background, visual accessibility, 24h battery"
+  ],
+  "notExecuted": [
+    "Android install/emulator/device",
+    "production clipboard mutation",
+    "firewall rule changes",
+    "cloud/WebDAV",
+    "boot autostart"
+  ]
+}

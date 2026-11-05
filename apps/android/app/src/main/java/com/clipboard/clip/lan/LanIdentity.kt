@@ -9,7 +9,13 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
-class LanIdentity(val deviceId: String, private val deviceName: String = android.os.Build.MODEL.take(80)) {
+interface LanSigner {
+    val deviceId: String
+    val publicKey: String
+    fun hello(): JSONObject
+    fun sign(bytes: ByteArray): String
+}
+class LanIdentity(override val deviceId: String, private val deviceName: String = android.os.Build.MODEL.take(80)) : LanSigner {
     private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val alias = "clip-lan-v1"
     init {
@@ -19,7 +25,7 @@ class LanIdentity(val deviceId: String, private val deviceName: String = android
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1")).setDigests(KeyProperties.DIGEST_SHA256).build())
         }.generateKeyPair()
     }
-    val publicKey: String get() = Base64.getEncoder().encodeToString(store.getCertificate(alias).publicKey.encoded)
-    fun hello() = JSONObject().put("protocolVersion", 1).put("deviceId", deviceId).put("name", deviceName.ifBlank { "Android" }).put("publicKey", publicKey)
-    @Synchronized fun sign(bytes: ByteArray): String = Base64.getEncoder().encodeToString(Signature.getInstance("SHA256withECDSA").apply { initSign(store.getKey(alias, null) as java.security.PrivateKey); update(bytes) }.sign())
+    override val publicKey: String get() = Base64.getEncoder().encodeToString(store.getCertificate(alias).publicKey.encoded)
+    override fun hello() = JSONObject().put("protocolVersion", 1).put("deviceId", deviceId).put("name", deviceName.ifBlank { "Android" }).put("publicKey", publicKey)
+    @Synchronized override fun sign(bytes: ByteArray): String = Base64.getEncoder().encodeToString(Signature.getInstance("SHA256withECDSA").apply { initSign(store.getKey(alias, null) as java.security.PrivateKey); update(bytes) }.sign())
 }

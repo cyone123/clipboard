@@ -21,6 +21,7 @@ android {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 tasks.withType<Test>().configureEach {
+    System.getenv("CLIP_INTEROP_FIXTURE")?.let { systemProperty("clip.interopFixture", it) }
     systemProperty("clip.protocolDir", rootProject.file("../../protocol").absolutePath)
     systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     systemProperty("clip.schemaDir", file("schemas").absolutePath)

@@ -1,0 +1,71 @@
+package com.clipboard.clip.lan
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.URI
+
+class LanTransport(address: String, pin: String?, pairing: Boolean = false) : AutoCloseable {
+    private val tls = PinnedTls(pin)
+    private val client = tls.client()
+    private val base: String
+    val candidateKey get() = tls.candidateKey
+    init {
+        val uri = URI(address)
+        require(uri.scheme == "https" && uri.host != null && (uri.path.isNullOrEmpty() || uri.path == "/") && uri.userInfo == null && uri.query == null && uri.fragment == null)
+        require(pairing || pin != null)
+        base = address.trimEnd('/')
+    }
+    fun call(action: String, body: String): String {
+        require(Regex("[a-z-]{1,39}").matches(action) && body.toByteArray().size <= 4194304)
+        val request = Request.Builder().url("$base/v1/$action").post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw LanHttpException(response.code)
+            val responseBody = requireNotNull(response.body); require(responseBody.contentLength() <= 4194304)
+            val out = ByteArrayOutputStream()
+            responseBody.byteStream().use { stream -> val buffer = ByteArray(16384); while (true) { val n = stream.read(buffer); if (n < 0) break; require(out.size() + n <= 4194304); out.write(buffer, 0, n) } }
+            Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+        }
+    }
+    override fun close() { client.dispatcher.cancelAll(); client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
+}
+class LanHttpException(val status: Int) : java.io.IOException("LAN request rejected")
+
+class LanConnection(private val identity: LanSigner, private val peer: JSONObject) : AutoCloseable {
+    private val hello = peer.getJSONObject("hello")
+    private val transport = LanTransport(peer.getString("address"), hello.getString("publicKey"))
+    fun call(action: String, body: String): String {
+        val nonce = org.json.JSONTokener(transport.call("challenge", JSONObject.quote(identity.deviceId))).nextValue() as String
+        val request = signed(identity, hello.getString("deviceId"), action, nonce, body)
+        return transport.call(action, request.toString())
+    }
+    override fun close() = transport.close()
+    companion object {
+        fun signed(identity: LanSigner, target: String, action: String, nonce: String, body: String) = JSONObject()
+            .put("deviceId", identity.deviceId).put("nonce", nonce).put("body", body).put("signature", identity.sign(LanProtocol.requestProof(target, action, nonce, body)))
+    }
+}
+
+class LanPairingClient(private val identity: LanSigner, val address: String) : AutoCloseable {
+    private val transport = LanTransport(address, null, true)
+    lateinit var server: JSONObject; private set
+    private lateinit var session: String
+    private lateinit var exchange: PairingExchange
+    val code get() = exchange.code(false)
+    fun start() {
+        val response = JSONObject(transport.call("pair-start", identity.hello().toString()))
+        server = response.getJSONObject("server"); require(server.getString("publicKey") == transport.candidateKey)
+        session = response.getString("sessionId"); exchange = PairingExchange(session, server, identity.hello())
+        exchange.receiveCommit(JSONObject(call("pair-commit", exchange.commitment)).getString("commitment"))
+        exchange.receiveReveal(JSONObject(call("pair-reveal", exchange.reveal())).getString("nonce"))
+    }
+    private fun call(action: String, value: String): String {
+        val body = JSONObject().put("sessionId", session).put("value", value).toString()
+        return transport.call(action, LanConnection.signed(identity, server.getString("deviceId"), action, session, body).toString())
+    }
+    fun confirm(): Boolean { exchange.confirmLocal(code, false); val complete = JSONObject(call("pair-confirm", code)).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete }
+    fun status(): Boolean { val complete = JSONObject(call("pair-status", "")).getBoolean("complete"); if (complete) exchange.confirmRemote(); return complete && exchange.complete() }
+    override fun close() { if (::exchange.isInitialized) exchange.cancel(); transport.close() }
+}

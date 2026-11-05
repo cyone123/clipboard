@@ -47,6 +47,11 @@ class ClipService(val repository: LocalHistoryRepository, private val writer: Cl
         return accepted
     }
     suspend fun awaitIdle() { val done = CompletableDeferred<Unit>(); commands.send { done.complete(Unit) }; done.await() }
+    suspend fun <T> lanOperation(block: suspend () -> T): T {
+        val done = CompletableDeferred<T>()
+        commands.send { try { done.complete(block()); maintain() } catch (e: Exception) { done.completeExceptionally(e) } }
+        return done.await()
+    }
     private suspend fun recoverFiles() {
         val store = blobs ?: return
         val images = repository.db.history().images() + repository.db.queue().images().map { it.snapshot }

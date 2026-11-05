@@ -1,6 +1,18 @@
 using Clip.Lan;
 using System.Security.Cryptography;
 
+if (args.Length == 2 && args[0] == "--interop-server")
+{
+    using var id = new DeviceIdentity(Protocol.Id(), "isolated interop server", ECDsa.Create(ECCurve.NamedCurves.nistP256));
+    using var store = new TestReplica(id.Hello.DeviceId); store.Copy("跨语言 A\r\n");
+    var endpoint = new SyncEndpoint(id, store); endpoint.OpenPairing();
+    var confirmed = false;
+    endpoint.Changed += () => { if (!confirmed && endpoint.PairCode is { } code) { confirmed = true; endpoint.ConfirmPairing(code); } };
+    await using var host = await LanHttpsHost.Start(id, endpoint.Dispatch, 0, true);
+    File.WriteAllText(args[1], Protocol.Encode(new { address = host.Address.ToString(), hello = id.Hello }));
+    Console.WriteLine("Isolated interop server ready"); await Task.Delay(TimeSpan.FromMinutes(5)); return;
+}
+
 var passed = 0;
 void Check(bool value, string message) { if (!value) throw new Exception(message); Console.WriteLine("PASS " + message); passed++; }
 void Reject(Action action, string message) { try { action(); } catch (Exception e) when (e is InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or CryptographicException) { Check(true, message); return; } throw new Exception(message); }
@@ -38,4 +50,5 @@ await using (var host = await LanHttpsHost.Start(a, (action, body, token) => Tas
     Check(rejected, "real TLS rejects substituted pinned key");
 }
 StoreChecks.Run(Check);
+await EndpointChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

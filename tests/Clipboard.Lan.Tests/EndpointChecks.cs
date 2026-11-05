@@ -1,0 +1,57 @@
+using Clip.Lan;
+using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+
+internal sealed class TestReplica : ISyncReplica, IDisposable
+{
+    private readonly SqliteConnection db = new("Data Source=:memory:");
+    private readonly object gate = new();
+    public TestReplica(string id) { db.Open(); SyncRepository.Initialize(db); SyncRepository.Meta(db, null, "device", id); SyncRepository.Meta(db, null, "enabled", "true"); }
+    public void Copy(string text) { lock (gate) { using var tx = db.BeginTransaction(); var data = Protocol.Utf8(text); SyncRepository.LocalCapture(db, tx, "text:" + Protocol.Hash(data), data, 1); tx.Commit(); } }
+    public Dictionary<string, long> Cursors() { lock (gate) return SyncRepository.Cursors(db); }
+    public List<Change> Changes(Dictionary<string, long> cursors) { lock (gate) return SyncRepository.Changes(db, cursors); }
+    public void Receive(IReadOnlyList<Change> changes) { lock (gate) { using var tx = db.BeginTransaction(); foreach (var e in changes) SyncRepository.Apply(db, tx, e); tx.Commit(); } }
+    public byte[]? ReadPayload(string hash, long offset, int count) { lock (gate) return SyncRepository.Payload(db, hash)?.Skip((int)offset).Take(count).ToArray(); }
+    public void StoreText(string hash, byte[] data) { lock (gate) { using var tx = db.BeginTransaction(); SyncRepository.PutPayload(db, tx, hash, data); tx.Commit(); } }
+    public List<Change> MissingPayloads() => Changes([]).Where(c => c.Kind == "upsert" && ReadPayload(c.PayloadHash!, 0, 1) is null).ToList();
+    private readonly List<TrustedPeer> peers = [];
+    public List<TrustedPeer> Peers() { lock (gate) return peers.ToList(); }
+    public void SavePeer(TrustedPeer peer) { lock (gate) { peers.RemoveAll(p => p.Hello.DeviceId == peer.Hello.DeviceId); peers.Add(peer); } }
+    public void RemovePeer(string id) { lock (gate) peers.RemoveAll(p => p.Hello.DeviceId == id); }
+    public void Dispose() => db.Dispose();
+}
+
+internal static class EndpointChecks
+{
+    public static async Task Run(Action<bool, string> check)
+    {
+        using var serverId = new DeviceIdentity(Protocol.Id(), "server", ECDsa.Create(ECCurve.NamedCurves.nistP256));
+        using var clientId = new DeviceIdentity(Protocol.Id(), "client", ECDsa.Create(ECCurve.NamedCurves.nistP256));
+        using var serverStore = new TestReplica(serverId.Hello.DeviceId); using var clientStore = new TestReplica(clientId.Hello.DeviceId);
+        var endpoint = new SyncEndpoint(serverId, serverStore);
+        await using var host = await LanHttpsHost.Start(serverId, endpoint.Dispatch, 0, true);
+        using var raw = new LanHttpsClient(host.Address, serverId.Hello.PublicKey);
+        var denied = false; try { await raw.Call("challenge", Protocol.Encode(clientId.Hello.DeviceId)); } catch (HttpRequestException) { denied = true; }
+        check(denied, "unpaired TLS client cannot get authenticated challenge");
+        endpoint.OpenPairing(); using var pair = new PairingClient(clientId, host.Address.ToString()); await pair.Start(default);
+        check(pair.Code == endpoint.PairCode, "real TLS pairing commit/reveal agrees on SAS");
+        check(!await pair.Confirm(default) && serverStore.Peers().Count == 0, "remote confirmation alone cannot expose history");
+        endpoint.ConfirmPairing(endpoint.PairCode!); check(await pair.Status(default) && serverStore.Peers().Count == 1, "both explicit confirmations grant peer trust");
+        var peer = new TrustedPeer(serverId.Hello, host.Address.ToString()); clientStore.SavePeer(peer);
+        serverStore.Copy("from server"); clientStore.Copy("from client");
+        using var connection = new SyncConnection(clientId, peer);
+        await connection.Exchange(clientStore, [], false, default);
+        check(clientStore.Changes([]).Count == 2 && serverStore.Changes([]).Count == 2, "real HTTPS exchanges both directions without new origin events");
+        using var relayStore = new TestReplica(Protocol.Id()); relayStore.Receive(clientStore.Changes([])); serverStore.Receive(relayStore.Changes([]));
+        check(serverStore.Changes([]).Count == 2, "relay cycle retains op identity and converges");
+        var nonce = Protocol.Decode<string>(await raw.Call("challenge", Protocol.Encode(clientId.Hello.DeviceId)));
+        var body = Protocol.Encode(new ExchangeRequest([], [], false));
+        var request = Protocol.Encode(new SignedRequest(clientId.Hello.DeviceId, nonce, body, clientId.Sign(Protocol.RequestProof(serverId.Hello.DeviceId, "exchange", nonce, body))));
+        await raw.Call("exchange", request);
+        denied = false; try { await raw.Call("exchange", request); } catch (HttpRequestException) { denied = true; }
+        check(denied, "server-issued challenge is one-use across replay");
+        serverStore.RemovePeer(clientId.Hello.DeviceId);
+        denied = false; try { await connection.Exchange(clientStore, [], false, default); } catch (HttpRequestException) { denied = true; }
+        check(denied, "revocation immediately rejects subsequent requests");
+    }
+}

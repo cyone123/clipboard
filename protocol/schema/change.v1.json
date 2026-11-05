@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "clip:change:v1",
+  "title": "Clip LAN v1 change",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "opId",
+    "originDeviceId",
+    "seq",
+    "logicalCounter",
+    "kind",
+    "contentId",
+    "lifecycles",
+    "copiedAt",
+    "favorite",
+    "payloadHash",
+    "byteSize",
+    "mime",
+    "width",
+    "height",
+    "representation"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": 1
+    },
+    "opId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "originDeviceId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "logicalCounter": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "upsert",
+        "touch",
+        "favorite",
+        "delete"
+      ]
+    },
+    "contentId": {
+      "type": "string",
+      "pattern": "^(text|image):[0-9a-f]{64}$"
+    },
+    "lifecycles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+      }
+    },
+    "copiedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "favorite": {
+      "type": "boolean"
+    },
+    "payloadHash": {
+      "type": "string"
+    },
+    "byteSize": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "mime": {
+      "type": "string"
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "representation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

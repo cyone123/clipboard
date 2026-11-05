@@ -19,6 +19,10 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 
 ## 规划
 
+- [P4 LAN 实施计划](docs/lan-p4-development-plan.md)
+- [P4 LAN 开发记录](docs/lan-p4-progress.md)
+- [P4 LAN 真机验收](docs/lan-p4-acceptance.md)
+
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
 - [P3 Android 本地 MVP 分阶段开发计划](docs/android-p3-development-plan.md)
 - [Android 开发与验证记录](docs/android-p3-progress.md)

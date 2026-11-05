@@ -404,6 +404,8 @@ WebDAV 使用 HTTPS（不允许默认明文 HTTP 到公网），凭证分别存�
 
 ## 10. 开发分阶段计划与交付物
 
+P4 实施按 [LAN 分阶段计划](lan-p4-development-plan.md) 拆分 P4.1～P4.6；多设备 Windows 端点、Android 客户端、双方短码配对，实时发送/接收默认关闭。宿主机验证与真机验收分别记录。
+
 P1 的逐次开发范围、验收条件与交付边界见 [Windows P1 分阶段开发计划](windows-p1-development-plan.md)。
 
 P3 的逐次开发范围、任务与验收条件见 [Android P3 分阶段开发计划](android-p3-development-plan.md)。P3 仅交付普通模式本地 MVP；LAN 在 P4、WebDAV 在 P5；Shizuku 增强已提前拆分为 S1～S5，见 [增强计划](android-shizuku-development-plan.md)。该计划同时明确衔接当前 Windows 实现时不再记录复制次数。

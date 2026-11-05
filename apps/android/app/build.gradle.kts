@@ -21,6 +21,7 @@ android {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 tasks.withType<Test>().configureEach {
+    systemProperty("clip.protocolDir", rootProject.file("../../protocol").absolutePath)
     systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     systemProperty("clip.schemaDir", file("schemas").absolutePath)
     maxHeapSize = "2g"
@@ -28,6 +29,7 @@ tasks.withType<Test>().configureEach {
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencyLocking { lockAllConfigurations() }
 dependencies {
+    implementation(libs.okhttp)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(platform(libs.compose.bom))

@@ -1,0 +1,40 @@
+using Clip.Lan;
+using System.Security.Cryptography;
+
+var passed = 0;
+void Check(bool value, string message) { if (!value) throw new Exception(message); Console.WriteLine("PASS " + message); passed++; }
+void Reject(Action action, string message) { try { action(); } catch (Exception e) when (e is InvalidDataException or InvalidOperationException or System.Text.Json.JsonException or CryptographicException) { Check(true, message); return; } throw new Exception(message); }
+using var a = new DeviceIdentity(Protocol.Id(), "server", ECDsa.Create(ECCurve.NamedCurves.nistP256));
+using var b = new DeviceIdentity(Protocol.Id(), "client", ECDsa.Create(ECCurve.NamedCurves.nistP256));
+long now = 0;
+var session = Protocol.Id(); var left = new PairingExchange(session, a.Hello, b.Hello, () => now); var right = new PairingExchange(session, a.Hello, b.Hello, () => now);
+Reject(() => left.Reveal(), "cannot reveal before commitment");
+left.ReceiveCommitment(right.Commitment); right.ReceiveCommitment(left.Commitment);
+left.ReceiveReveal(right.Reveal()); right.ReceiveReveal(left.Reveal());
+Check(left.Code(true) == right.Code(false), "pairing code agrees across roles");
+left.ConfirmLocal(left.Code(true), true); Check(!left.Complete, "single-sided confirmation cannot grant trust"); left.ConfirmRemote(); Check(left.Complete, "both confirmations complete");
+Reject(() => left.ReceiveReveal(right.Nonce), "duplicate reveal rejected");
+now = 120000; Reject(() => right.Code(false), "pairing expiration uses monotonic clock");
+var proof = Protocol.RequestProof(a.Hello.DeviceId, "changes", new string('a', 64), "{}");
+Check(DeviceIdentity.Verify(b.Hello.PublicKey, proof, b.Sign(proof)), "DER ECDSA request proof");
+Check(!DeviceIdentity.Verify(a.Hello.PublicKey, proof, b.Sign(proof)), "wrong identity rejected");
+var replay = new ReplayWindow(); Check(replay.Accept(new string('a', 64), 0) && !replay.Accept(new string('a', 64), 1), "request replay rejected");
+foreach (var fixture in System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "changes.v1.json"))).RootElement.EnumerateArray())
+{
+    var value = fixture.GetProperty("change").GetRawText(); var valid = fixture.GetProperty("valid").GetBoolean();
+    if (valid) { Protocol.Decode<Change>(value).Validate(); Check(true, fixture.GetProperty("name").GetString()!); }
+    else Reject(() => Protocol.Decode<Change>(value).Validate(), fixture.GetProperty("name").GetString()!);
+}
+Console.WriteLine($"LAN checks passed: {passed}");
+await using (var host = await LanHttpsHost.Start(a, (action, body, token) => Task.FromResult(Protocol.Encode(a.Hello)), 0, true))
+{
+    using var candidate = new LanHttpsClient(host.Address, null, true);
+    var hello = Protocol.Decode<PeerHello>(await candidate.Call("hello", "{}"));
+    Check(candidate.CandidateKey == hello.PublicKey && hello.PublicKey == a.Hello.PublicKey, "real Kestrel TLS candidate key bound to hello");
+    using var pinned = new LanHttpsClient(host.Address, a.Hello.PublicKey);
+    Check(Protocol.Decode<PeerHello>(await pinned.Call("hello", "{}")).DeviceId == a.Hello.DeviceId, "real pinned HTTPS succeeds");
+    using var wrong = new LanHttpsClient(host.Address, b.Hello.PublicKey);
+    var rejected = false; try { await wrong.Call("hello", "{}"); } catch (HttpRequestException) { rejected = true; }
+    Check(rejected, "real TLS rejects substituted pinned key");
+}
+Console.WriteLine($"LAN total checks passed: {passed}");

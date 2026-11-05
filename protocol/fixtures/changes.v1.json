@@ -1,0 +1,219 @@
+[
+  {
+    "name": "valid text identity",
+    "valid": true,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "unknown version",
+    "valid": false,
+    "change": {
+      "protocolVersion": 2,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "invalid origin",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "../bad",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "invalid hash",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "zero sequence",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 0,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "oversized text",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1048577,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "duplicate lifecycle",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333",
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "unknown kind",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 1,
+      "logicalCounter": 1,
+      "kind": "command",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  },
+  {
+    "name": "unsafe integer",
+    "valid": false,
+    "change": {
+      "protocolVersion": 1,
+      "opId": "11111111111111111111111111111111",
+      "originDeviceId": "22222222222222222222222222222222",
+      "seq": 9007199254740992,
+      "logicalCounter": 1,
+      "kind": "upsert",
+      "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "lifecycles": [
+        "33333333333333333333333333333333"
+      ],
+      "copiedAt": 0,
+      "favorite": false,
+      "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+      "byteSize": 1,
+      "mime": "text/plain",
+      "width": 0,
+      "height": 0,
+      "representation": null
+    }
+  }
+]

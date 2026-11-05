@@ -1,6 +1,6 @@
 # Clip
 
-Windows 11 原生剪贴板历史工具。C# / WinUI 3 / SQLite，本地优先。
+Windows 11 / Android 原生剪贴板历史工具，本地优先。Windows 使用 C# / WinUI 3 / SQLite，Android 使用 Kotlin / Compose Material 3 / Room。
 
 已实现 Windows 历史、收藏和顺序粘贴队列。默认 `Ctrl+Alt+Q` 开始/结束收集，`Ctrl+Alt+J` 粘贴下一项，`Ctrl+Alt+K` 回退一项；快捷键均可在设置中修改。
 
@@ -20,6 +20,11 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 ## 规划
 
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
+- [P3 Android 本地 MVP 分阶段开发计划](docs/android-p3-development-plan.md)
+- [Android 开发与验证记录](docs/android-p3-progress.md)
+- [Android 构建与使用](docs/android-mvp-user-guide.md)
+- [Shizuku 增强实施与验证](docs/android-shizuku-progress.md)
+- [Shizuku 真机验收表](docs/android-shizuku-acceptance.md)
 - [P1 开发计划](docs/windows-p1-development-plan.md)
 - [P2 队列开发与验证记录](docs/windows-p2-progress.md)
 - [自动队列收集与恢复](docs/windows-automatic-queue.md)
@@ -28,7 +33,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [当前版本内存测量基线](docs/windows-memory-baseline-2026-11-02.md)
 - [使用与验收说明](docs/windows-mvp-user-guide.md)
 
-当前 Windows 版本不包含跨端同步或 Android。
+当前 Windows 版本不包含跨端同步；Android 普通模式本地 MVP 的 P3.1～P3.5 已实现并通过宿主机验证，设备与视觉验收暂缓。可选 Shizuku 增强已提前实现，真机兼容验收由用户执行。构建与测试包说明见上方 Android 文档。
 
 ## 测试包
 

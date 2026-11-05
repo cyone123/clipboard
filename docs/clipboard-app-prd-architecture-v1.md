@@ -406,13 +406,16 @@ WebDAV 使用 HTTPS（不允许默认明文 HTTP 到公网），凭证分别存�
 
 P1 的逐次开发范围、验收条件与交付边界见 [Windows P1 分阶段开发计划](windows-p1-development-plan.md)。
 
+P3 的逐次开发范围、任务与验收条件见 [Android P3 分阶段开发计划](android-p3-development-plan.md)。P3 仅交付普通模式本地 MVP；LAN 在 P4、WebDAV 在 P5；Shizuku 增强已提前拆分为 S1～S5，见 [增强计划](android-shizuku-development-plan.md)。该计划同时明确衔接当前 Windows 实现时不再记录复制次数。
+
 | 阶段 | 重点工作 | 退出标准 |
 | --- | --- | --- |
 | P1：Windows 本地 MVP | C# WinUI 3 浮窗、托盘、SQLite、文本/图片历史、搜索、收藏 | AT-01/02/07/08/09 通过 |
 | P2：队列功能 | 收集开关、手动排序/重复、FIFO、游标回退、恢复 | AT-03/04/05/06 通过 |
 | P3：Android 本地 MVP | Compose MD3 历史/队列/设备 UI、Room、图片 URI、标准模式 | 普通模式流程可用，AT-10 通过 |
 | P4：LAN 协议 | 设备发现、配对、事件增量、Blob、删除、幂等 | AT-13/15/16/17/21 通过 |
-| P5：WebDAV + Android 增强 | HTTPS/WebDAV、游标、重试、Shizuku 能力与通知 | AT-11/12/14/19/20 通过 |
+| S1～S5：提前 Android 增强 | Shizuku 能力、后台监听与失效通知 | 实现/宿主机验证完成，AT-11/12 待用户真机验收 |
+| P5：WebDAV | HTTPS/WebDAV、游标、重试 | AT-14/19/20 通过 |
 | P6：稳定化与发布 | 安全审计、性能压测、安装/更新、文档、开源许可证与 CI | 全部关键 AT 通过，性能报告，Beta 发布 |
 
 推荐仓库组织：`apps/windows/`, `apps/android/`, `protocol/schema/`, `protocol/fixtures/`, `docs/prd/`, `docs/adr/`, `tests/interop/`。先单仓库维护，两个客户端独立构建，使用 GitHub Actions 做 .NET、Gradle、Schema 与协议测试。具体包版本随开工时选择并固定锁文件。
@@ -464,3 +467,6 @@ P1 的逐次开发范围、验收条件与交付边界见 [Windows P1 分阶段�
 - WinRT Bitmap 数据接口：<https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.datapackageview.getbitmapasync>
 - Android 图片剪贴板与 URI：<https://developer.android.com/develop/ui/views/touch-and-input/copy-paste>
 - Android FileProvider URI 授权：<https://developer.android.com/reference/androidx/core/content/FileProvider>
+
+
+2026-11-03 范围调整：Shizuku 增强由 P5 独立提前到 P3.5 后的 S1～S5，见 [实施计划](android-shizuku-development-plan.md)。P3.6 仍为整体验收，LAN/WebDAV 顺序不变；后文原阶段归属以此调整为准。

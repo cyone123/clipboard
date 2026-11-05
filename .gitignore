@@ -5,4 +5,10 @@ artifacts/
 *.user
 *.log
 .tools/
+**/.gradle/
+**/.kotlin/
+**/build/
+**/local.properties
+*.jks
+*.keystore
 

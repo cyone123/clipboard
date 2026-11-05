@@ -32,11 +32,10 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         Button("开启并同步现有历史", async () => { await lan.Enable((int)port.Value); lan.Retry(); });
         Button("暂停 LAN", () => lan.Disable());
         Button("立即重试", () => { lan.Retry(); return Task.CompletedTask; });
-        var send = new ToggleSwitch { Header = "发送新复制到其他设备", IsOn = lan.SendRealtime, OffContent = "关闭", OnContent = "开启" };
-        var receive = new ToggleSwitch { Header = "接收并写入本机剪贴板", IsOn = lan.ReceiveRealtime, OffContent = "关闭", OnContent = "开启" };
-        send.Toggled += (_, _) => lan.SetRealtime(send.IsOn, receive.IsOn); receive.Toggled += (_, _) => lan.SetRealtime(send.IsOn, receive.IsOn);
-        panel.Children.Add(send); panel.Children.Add(receive);
-        panel.Children.Add(new TextBlock { Text = "实时同步默认关闭，不会自动粘贴或加入队列。暂停捕获同时暂停实时收发；历史继续补齐。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
+        var update = new ToggleSwitch { Header = "实时更新本机剪贴板", IsOn = lan.ReceiveRealtime, OffContent = "仅同步历史", OnContent = "接收其他设备的新复制" };
+        update.Toggled += (_, _) => lan.SetRealtime(update.IsOn);
+        panel.Children.Add(update);
+        panel.Children.Add(new TextBlock { Text = "此开关只决定是否更新这台电脑的剪贴板。只在手机开启可实现电脑→手机；两端开启则双向实时复制。不会自动粘贴或加入队列。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
         Button("允许新设备配对（120 秒）", () => { if (!lan.Enabled) throw new InvalidOperationException(); lan.Endpoint.OpenPairing(); return Task.CompletedTask; });
         panel.Children.Add(pair);
         Button("两端短码一致，确认配对", Confirm);

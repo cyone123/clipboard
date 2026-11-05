@@ -27,7 +27,6 @@ class LanManager(private val app: ClipApplication) {
     val problem = MutableStateFlow<String?>(null)
     val enabled = MutableStateFlow(false)
     val background = MutableStateFlow(false)
-    val sendRealtime = MutableStateFlow(false)
     val receiveRealtime = MutableStateFlow(false)
     val peers = MutableStateFlow<List<JSONObject>>(emptyList())
     val pairCode = MutableStateFlow<String?>(null)
@@ -53,13 +52,12 @@ class LanManager(private val app: ClipApplication) {
             peers.value = store.peers()
             enabled.value = app.service.repository.setting("lan.running") == "true"
             background.value = app.service.repository.setting("lan.background") == "true"
-            sendRealtime.value = app.service.repository.setting("lan.send") == "true"
             receiveRealtime.value = app.service.repository.setting("lan.receive") == "true"
             loaded = true
             if (enabled.value && visible) resumeVisible()
         }
         app.service.externalCaptured = { content ->
-            if (enabled.value && sendRealtime.value && !app.service.config.value.paused) store.project(content)?.asset?.let { realtime.local(app.service.deviceId, it) }
+            if (enabled.value && !app.service.config.value.paused) store.project(content)?.asset?.let { realtime.local(app.service.deviceId, it) }
         }
         scope.launch {
             var lastPause = false
@@ -94,9 +92,9 @@ class LanManager(private val app: ClipApplication) {
         if (value && enabled.value && visible) requestHost()
         if (!value) app.stopService(Intent(app, LanSyncService::class.java))
     }
-    fun setRealtime(send: Boolean, receive: Boolean) = scope.launch {
-        app.service.lanOperation { app.service.repository.setting("lan.send", send.toString()); app.service.repository.setting("lan.receive", receive.toString()) }
-        sendRealtime.value = send; receiveRealtime.value = receive; realtime.clear(); livePeers.clear()
+    fun setRealtime(updateLocal: Boolean) = scope.launch {
+        app.service.lanOperation { app.service.repository.setting("lan.receive", updateLocal.toString()) }
+        receiveRealtime.value = updateLocal; realtime.clear(); livePeers.clear(); pendingLive = null; appliedLiveId = null
     }
     fun enable() = scope.launch {
         try {
@@ -266,5 +264,5 @@ class LanManager(private val app: ClipApplication) {
     fun cancelPair() { pairJob?.cancel(); pairJob = null; pairing?.close(); pairing = null; pairCode.value = null }
     fun revoke(id: String) = scope.launch { stopWorker(); app.service.lanOperation { store.removePeer(id) }; peers.value = store.peers(); if (enabled.value && (visible || hostAlive)) start() }
     fun diagnostics(): String = JSONObject().put("protocolVersion", 1).put("enabled", enabled.value).put("backgroundWanted", background.value)
-        .put("trustedPeers", peers.value.size).put("sendRealtime", sendRealtime.value).put("receiveRealtime", receiveRealtime.value).put("deviceValidation", "pending").toString()
+        .put("trustedPeers", peers.value.size).put("updateLocalClipboard", receiveRealtime.value).put("deviceValidation", "pending").toString()
 }

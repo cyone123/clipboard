@@ -48,7 +48,6 @@ fun LanSheet(dismiss: () -> Unit) {
     val problem by manager.problem.collectAsStateWithLifecycle()
     val enabled by manager.enabled.collectAsStateWithLifecycle()
     val background by manager.background.collectAsStateWithLifecycle()
-    val send by manager.sendRealtime.collectAsStateWithLifecycle()
     val receive by manager.receiveRealtime.collectAsStateWithLifecycle()
     val peers by manager.peers.collectAsStateWithLifecycle()
     val found by manager.discovery.found.collectAsStateWithLifecycle()
@@ -87,9 +86,8 @@ fun LanSheet(dismiss: () -> Unit) {
             if (background && !manager.notifications.allowed()) TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }) { Text("允许 LAN 通知") }
             HorizontalDivider()
             Text("实时剪贴板", style = MaterialTheme.typography.titleLarge)
-            LanSwitch("发送新复制", "仅发送开启后的外部复制，不补发断线内容", send) { manager.setRealtime(it, receive) }
-            LanSwitch("接收并写入剪贴板", "只更新剪贴板，不自动粘贴或加入队列", receive) { manager.setRealtime(send, it) }
-            Text("默认只同步历史。暂停捕获会停止实时收发，历史仍会补齐。图片可能因本机限制跳过实时写回。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LanSwitch("实时更新本机剪贴板", "接收其他设备的新复制；关闭后本机只同步历史", receive) { manager.setRealtime(it) }
+            Text("只在手机开启：电脑复制后手机可直接粘贴，手机复制不覆盖电脑。两端开启则双向实时复制，两端关闭则只同步历史。暂停捕获停止实时收发，历史仍会补齐。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider()
             Text("添加 Windows 设备", style = MaterialTheme.typography.titleLarge)
             Text("1. Windows 设置中开启 LAN 并允许新设备配对。\n2. 发现设备或输入地址。\n3. 核对两端短码，双方确认。", style = MaterialTheme.typography.bodyMedium)

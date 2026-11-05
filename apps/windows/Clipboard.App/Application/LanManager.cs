@@ -18,9 +18,8 @@ internal sealed class LanManager : IAsyncDisposable
     internal string? Problem { get; private set; }
     internal event Action? Changed;
     internal WindowsDnsSd.Found[] Found => discovery.Results;
-    internal bool SendRealtime => service.Repository.GetSetting("lan.send") == "true";
     internal bool ReceiveRealtime => service.Repository.GetSetting("lan.receive") == "true";
-    internal string DiagnosticsJson() => Protocol.Encode(new { protocolVersion = 1, enabled = Enabled, trustedPeers = service.Repository.Peers().Count, sendRealtime = SendRealtime, receiveRealtime = ReceiveRealtime, pendingPayloads = service.Repository.MissingPayloads().Count, deviceValidation = "pending" });
+    internal string DiagnosticsJson() => Protocol.Encode(new { protocolVersion = 1, enabled = Enabled, trustedPeers = service.Repository.Peers().Count, updateLocalClipboard = ReceiveRealtime, pendingPayloads = service.Repository.MissingPayloads().Count, deviceValidation = "pending" });
     internal Func<Change, Func<bool>, Task>? WriteRequested { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string? Local, string? Remote)> realtimePeers = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Count, long Next)> retries = new();
@@ -33,7 +32,7 @@ internal sealed class LanManager : IAsyncDisposable
         Endpoint = new(Identity, service.Repository, Path.Combine(HistoryRepository.DataDirectory, "lan-incoming"), service.InstallLanAsync);
         Endpoint.Changed += () => { try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); };
         discovery.Changed += Notify;
-        service.ExternalCaptured += content => { if (Enabled && SendRealtime && !service.Paused && service.Repository.ActiveLanAsset(content) is { } asset) Endpoint.Realtime.Local(Identity.Hello.DeviceId, asset); };
+        service.ExternalCaptured += content => { if (Enabled && !service.Paused && service.Repository.ActiveLanAsset(content) is { } asset) Endpoint.Realtime.Local(Identity.Hello.DeviceId, asset); };
         Endpoint.Realtime.Accepted += message => { if (message.OriginDeviceId != Identity.Hello.DeviceId) _ = ReceiveLive(message); };
         service.Changed += () => { if (service.Paused != wasPaused) { wasPaused = service.Paused; Endpoint.Realtime.Clear(); realtimePeers.Clear(); } };
         if (service.Repository.GetSetting("lan.running") == "true") _ = Enable();
@@ -67,8 +66,8 @@ internal sealed class LanManager : IAsyncDisposable
         catch { if (host is not null) await host.DisposeAsync(); host = null; Status = "LAN 启动失败：检查端口占用或网络权限"; Notify(); throw; }
     }
     internal void Discover() => discovery.Browse();
-    internal void SetRealtime(bool send, bool receive)
-    { service.Repository.SetSetting("lan.send", send.ToString().ToLowerInvariant()); service.Repository.SetSetting("lan.receive", receive.ToString().ToLowerInvariant()); Endpoint.Realtime.Clear(); realtimePeers.Clear(); Notify(); }
+    internal void SetRealtime(bool updateLocal)
+    { service.Repository.SetSetting("lan.receive", updateLocal.ToString().ToLowerInvariant()); Endpoint.Realtime.Clear(); realtimePeers.Clear(); Notify(); }
     internal void Retry() { retries.Clear(); realtimePeers.Clear(); Endpoint.RetryContent(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
     private async Task ReceiveLive(RealtimeMessage message)
     {

@@ -64,7 +64,7 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
         icon = { Icon(Icons.Outlined.PrivacyTip, null) }, title = { Text("属于你的本地剪贴板") },
         text = { Text("普通模式在应用获得焦点时读取剪贴板，也可通过系统分享或快捷磁贴主动保存。后台复制不保证被记录。\n\n内容仅存在本机；敏感标记可识别时将拒绝保存。") },
         confirmButton = { TextButton(onClick = { service.updateConfig(config.copy(introduced = true)) }) { Text("开始使用") } })
-    if (lan) LanSheet { lan = false }
+    if (lan) SyncSheet { lan = false }
     if (enhancement) EnhancementSheet { enhancement = false }
     if (settings && !enhancement) SettingsSheet(service, { settings = false }) { settings = false; confirm = "clear" }
     preview?.let { ContentPreview(it, service) { preview = null } }

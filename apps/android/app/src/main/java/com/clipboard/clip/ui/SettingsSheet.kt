@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 fun SettingsSheet(service: ClipService, dismiss: () -> Unit, clear: () -> Unit) {
     var enhancement by remember { mutableStateOf(false) }
     var lan by remember { mutableStateOf(false) }
-    if (lan) { LanSheet { lan = false }; return }
+    if (lan) { SyncSheet { lan = false }; return }
     if (enhancement) { EnhancementSheet { enhancement = false }; return }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -68,19 +68,20 @@ fun SettingsSheet(service: ClipService, dismiss: () -> Unit, clear: () -> Unit) 
             }
             HorizontalDivider()
             Text("隐私", style = MaterialTheme.typography.titleLarge)
-            Text("默认本地存储；开启 LAN 后与可信设备同步。可识别的敏感标记会阻止保存；普通模式无法可靠识别来源应用或所有敏感内容。历史默认排除系统备份和设备迁移。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("默认本地存储；可选LAN或WebDAV同步。WebDAV服务端可读正文，云端旧文件不会自动清理。可识别的敏感标记会阻止保存；普通模式无法可靠识别来源应用或所有敏感内容。历史默认排除系统备份和设备迁移。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = clear, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Icon(Icons.Outlined.DeleteOutline, null); Spacer(Modifier.width(8.dp)); Text("清空历史") }
             TextButton(onClick = {
                 scope.launch {
                     try {
                         val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.clipboard.clip.platform.Diagnostics(context).snapshot() }
-                        val lan = (context.applicationContext as com.clipboard.clip.ClipApplication).lan.diagnostics()
+                        val app=context.applicationContext as com.clipboard.clip.ClipApplication
+                        val lan = app.lan.diagnostics()+"\nWebDAV: "+app.webdav.diagnostics()
                         context.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, data + "\nLAN status (no content/credentials/addresses):\n" + lan), "分享诊断信息"))
                     } catch (error: kotlinx.coroutines.CancellationException) { throw error }
                     catch (_: Exception) { service.notices.tryEmit("暂时无法分享诊断信息") }
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text("分享诊断信息") }
-            Text("Clip · Android · LAN v1", Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Clip · Android · LAN / WebDAV v1", Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -26,16 +26,19 @@ import com.clipboard.clip.ClipApplication
 
 @Composable
 fun LanStatusCard(onClick: (() -> Unit)? = null) {
-    val manager = (LocalContext.current.applicationContext as ClipApplication).lan
+    val app=LocalContext.current.applicationContext as ClipApplication
+    val manager = app.lan
     val status by manager.status.collectAsStateWithLifecycle()
+    val channel by app.webdav.channel.collectAsStateWithLifecycle()
+    val davStatus by app.webdav.status.collectAsStateWithLifecycle()
     var open by rememberSaveable { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth().clickable { if (onClick != null) onClick() else open = true }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Devices, null)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text("局域网同步", style = MaterialTheme.typography.titleMedium); Text(status, style = MaterialTheme.typography.bodyMedium) }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text("同步", style = MaterialTheme.typography.titleMedium); Text(when(channel){com.clipboard.clip.sync.SyncChannel.Lan->status;com.clipboard.clip.sync.SyncChannel.WebDav->davStatus;else->"同步已关闭"}, style = MaterialTheme.typography.bodyMedium) }
         }
     }
-    if (open) LanSheet { open = false }
+    if (open) SyncSheet { open = false }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

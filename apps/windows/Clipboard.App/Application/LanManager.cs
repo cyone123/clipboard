@@ -17,6 +17,8 @@ internal sealed class LanManager : IAsyncDisposable
     internal string Status { get; private set; } = "LAN 已关闭";
     internal string? Problem { get; private set; }
     internal event Action? Changed;
+    internal Func<Task>? SelectLanRequested { get; set; }
+    internal Func<Task>? SelectOffRequested { get; set; }
     internal WindowsDnsSd.Found[] Found => discovery.Results;
     internal bool ReceiveRealtime => service.Repository.GetSetting("lan.receive") == "true";
     internal string DiagnosticsJson() => Protocol.Encode(new { protocolVersion = 1, enabled = Enabled, trustedPeers = service.Repository.Peers().Count, updateLocalClipboard = ReceiveRealtime, pendingPayloads = service.Repository.MissingPayloads().Count, deviceValidation = "pending" });
@@ -43,10 +45,16 @@ internal sealed class LanManager : IAsyncDisposable
         service.ExternalCaptured += content => { if (Enabled && !service.Paused && service.Repository.ActiveLanAsset(content) is { } asset) Endpoint.Realtime.Local(Identity.Hello.DeviceId, asset); };
         Endpoint.Realtime.Accepted += message => { if (message.OriginDeviceId != Identity.Hello.DeviceId) _ = ReceiveLive(message); };
         service.Changed += () => { if (service.Paused != wasPaused) { wasPaused = service.Paused; Endpoint.Realtime.Clear(); realtimePeers.Clear(); } };
-        if (service.Repository.GetSetting("lan.running") == "true") _ = Enable();
+        var selected=service.Repository.GetSetting("sync.channel");
+        if (selected=="Lan" || selected is null && service.Repository.GetSetting("lan.running")=="true") _ = Enable();
     }
     private void Notify() => Changed?.Invoke();
     internal async Task Enable(int? port = null)
+    {
+        if (SelectLanRequested is not null) { if(port is not null) service.Repository.SetSetting("lan.port",port.Value.ToString()); await SelectLanRequested(); return; }
+        await EnableDirect(port);
+    }
+    internal async Task EnableDirect(int? port = null)
     {
         await lifecycle.WaitAsync(); try { await EnableCore(port); } finally { lifecycle.Release(); }
     }
@@ -153,6 +161,11 @@ internal sealed class LanManager : IAsyncDisposable
         }
     }
     internal async Task Disable(bool persist = true)
+    {
+        if(persist && SelectOffRequested is not null) { await SelectOffRequested(); return; }
+        await DisableDirect(persist);
+    }
+    internal async Task DisableDirect(bool persist = true)
     {
         await lifecycle.WaitAsync(); try { await DisableCore(persist); } finally { lifecycle.Release(); }
     }

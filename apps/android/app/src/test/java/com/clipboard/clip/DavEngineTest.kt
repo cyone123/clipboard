@@ -17,6 +17,31 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class) @Config(sdk=[34])
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class DavEngineTest {
+    @Test fun managerIsManualByDefaultAndStopsInBackground()=runBlocking {
+        val fixture=System.getProperty("clip.davFixture"); assumeTrue(!fixture.isNullOrEmpty())
+        val config=JSONObject(java.io.File(requireNotNull(fixture)).readText())
+        val certificate=java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(java.util.Base64.getDecoder().decode(config.getString("certificate")).inputStream())
+        val keys=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply {load(null);setCertificateEntry("test",certificate)}
+        val tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply {init(keys)}.trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().single()
+        val ssl=javax.net.ssl.SSLContext.getInstance("TLS").apply {init(null,arrayOf(tm),null)}
+        val requests=java.util.concurrent.atomic.AtomicInteger()
+        val secrets=object:DavSecretStore {
+            val values=mutableMapOf<String,Pair<String,String>>()
+            override fun load(profile:String)=values[profile]
+            override fun save(profile:String,user:String,password:String){values[profile]=user to password}
+            override fun remove(profile:String){values.remove(profile)}
+        }
+        val app=RuntimeEnvironment.getApplication() as ClipApplication
+        val manager=WebDavManager(app,secrets,{root,user,password->WebDavTransport(root,user,password,okhttp3.OkHttpClient.Builder().sslSocketFactory(ssl.socketFactory,tm).addInterceptor {chain->requests.incrementAndGet();chain.proceed(chain.request())})},100)
+        manager.visible(true); manager.select(SyncChannel.WebDav)
+        manager.configure(config.getString("root"),"manager","test","secret")
+        kotlinx.coroutines.delay(150);assertEquals(0,requests.get())
+        manager.sync().join();assertTrue(requests.get()>0);assertTrue(manager.status.value.startsWith("同步完成"))
+        manager.setAutomatic(true).join();kotlinx.coroutines.delay(200)
+        manager.visible(false);manager.awaitIdle();val paused=requests.get();kotlinx.coroutines.delay(300)
+        assertEquals(paused,requests.get());assertFalse(manager.running.value)
+        manager.select(SyncChannel.Off);assertEquals(SyncChannel.Off,manager.channel.value)
+    }
     @Test fun realTlsTwoAndroidStoresConverge()= runBlocking {
         val fixture=System.getProperty("clip.davFixture"); assumeTrue("Run Test-WebDav.ps1",!fixture.isNullOrEmpty())
         val config=JSONObject(java.io.File(requireNotNull(fixture)).readText())

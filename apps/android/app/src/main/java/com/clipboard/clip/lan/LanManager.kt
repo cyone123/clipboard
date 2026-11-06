@@ -29,6 +29,8 @@ class LanManager(private val app: ClipApplication) {
     val background = MutableStateFlow(false)
     val receiveRealtime = MutableStateFlow(false)
     val peers = MutableStateFlow<List<JSONObject>>(emptyList())
+    var selectLanRequested: (suspend ()->Unit)?=null
+    var selectOffRequested: (suspend ()->Unit)?=null
     private val realtime = LanRealtime()
     @Volatile private var pendingLive: JSONObject? = null
     @Volatile private var appliedLiveId: String? = null
@@ -55,7 +57,8 @@ class LanManager(private val app: ClipApplication) {
         scope.launch {
             app.service.ready.filter { it }.first()
             peers.value = store.peers()
-            enabled.value = app.service.repository.setting("lan.running") == "true"
+            val selected=app.service.repository.setting("sync.channel")
+            enabled.value = selected=="Lan" || selected==null && app.service.repository.setting("lan.running")=="true"
             background.value = app.service.repository.setting("lan.background") == "true"
             receiveRealtime.value = app.service.repository.setting("lan.receive") == "true"
             loaded = true
@@ -102,15 +105,23 @@ class LanManager(private val app: ClipApplication) {
         receiveRealtime.value = updateLocal; realtime.clear(); livePeers.clear(); pendingLive = null; appliedLiveId = null
     }
     fun enable() = scope.launch {
+        try { selectLanRequested?.invoke() ?: enableDirect() } catch (_: Exception) { problem.value="LAN 身份或存储不可用，本地历史仍可使用" }
+    }
+    suspend fun enableDirect() {
         try {
             app.service.ready.filter { it }.first()
             val id = identity()
             app.service.lanOperation { store.enable(id.deviceId); app.service.repository.setting("lan.running", "true") }
             enabled.value = true; problem.value = null; if (visible) resumeVisible()
-        } catch (_: Exception) { problem.value = "LAN 身份或存储不可用，本地历史仍可使用" }
+        } catch (e: Exception) { problem.value = "LAN 身份或存储不可用，本地历史仍可使用"; throw e }
     }
     fun disable() = scope.launch {
+        selectOffRequested?.invoke() ?: disableDirect()
+    }
+    suspend fun disableDirect() {
+        val previous=job
         enabled.value = false; stopWorker(); cancelPair(); app.stopService(Intent(app, LanSyncService::class.java)); discovery.close()
+        previous?.join()
         app.service.lanOperation { app.service.repository.setting("lan.running", "false") }; status.value = "LAN 已暂停，恢复后补齐历史"
     }
     fun retry() { retries.clear(); stopWorker(); if (enabled.value && (visible || hostAlive)) start() }

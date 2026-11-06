@@ -16,6 +16,7 @@ public sealed partial class MainWindow : Window
     private readonly ClipboardAccess clipboard;
     private readonly HistoryService service;
     private readonly LanManager? lan;
+    private readonly WebDavManager? webdav;
     private readonly ThumbnailPresenter thumbnails;
     private int searchVersion;
     private const int PageSize = 100;
@@ -53,7 +54,7 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd, Native.ClipboardSource);
         service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
-        if (!App.IsSmokeTest || App.IsSettingsMemoryTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; service.LanDiagnostic = lan.DiagnosticsJson; }
+        if (!App.IsSmokeTest || App.IsSettingsMemoryTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; webdav=new WebDavManager(service,lan); service.LanDiagnostic = ()=>"LAN: "+lan.DiagnosticsJson()+"\nWebDAV: "+webdav.Diagnostics(); }
         catch { ShowStatus("LAN 身份初始化失败，本地功能可继续使用。"); }
         thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
         var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
@@ -500,7 +501,7 @@ public sealed partial class MainWindow : Window
         ++searchVersion;
         thumbnails.Reset(clearCache: false);
         settingsPage = cachedSettingsPage ??= new SettingsPage(service, host.Hwnd, SavePreferencesAsync,
-            () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive), lan);
+            () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive), lan, webdav);
         settingsPage.Enter();
         PageHost.Content = settingsPage;
     }
@@ -564,6 +565,7 @@ public sealed partial class MainWindow : Window
         idleReleaseTimer.Stop(); ++searchVersion;
         thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
+        if (webdav is not null) await webdav.DisposeAsync();
         if (lan is not null) await lan.DisposeAsync();
         await service.DrainAsync();
         Application.Current.Exit();

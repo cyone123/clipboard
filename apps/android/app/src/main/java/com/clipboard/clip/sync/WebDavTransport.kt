@@ -26,6 +26,7 @@ class WebDavTransport(root: String, user: String, password: String, builder: OkH
     private val auth = Credentials.basic(user, password, Charsets.UTF_8)
     private val client = builder.followRedirects(false).followSslRedirects(false).callTimeout(60, TimeUnit.SECONDS).build()
     var beforeRequest: () -> Unit = {}
+    var policy: (((()->ByteArray?))->ByteArray?)?=null
     var lastStatus=0; private set
     var lastRange: String?=null; private set
     init { require(this.root.isHttps && this.root.username.isEmpty() && this.root.password.isEmpty() && this.root.query == null && this.root.fragment == null) }
@@ -37,6 +38,9 @@ class WebDavTransport(root: String, user: String, password: String, builder: OkH
         return send(method,resolve(path),bytes,headers,limit)
     }
     private fun send(method: String,url: HttpUrl,bytes: ByteArray?,headers: Map<String,String>,limit: Int): ByteArray? {
+        val operation={ sendOnce(method,url,bytes,headers,limit) }; val handler=policy; return if(handler!=null) handler(operation) else operation()
+    }
+    private fun sendOnce(method: String,url: HttpUrl,bytes: ByteArray?,headers: Map<String,String>,limit: Int): ByteArray? {
         beforeRequest()
         val request = Request.Builder().url(url).header("Authorization", auth)
         headers.forEach { (k,v) -> request.header(k,v) }
@@ -44,7 +48,10 @@ class WebDavTransport(root: String, user: String, password: String, builder: OkH
         return client.newCall(request.build()).execute().use { response ->
             lastStatus=response.code; lastRange=response.header("Content-Range")
             if (response.code == 404 && method == "GET") return@use null
-            if (!response.isSuccessful) throw DavException(response.code, response.header("Retry-After")?.toLongOrNull())
+            if (!response.isSuccessful) {
+                val retry=response.header("Retry-After")
+                throw DavException(response.code,retry?.toLongOrNull() ?: retry?.let { runCatching { (java.time.ZonedDateTime.parse(it,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()-System.currentTimeMillis())/1000 }.getOrNull() })
+            }
             val body = requireNotNull(response.body); require(body.contentLength() <= limit)
             body.byteStream().use { stream -> val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(65536)
                 while (true) { val count = stream.read(buffer); if (count < 0) break; require(output.size() + count <= limit); output.write(buffer,0,count) }; output.toByteArray() }

@@ -32,8 +32,8 @@ class MainActivity : ComponentActivity() {
         setContent { ClipScreen(model, ::capture, enhancementSettings, consumed = { enhancementSettings = false }, openLan = lanSettings, lanConsumed = { lanSettings = false }) }
         if (savedInstanceState == null) receive(intent)
     }
-    override fun onResume() { super.onResume(); app.enhancement.visible(true); app.lan.visible(true) }
-    override fun onPause() { app.enhancement.visible(false); app.lan.visible(false); super.onPause() }
+    override fun onResume() { super.onResume(); app.webdav.visible(true); app.enhancement.visible(true); app.lan.visible(true) }
+    override fun onPause() { app.webdav.visible(false); app.enhancement.visible(false); app.lan.visible(false); super.onPause() }
     override fun onStart() { super.onStart(); captureSubscription = app.clipboard.start { capture(false) } }
     override fun onStop() { captureSubscription?.close(); captureSubscription = null; app.clipboard.focused.value = false; super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }

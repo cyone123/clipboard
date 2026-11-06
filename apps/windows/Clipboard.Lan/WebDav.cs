@@ -27,6 +27,7 @@ public sealed class WebDavTransport : IDisposable
     private readonly HttpClient http;
     public Uri Root { get; }
     public Func<CancellationToken, Task>? BeforeRequest { get; set; }
+    public Func<Func<Task<byte[]?>>,CancellationToken,Task<byte[]?>>? Policy { get; set; }
     public int LastStatus { get; private set; }
     public string? LastRange { get; private set; }
     public WebDavTransport(string root, string user, string password, HttpMessageHandler? handler = null)
@@ -43,7 +44,9 @@ public sealed class WebDavTransport : IDisposable
     }
     public async Task<byte[]?> Request(string method, string path, byte[]? data = null, Dictionary<string, string>? headers = null, int limit = 262144, CancellationToken token = default)
         => await Send(method, Resolve(path), data, headers, limit, token);
-    private async Task<byte[]?> Send(string method, Uri uri, byte[]? data, Dictionary<string, string>? headers, int limit, CancellationToken token)
+    private Task<byte[]?> Send(string method, Uri uri, byte[]? data, Dictionary<string, string>? headers, int limit, CancellationToken token)
+        => Policy is null ? SendOnce(method,uri,data,headers,limit,token) : Policy(()=>SendOnce(method,uri,data,headers,limit,token),token);
+    private async Task<byte[]?> SendOnce(string method, Uri uri, byte[]? data, Dictionary<string, string>? headers, int limit, CancellationToken token)
     {
         if (BeforeRequest is not null) await BeforeRequest(token);
         using var request = new HttpRequestMessage(new HttpMethod(method), uri);

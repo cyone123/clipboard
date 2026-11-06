@@ -10,6 +10,8 @@ public static class WindowsDavCredentials
     [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool Write(ref Credential value, uint flags);
     [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool Read(string target, uint type, uint flags, out nint value);
     [DllImport("advapi32.dll")] private static extern void CredFree(nint value);
+    [DllImport("advapi32.dll", EntryPoint="CredDeleteW", CharSet=CharSet.Unicode)] private static extern bool CredDelete(string target,uint type,uint flags);
+    public static void Delete(string profile) => CredDelete("Clip/WebDAV/"+profile,1,0);
     public static void Save(string profile, string user, string password)
     {
         var bytes = Encoding.UTF8.GetBytes(password); var blob = Marshal.AllocHGlobal(bytes.Length);

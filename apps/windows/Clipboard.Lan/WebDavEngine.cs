@@ -87,6 +87,12 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
             var pending=store.DavMissing().Where(a=>!failed.Contains(a.PayloadHash!)).ToArray(); if(pending.Length==0) break;
             foreach(var asset in pending) {
                 try {
+                    if(asset.ContentId.StartsWith("text:")) {
+                        var text=await transport.Request("GET",Blob(asset.PayloadHash!),limit:Protocol.TextLimit,token:token);
+                        if(text is null) { failed.Add(asset.PayloadHash!); continue; }
+                        Protocol.Require(text.LongLength==asset.ByteSize && Protocol.Hash(text)==asset.PayloadHash);
+                        token.ThrowIfCancellationRequested(); store.StoreText(asset.PayloadHash!,text); continue;
+                    }
                     if(asset.ContentId.StartsWith("image:")) Protocol.Require(asset.ByteSize<=ImageLimit && InstallImage is not null);
                     var ready=await DavDownload.Run(transport,asset,DownloadDirectory,async path=> {
                         token.ThrowIfCancellationRequested();
@@ -94,7 +100,7 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
                         else await InstallImage!(asset,path,token);
                     },token);
                     if(!ready) failed.Add(asset.PayloadHash!);
-                } catch(Exception e) when(e is InvalidDataException or IOException && e is not DavException) { failed.Add(asset.PayloadHash!); }
+                } catch(Exception e) when(e is IOException or ArgumentException or System.Runtime.InteropServices.COMException && e is not DavException) { failed.Add(asset.PayloadHash!); }
             }
         }
         Missing=failed.Count;
@@ -108,7 +114,9 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
         var bytes=store.ReadPayload(asset.PayloadHash!,0,Protocol.ChunkSize); if(bytes is null) return false;
         using var output=new MemoryStream(); output.Write(bytes);
         while(output.Length<asset.ByteSize) { bytes=store.ReadPayload(asset.PayloadHash!,output.Length,(int)Math.Min(Protocol.ChunkSize,asset.ByteSize-output.Length)); if(bytes is null || bytes.Length==0) return false; output.Write(bytes); }
-        var payload=output.ToArray(); Protocol.Require(payload.Length==asset.ByteSize && Protocol.Hash(payload)==asset.PayloadHash);
-        await transport.Publish(Blob(asset.PayloadHash!),payload,false,token); Set(("ack:"+asset.PayloadHash,"true")); return true;
+        var payload=output.ToArray(); if(payload.Length!=asset.ByteSize || Protocol.Hash(payload)!=asset.PayloadHash) return false;
+        try { await transport.Publish(Blob(asset.PayloadHash!),payload,false,token); }
+        catch(DavException e) when(e.Status is 413 or 415) { return false; }
+        Set(("ack:"+asset.PayloadHash,"true")); return true;
     }
 }

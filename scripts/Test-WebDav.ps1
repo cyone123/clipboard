@@ -12,8 +12,8 @@ try {
     for($attempt=0;$attempt -lt 100 -and -not(Test-Path -LiteralPath $fixture);$attempt++){Start-Sleep -Milliseconds 100}
     if(-not(Test-Path -LiteralPath $fixture)){throw 'WebDAV host did not start'}
     $env:CLIP_DAV_FIXTURE=$fixture; $env:JAVA_HOME='D:\Java\Zulu'; $env:ANDROID_HOME='D:\Java\Android\Sdk'; $env:GRADLE_USER_HOME='D:\Java\Android\Gradle'
-    $tasks=@(':app:testDebugUnitTest'); if(-not $AllTests){$tasks+=@('--tests','com.clipboard.clip.DavEngineTest')}
-    & (Join-Path $repo 'apps/android/gradlew.bat') -p (Join-Path $repo 'apps/android') @tasks --max-workers=4 --console=plain
+    if($AllTests) { & (Join-Path $PSScriptRoot 'Test-Lan-Interop.ps1') -AllTests }
+    else { & (Join-Path $repo 'apps/android/gradlew.bat') -p (Join-Path $repo 'apps/android') :app:testDebugUnitTest --tests 'com.clipboard.clip.Dav*' --max-workers=4 --console=plain }
     if($LASTEXITCODE -ne 0){throw 'WebDAV Android TLS checks failed'}
 } finally {
     $env:CLIP_DAV_FIXTURE=$oldFixture; $env:JAVA_HOME=$oldJava; $env:ANDROID_HOME=$oldSdk; $env:GRADLE_USER_HOME=$oldGradle

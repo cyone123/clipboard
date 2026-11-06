@@ -74,6 +74,12 @@ class WebDavEngine(private val db: DavStore,private val transport: WebDavTranspo
         for(asset in db.store.pending()) {
             context.ensureActive(); if(materialized(asset)) continue
             try {
+                if(asset.getString("contentId").startsWith("text:")) {
+                    val text=transport.request("GET",blob(asset.getString("payloadHash")),limit=LanProtocol.TEXT_LIMIT)
+                    if(text==null) { missing++; continue }
+                    require(text.size.toLong()==asset.getLong("byteSize") && LanProtocol.hash(text)==asset.getString("payloadHash"))
+                    context.ensureActive(); db.store.storeText(asset.getString("payloadHash"),text); continue
+                }
                 if(asset.getString("contentId").startsWith("image:")) require(asset.getLong("byteSize")<=imageLimit && asset.getLong("width")*asset.getLong("height")<=com.clipboard.clip.data.MAX_IMAGE_PIXELS && installImage!=null)
                 val ready=DavDownload.run(transport,asset,directory) { file ->
                     context.ensureActive()
@@ -82,6 +88,7 @@ class WebDavEngine(private val db: DavStore,private val transport: WebDavTranspo
                 }
                 if(!ready) missing++
             } catch(e: IllegalArgumentException) { missing++ }
+              catch(e: IllegalStateException) { missing++ }
               catch(e: com.clipboard.clip.domain.UserFacingException) { missing++ }
               catch(e: java.io.IOException) { if(e is DavException) throw e; missing++ }
         }
@@ -92,7 +99,8 @@ class WebDavEngine(private val db: DavStore,private val transport: WebDavTranspo
         if(asset.getString("kind")!="upsert" || asset.getString("contentId").startsWith("image:") && asset.getLong("byteSize")>imageLimit) return false
         if(get("ack:"+asset.getString("payloadHash"))=="true") return true
         val bytes=read(asset) ?: return false; val hash=asset.getString("payloadHash")
-        require(bytes.size.toLong()==asset.getLong("byteSize") && LanProtocol.hash(bytes)==hash)
-        transport.publish(blob(hash),bytes); set("ack:$hash" to "true"); return true
+        if(bytes.size.toLong()!=asset.getLong("byteSize") || LanProtocol.hash(bytes)!=hash) return false
+        try { transport.publish(blob(hash),bytes) } catch(e:DavException) { if(e.status in listOf(413,415)) return false else throw e }
+        set("ack:$hash" to "true"); return true
     }
 }

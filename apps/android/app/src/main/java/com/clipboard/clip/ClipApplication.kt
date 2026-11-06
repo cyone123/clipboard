@@ -14,6 +14,7 @@ class ClipApplication : Application() {
     }
     val enhancement by lazy { com.clipboard.clip.platform.EnhancementManager(this) }
     val lan by lazy { com.clipboard.clip.lan.LanManager(this) }
+    val webdav by lazy { com.clipboard.clip.sync.WebDavManager(this) }
     val capture by lazy { com.clipboard.clip.platform.CaptureCoordinator(clipboard, service) }
     val database by lazy { ClipDatabase.open(this) }
     val clipboard by lazy { AndroidClipboard(this) }

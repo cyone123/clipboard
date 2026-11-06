@@ -17,17 +17,19 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     private bool saving;
     private ContentDialog? activeDialog;
     private LanSettingsControl? lanControl;
+    private SyncSettingsControl? syncControl;
     private IAsyncOperation<StorageFile>? pickerOperation;
     internal bool IsDisposed { get; private set; }
     internal bool IsActive => visit is not null;
     internal Task UsageRefresh { get; private set; } = Task.CompletedTask;
-    internal WeakReference? LanControlReference => lanControl is null ? null : new(lanControl);
+    internal WeakReference? LanControlReference => syncControl?.LanControlReference ?? (lanControl is null ? null : new(lanControl));
     internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null;
 
-    internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null)
+    internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null, WebDavManager? webdav = null)
     {
         InitializeComponent();
-        if (lan is not null) { lanControl = new LanSettingsControl(service, lan, ShowLanDialogAsync); LanSection.Children.Add(lanControl); }
+        if (lan is not null && webdav is not null) { syncControl=new(service,lan,webdav,ShowLanDialogAsync); LanSection.Children.Add(syncControl); }
+        else if (lan is not null) { lanControl = new LanSettingsControl(service, lan, ShowLanDialogAsync); LanSection.Children.Add(lanControl); }
         this.service = service; this.owner = owner; this.save = save; this.close = close; this.modalEnded = modalEnded;
         HotkeyBox.ItemsSource = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).ToArray();
         foreach (var box in new[] { CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = HotkeyBox.ItemsSource;
@@ -56,6 +58,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         SaveButton.IsEnabled = !saving;
         UsageText.Text = "正在读取空间统计…";
         lanControl?.Enter();
+        syncControl?.Enter();
         UsageRefresh = UpdateUsageAsync();
     }
 
@@ -190,7 +193,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
             var path = Path.Combine(HistoryRepository.DataDirectory, "diagnostics.log");
             var contents = File.Exists(path) ? await File.ReadAllTextAsync(path, token) : "No diagnostic events recorded.";
             if (!Current(token)) return;
-            await FileIO.WriteTextAsync(file, "Clip Windows MVP\n" + contents + "\nLAN status (no content/credentials/addresses):\n" + (service?.LanDiagnostic?.Invoke() ?? "unavailable"));
+            await FileIO.WriteTextAsync(file, "Clip Windows\n" + contents + "\nSync status (no content/credentials/addresses):\n" + (service?.LanDiagnostic?.Invoke() ?? "unavailable"));
             if (Current(token)) Show("诊断日志已导出，不包含剪贴板正文或凭证。");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -206,6 +209,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         visit = null;
         session.Cancel(); session.Dispose();
         lanControl?.Leave();
+        syncControl?.Leave();
         var dialog = activeDialog; activeDialog = null;
         try { dialog?.Hide(); } catch (Exception ex) { Diagnostics.Log("settings-dialog-close", ex); }
         try { pickerOperation?.Cancel(); } catch (Exception ex) { Diagnostics.Log("picker-cancel", ex); }
@@ -218,6 +222,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         Leave(); IsDisposed = true;
         Loaded -= Page_Loaded;
         lanControl?.Dispose(); lanControl = null;
+        syncControl?.Dispose(); syncControl = null;
         service = null; save = null; close = null; modalEnded = null;
         foreach (var box in new[] { HotkeyBox, CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = null;
         DataContext = null; Content = null;

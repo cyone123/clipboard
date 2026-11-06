@@ -19,7 +19,7 @@ data class LanLife(val content: String, val life: String, val upsert_json: Strin
 @Entity(tableName = "lan_peers") data class LanPeer(@PrimaryKey val id: String, val json: String)
 @Entity(tableName = "lan_evicted") data class LanEvicted(@PrimaryKey val content: String)
 
-class LanStore(val room: ClipDatabase) {
+class LanStore(val room: ClipDatabase) : com.clipboard.clip.sync.ISyncStore {
     val sql get() = room.openHelper.writableDatabase
     fun meta(key: String): String? = sql.query("SELECT value FROM lan_meta WHERE key=?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else null }
     fun meta(key: String, value: String) = sql.execSQL("INSERT INTO lan_meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", arrayOf(key, value))
@@ -84,14 +84,14 @@ class LanStore(val room: ClipDatabase) {
         while (c.moveToNext()) { if (asset == null) { asset = JSONObject(c.getString(0)); favorite = c.getInt(1) == 1 }; at = maxOf(at, c.getLong(2)) }
         asset?.let { Projection(it, favorite, at) }
     }
-    fun cursors(): JSONObject {
+    override fun cursors(): JSONObject {
         val result = JSONObject()
         sql.query("SELECT origin,seq FROM lan_events ORDER BY origin,seq").use { c -> while (c.moveToNext()) {
             val origin = c.getString(0); val seq = c.getLong(1); if (seq == result.optLong(origin) + 1) result.put(origin, seq)
         } }
         return result
     }
-    fun changes(cursors: JSONObject): JSONArray {
+    override fun changes(cursors: JSONObject): JSONArray {
         val result = JSONArray(); var bytes = 0
         sql.query("SELECT origin,seq,json FROM lan_events ORDER BY seq,origin").use { c -> while (c.moveToNext()) {
             if (c.getLong(1) <= cursors.optLong(c.getString(0))) continue
@@ -103,13 +103,13 @@ class LanStore(val room: ClipDatabase) {
         require(LanProtocol.id(deviceId)); meta("device", deviceId); meta("enabled", "true")
         for (id in room.history().liveIds()) room.history().item(id)?.let { item -> if (item.state == "active" && lives(item.contentId).isEmpty()) localCapture(item) }
     }
-    suspend fun receive(events: JSONArray) = room.withTransaction {
+    override suspend fun receive(events: JSONArray) = room.withTransaction {
         require(events.length() <= 64)
         val contents = mutableSetOf<String>()
         for (index in 0 until events.length()) { val event = events.getJSONObject(index); apply(event); contents.add(event.getString("contentId")) }
         for (content in contents) materialize(content)
     }
-    suspend fun storeText(hash: String, bytes: ByteArray) = room.withTransaction { if (project("text:$hash") != null) { putText(hash, bytes); materialize("text:$hash") } }
+    override suspend fun storeText(hash: String, bytes: ByteArray) = room.withTransaction { if (project("text:$hash") != null) { putText(hash, bytes); materialize("text:$hash") } }
     suspend fun installImage(asset: JSONObject, image: PreparedImage) = room.withTransaction {
         val content = asset.getString("contentId"); val projection = project(content) ?: return@withTransaction
         if (evicted(content)) return@withTransaction
@@ -153,10 +153,11 @@ class LanStore(val room: ClipDatabase) {
     }
     fun pinnedImages(): List<JSONObject> {
         val acks = peers().map { peer -> val list = JSONArray(meta("payload-ack:" + peer.getJSONObject("hello").getString("deviceId")) ?: "[]"); (0 until list.length()).map { list.getString(it) }.toSet() }
-        if (acks.isEmpty()) return emptyList()
+        val davPins = com.clipboard.clip.sync.DavStore(this).pinned()
+        if (acks.isEmpty()) return davPins
         return sql.query("SELECT upsert_json FROM lan_lives WHERE content LIKE 'image:%' AND deleted=0 AND upsert_json IS NOT NULL").use { c -> buildList {
             while (c.moveToNext()) { val asset = JSONObject(c.getString(0)); if (acks.isEmpty() || acks.any { asset.getString("payloadHash") !in it }) add(asset) }
-        } }.distinctBy { it.getString("payloadHash") }
+        } }.plus(davPins).distinctBy { it.getString("payloadHash") }
     }
     companion object {
         fun equivalent(a: JSONObject, b: JSONObject): Boolean = a.keys().asSequence().toSet() == b.keys().asSequence().toSet() && a.keys().asSequence().all { key ->

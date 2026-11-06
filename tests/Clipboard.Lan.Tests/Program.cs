@@ -64,4 +64,5 @@ await BlobChecks.Run(Check);
 RealtimeChecks.Run(Check);
 LanSettingsChecks.Run(Check);
 await DavChecks.Run(Check);
+await DavStoreChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

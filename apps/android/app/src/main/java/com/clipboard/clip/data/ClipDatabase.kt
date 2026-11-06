@@ -2,6 +2,8 @@ package com.clipboard.clip.data
 
 import androidx.room.*
 import com.clipboard.clip.lan.*
+import com.clipboard.clip.sync.DavState
+import com.clipboard.clip.sync.DavStore
 import android.content.Context
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -15,7 +17,7 @@ interface SettingsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(setting: Setting)
 }
 
-@Database(entities = [Setting::class, HistoryEntity::class, QueueMeta::class, QueueEntry::class, LanMeta::class, LanEvent::class, LanLife::class, LanPayload::class, LanPeer::class, LanEvicted::class], version = 4, exportSchema = true)
+@Database(entities = [Setting::class, HistoryEntity::class, QueueMeta::class, QueueEntry::class, LanMeta::class, LanEvent::class, LanLife::class, LanPayload::class, LanPeer::class, LanEvicted::class, DavState::class], version = 5, exportSchema = true)
 abstract class ClipDatabase : RoomDatabase() {
     abstract fun settings(): SettingsDao
     abstract fun history(): HistoryDao
@@ -37,6 +39,6 @@ abstract class ClipDatabase : RoomDatabase() {
             }
         }
         fun open(context: Context) = Room.databaseBuilder(context, ClipDatabase::class.java, "clip.db")
-            .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING).addMigrations(MIGRATION_1_2, MIGRATION_2_3, LanStore.migration).build()
+            .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING).addMigrations(MIGRATION_1_2, MIGRATION_2_3, LanStore.migration, DavStore.migration).build()
     }
 }

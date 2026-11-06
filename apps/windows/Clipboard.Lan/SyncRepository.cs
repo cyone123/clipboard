@@ -23,7 +23,7 @@ public static class SyncRepository
         var cmd = db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = sql;
         foreach (var (key, value) in values) cmd.Parameters.AddWithValue(key, value ?? DBNull.Value); return cmd;
     }
-    public static void Initialize(SqliteConnection db) { using var cmd = Command(db, null, Schema); cmd.ExecuteNonQuery(); }
+    public static void Initialize(SqliteConnection db) { using var cmd = Command(db, null, Schema + DavSql.Schema); cmd.ExecuteNonQuery(); }
     public static string? Meta(SqliteConnection db, SqliteTransaction? tx, string key)
     { using var cmd = Command(db, tx, "SELECT value FROM lan_meta WHERE key=$k", ("$k", key)); return cmd.ExecuteScalar() as string; }
     public static void Meta(SqliteConnection db, SqliteTransaction? tx, string key, string value)
@@ -127,9 +127,10 @@ public static class SyncRepository
     public static HashSet<string> PinnedImages(SqliteConnection db)
     {
         var peers = new List<string>(); using (var cmd = Command(db, null, "SELECT id FROM lan_peers")) using (var r = cmd.ExecuteReader()) while (r.Read()) peers.Add(r.GetString(0));
-        if (peers.Count == 0) return [];
+        var davPins = DavSql.Pins(db);
+        if (peers.Count == 0) return davPins;
         var acks = peers.Select(id => Protocol.Decode<HashSet<string>>(Meta(db, null, "payload-ack:" + id) ?? "[]")).ToList();
-        var result = new HashSet<string>();
+        var result = davPins;
         using var query = Command(db, null, "SELECT upsert_json FROM lan_lives WHERE content LIKE 'image:%' AND deleted=0 AND upsert_json IS NOT NULL");
         using var rows = query.ExecuteReader();
         while (rows.Read()) { var asset = Protocol.Decode<Change>(rows.GetString(0)); if (acks.Count == 0 || acks.Any(a => !a.Contains(asset.PayloadHash!))) result.Add(asset.PayloadHash!); }

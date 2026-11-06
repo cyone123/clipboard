@@ -1,6 +1,6 @@
 namespace Clip.Lan;
 
-public interface ISyncReplica
+public interface ISyncStore
 {
     Dictionary<string, long> Cursors();
     List<Change> Changes(Dictionary<string, long> cursors);
@@ -8,6 +8,9 @@ public interface ISyncReplica
     byte[]? ReadPayload(string hash, long offset, int count);
     void StoreText(string hash, byte[] bytes);
     List<Change> MissingPayloads();
+}
+public interface ISyncReplica : ISyncStore
+{
     List<TrustedPeer> Peers();
     void SavePeer(TrustedPeer peer);
     void RemovePeer(string id);

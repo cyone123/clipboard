@@ -12,6 +12,7 @@
     <Compile Include="../../apps/windows/Clipboard.App/Application/BoundedLruCache.cs" Link="BoundedLruCache.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.cs" Link="HistoryRepository.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.Lan.cs" Link="HistoryRepository.Lan.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.WebDav.cs" Link="HistoryRepository.WebDav.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/ImageStore.cs" Link="ImageStore.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Platform/DibCodec.cs" Link="DibCodec.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Platform/PasteInput.cs" Link="PasteInput.cs"/>

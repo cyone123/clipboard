@@ -73,6 +73,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
                 """;
             command.ExecuteNonQuery(); tx.Commit();
         }
+        command.Transaction = null; command.CommandText = "PRAGMA user_version=6"; command.ExecuteNonQuery();
     }
     private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();

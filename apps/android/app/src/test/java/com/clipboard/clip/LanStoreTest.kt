@@ -37,9 +37,9 @@ class LanStoreTest {
             old.execSQL("INSERT INTO queue_entries SELECT 'legacy-entry',0,items.* FROM items")
             old.version = 3
         }
-        val upgraded = Room.databaseBuilder(context, ClipDatabase::class.java, name).addMigrations(LanStore.migration).allowMainThreadQueries().build()
+        val upgraded = Room.databaseBuilder(context, ClipDatabase::class.java, name).addMigrations(LanStore.migration, com.clipboard.clip.sync.DavStore.migration).allowMainThreadQueries().build()
         try {
-            assertEquals(4, upgraded.openHelper.writableDatabase.version)
+            assertEquals(5, upgraded.openHelper.writableDatabase.version)
             assertEquals("a".repeat(32), upgraded.settings().get("deviceId"))
             assertTrue(upgraded.history().item("legacy")!!.favorite)
             assertEquals("legacy", upgraded.history().item("legacy")!!.text)

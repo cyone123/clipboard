@@ -1,6 +1,13 @@
 using Clip.Lan;
 using System.Security.Cryptography;
 
+if (args.Length == 2 && args[0] == "--dav-server")
+{
+    await using var dav = new DavTestServer(); await dav.Start();
+    File.WriteAllText(args[1], Protocol.Encode(new { root=dav.Root, certificate=Convert.ToBase64String(dav.Certificate.RawData) }));
+    await Task.Delay(TimeSpan.FromMinutes(10)); return;
+}
+
 if (args.Length == 2 && args[0] == "--interop-server")
 {
     using var id = new DeviceIdentity(Protocol.Id(), "isolated interop server", ECDsa.Create(ECCurve.NamedCurves.nistP256));
@@ -56,4 +63,5 @@ await EndpointChecks.Run(Check);
 await BlobChecks.Run(Check);
 RealtimeChecks.Run(Check);
 LanSettingsChecks.Run(Check);
+await DavChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

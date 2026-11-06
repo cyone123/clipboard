@@ -303,6 +303,8 @@ Android 使用 `ClipboardManager` 获取 `ClipData`，识别 `ClipData.Item` 中
 
 ### 6.3 WebDAV 通道
 
+2026-11-07实施细化见 [P5计划](webdav-p5-development-plan.md)：默认手动、可选5分钟前台同步（Windows驻留运行可执行）；每上传设备独立批次日志保留原事件身份；本轮不做E2EE与云端自动回收。原建议布局以冻结的WebDAV v1协议为准。
+
 不使用所有设备共同覆盖的单个 `history.json`。建议每设备单写者的追加式目录，避免多设备同时修改同一对象：
 
 ```text

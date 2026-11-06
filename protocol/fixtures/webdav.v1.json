@@ -1,0 +1,142 @@
+[
+  {
+    "name": "valid batch",
+    "valid": true,
+    "batch": {
+      "protocolVersion": 1,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "payloadAvailable": true,
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown version",
+    "valid": false,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "payloadAvailable": true,
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "zero batch",
+    "valid": false,
+    "batch": {
+      "protocolVersion": 1,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 0,
+      "records": [
+        {
+          "payloadAvailable": true,
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "bad writer",
+    "valid": false,
+    "batch": {
+      "protocolVersion": 1,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "../bad",
+      "seq": 1,
+      "records": [
+        {
+          "payloadAvailable": true,
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ]
+    }
+  }
+]

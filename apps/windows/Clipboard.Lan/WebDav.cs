@@ -1,0 +1,124 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace Clip.Lan;
+
+public sealed record DavRecord(Change Event, bool PayloadAvailable);
+public sealed record DavBatch(int ProtocolVersion, string RepositoryId, string WriterId, long Seq, List<DavRecord> Records)
+{
+    public void Validate()
+    {
+        Protocol.Require(ProtocolVersion == 1 && Protocol.ValidId(RepositoryId) && Protocol.ValidId(WriterId) && Seq is > 0 and <= 9007199254740991 && Records.Count is > 0 and <= 64);
+        foreach (var record in Records) record.Event.Validate();
+        Protocol.Require(Protocol.Utf8(Protocol.Encode(this)).Length <= 262144);
+    }
+    public string Path => $"streams/{WriterId}/batches/{(Seq - 1) / 256}/{Seq}.json";
+}
+public sealed record DavLibrary(int ProtocolVersion, string RepositoryId);
+public sealed record DavHead(int ProtocolVersion, string RepositoryId, string WriterId, long Seq);
+public sealed class DavException(int status, TimeSpan? retry = null) : IOException($"WebDAV HTTP {status}")
+{ public int Status { get; } = status; public TimeSpan? Retry { get; } = retry; }
+
+public sealed class WebDavTransport : IDisposable
+{
+    private readonly HttpClient http;
+    public Uri Root { get; }
+    public Func<CancellationToken, Task>? BeforeRequest { get; set; }
+    public WebDavTransport(string root, string user, string password, HttpMessageHandler? handler = null)
+    {
+        Root = new Uri(root.TrimEnd('/') + "/");
+        Protocol.Require(Root.Scheme == "https" && Root.UserInfo == "" && Root.Query == "" && Root.Fragment == "");
+        http = new(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + password)));
+    }
+    public Uri Resolve(string path)
+    {
+        Protocol.Require(!path.Contains('\\') && !path.Split('/').Any(p => p is "." or "..") && !path.Contains('%') && !path.Contains(':') && !path.StartsWith('/'));
+        var uri = new Uri(Root, path); Protocol.Require(Root.IsBaseOf(uri)); return uri;
+    }
+    public async Task<byte[]?> Request(string method, string path, byte[]? data = null, Dictionary<string, string>? headers = null, int limit = 262144, CancellationToken token = default)
+        => await Send(method, Resolve(path), data, headers, limit, token);
+    private async Task<byte[]?> Send(string method, Uri uri, byte[]? data, Dictionary<string, string>? headers, int limit, CancellationToken token)
+    {
+        if (BeforeRequest is not null) await BeforeRequest(token);
+        using var request = new HttpRequestMessage(new HttpMethod(method), uri);
+        if (data is not null) request.Content = new ByteArrayContent(data);
+        if (headers is not null) foreach (var (key, value) in headers) request.Headers.TryAddWithoutValidation(key, value);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        if (response.StatusCode == HttpStatusCode.NotFound && method == "GET") return null;
+        if (!response.IsSuccessStatusCode) throw new DavException((int)response.StatusCode, response.Headers.RetryAfter?.Delta ?? (response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow));
+        if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("WebDAV response too large");
+        using var output = new MemoryStream(); await using var stream = await response.Content.ReadAsStreamAsync(token);
+        var buffer = new byte[65536]; int read;
+        while ((read = await stream.ReadAsync(buffer, token)) > 0) { Protocol.Require(output.Length + read <= limit); output.Write(buffer, 0, read); }
+        return output.ToArray();
+    }
+    private readonly HashSet<string> collections = [];
+    public async Task InitializeRoot(CancellationToken token)
+    {
+        var path = Root.GetLeftPart(UriPartial.Authority) + "/";
+        foreach (var segment in Root.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            path += segment + "/";
+            try { await Send("MKCOL", new Uri(path), null, null, 262144, token); }
+            catch (DavException e) when (e.Status == 405) { await Send("PROPFIND", new Uri(path), null, new() { ["Depth"] = "0" }, 1048576, token); }
+        }
+    }
+    public async Task Ensure(string directory, CancellationToken token)
+    {
+        var path = "";
+        foreach (var part in directory.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            path += part + "/";
+            if (collections.Contains(path)) continue;
+            try { await Request("MKCOL", path, token: token); }
+            catch (DavException e) when (e.Status == 405) { await Request("PROPFIND", path, headers: new() { ["Depth"] = "0" }, limit: 1048576, token: token); }
+            collections.Add(path);
+        }
+    }
+    public async Task Publish(string path, byte[] bytes, bool replace, CancellationToken token)
+    {
+        var existing = replace ? null : await Request("GET", path, limit: bytes.Length + 1, token: token);
+        if (existing is not null) { Protocol.Require(existing.AsSpan().SequenceEqual(bytes)); return; }
+        await Ensure(path[..path.LastIndexOf('/')], token);
+        var temp = path + "." + Protocol.Id() + ".tmp";
+        try
+        {
+            await Request("PUT", temp, bytes, token: token);
+            var check = await Request("GET", temp, limit: bytes.Length + 1, token: token); Protocol.Require(check is not null && check.AsSpan().SequenceEqual(bytes));
+            try { await Request("MOVE", temp, headers: new() { ["Destination"] = Resolve(path).AbsoluteUri, ["Overwrite"] = replace ? "T" : "F" }, token: token); }
+            catch (DavException e) when (!replace && e.Status is 412 or 409)
+            { check = await Request("GET", path, limit: bytes.Length + 1, token: token); Protocol.Require(check is not null && check.AsSpan().SequenceEqual(bytes)); }
+            check = await Request("GET", path, limit: bytes.Length + 1, token: token); Protocol.Require(check is not null && check.AsSpan().SequenceEqual(bytes));
+        }
+        finally { if (!token.IsCancellationRequested) try { await Request("DELETE", temp, token: token); } catch (DavException e) when (e.Status == 404) { } }
+    }
+    public async Task<string[]> Writers(CancellationToken token)
+    {
+        var body = await Request("PROPFIND", "streams/", headers: new() { ["Depth"] = "1" }, limit: 1048576, token: token);
+        using var reader = XmlReader.Create(new MemoryStream(body!), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1048576 });
+        var doc = XDocument.Load(reader); XNamespace dav = "DAV:";
+        var result = new List<string>(); var parent = Resolve("streams/");
+        foreach (var row in doc.Descendants(dav + "response"))
+        {
+            var href = row.Element(dav + "href")?.Value ?? throw new InvalidDataException(); var uri = new Uri(Root, href);
+            Protocol.Require(uri.Scheme == Root.Scheme && uri.Authority == Root.Authority && Root.IsBaseOf(uri));
+            if (uri.AbsolutePath.TrimEnd('/') == parent.AbsolutePath.TrimEnd('/')) continue;
+            Protocol.Require(parent.IsBaseOf(uri)); var id = Uri.UnescapeDataString(parent.MakeRelativeUri(uri).ToString()).TrimEnd('/');
+            Protocol.Require(Protocol.ValidId(id) && row.Descendants(dav + "collection").Any());
+            var states = row.Descendants(dav + "status").Select(s => s.Value).ToArray(); Protocol.Require(states.Length == 0 || states.All(s => s.Contains(" 200 ")));
+            result.Add(id); Protocol.Require(result.Count <= 256);
+        }
+        return result.Distinct().ToArray();
+    }
+    public async Task Probe(CancellationToken token)
+    {
+        await InitializeRoot(token); await Ensure(".probe", token); var path = ".probe/" + Protocol.Id();
+        try { await Publish(path, Protocol.Utf8("Clip WebDAV probe"), false, token); }
+        finally { if (!token.IsCancellationRequested) await Request("DELETE", path, token: token); }
+    }
+    public void Dispose() => http.Dispose();
+}

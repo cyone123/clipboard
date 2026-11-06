@@ -15,6 +15,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class) @Config(sdk=[34])
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class DavEngineTest {
     @Test fun realTlsTwoAndroidStoresConverge()= runBlocking {
         val fixture=System.getProperty("clip.davFixture"); assumeTrue("Run Test-WebDav.ps1",!fixture.isNullOrEmpty())
@@ -40,6 +41,19 @@ class DavEngineTest {
                 ra.delete(listOf(item.id)); ea.run(); eb.run(); assertEquals(2,b.history().activeCount())
                 ra.saveText("Android cloud 跨语言\r\n"); ea.run(); eb.run(); assertEquals(3,b.history().activeCount())
                 assertEquals(0,b.queue().count()); assertEquals(ra.lan.changes(JSONObject()).length(),rb.lan.changes(JSONObject()).length())
+                val blobs=PrivateBlobStore(RuntimeEnvironment.getApplication())
+                val imageReader: (JSONObject)->ByteArray? = { asset -> if(asset.getString("contentId").startsWith("text:")) ra.lan.text(asset.getString("payloadHash")) else blobs.file(asset.getString("payloadHash"),asset.getString("mime")).takeIf { it.isFile }?.readBytes() }
+                val images=WebDavEngine(DavStore(ra.lan),ta,"p","1".repeat(32),imageReader)
+                images.materialized={asset->a.history().live(asset.getString("contentId"))?.state=="active"}
+                eb.installImage={asset,file->rb.lan.installImage(asset,blobs.importLanFile(file,25L*1024*1024))}
+                eb.materialized={asset->b.history().live(asset.getString("contentId"))?.state=="active"}
+                for(name in listOf("transparent.png","rotated.jpg","static.webp")) {
+                    val raw=requireNotNull(javaClass.getResourceAsStream("/images/$name")).use { it.readBytes() }
+                    val file=java.io.File.createTempFile("dav-image",".tmp",RuntimeEnvironment.getApplication().cacheDir).apply { writeBytes(raw) }
+                    val image=blobs.importLanFile(file,25L*1024*1024); ra.saveImage(image); images.run(); eb.run()
+                    val remote=requireNotNull(b.history().live("image:"+image.hash)); assertEquals(image.mime,remote.mime)
+                    assertArrayEquals(raw,blobs.file(remote.blobId!!,remote.mime!!).readBytes()); file.delete()
+                }
             } }
         } finally { a.close(); b.close() }
     }

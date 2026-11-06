@@ -69,4 +69,5 @@ LanSettingsChecks.Run(Check);
 await DavChecks.Run(Check);
 await DavStoreChecks.Run(Check);
 await DavEngineChecks.Run(Check);
+await DavBlobChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

@@ -10,6 +10,10 @@ class WebDavEngine(private val db: DavStore,private val transport: WebDavTranspo
     private val read: (JSONObject)->ByteArray?) {
     var progress: (String)->Unit = {}
     var missing=0; private set
+    var imageLimit=25L*1024*1024
+    var directory=java.io.File(System.getProperty("java.io.tmpdir"),"ClipDav/$profile/$writer")
+    var installImage: (suspend (JSONObject,java.io.File)->Unit)?=null
+    var materialized: suspend (JSONObject)->Boolean = { asset -> if(asset.getString("contentId").startsWith("text:")) db.store.text(asset.getString("payloadHash"))!=null else false }
     private fun get(key: String)=db.get(profile,key)
     private suspend fun set(vararg pairs: Pair<String,String>)=db.write(profile,mapOf(*pairs))
     private fun json(bytes: ByteArray)=LanProtocol.objectFrom(LanProtocol.strictText(bytes))
@@ -63,18 +67,30 @@ class WebDavEngine(private val db: DavStore,private val transport: WebDavTranspo
             transport.publish("streams/$writer/head.json",h.toString().toByteArray(),true)
             context.ensureActive(); published=seq; remote=seq; set("position" to end.toString(),"published" to seq.toString(),"pending" to "","pending-end" to "")
         }
+        var repair=0L
+        while(true) { val entries=db.events(repair); if(entries.isEmpty()) break
+            for((_,event) in entries) if(event.getString("kind")=="upsert" && get("ack:"+event.getString("payloadHash"))!="true") upload(event)
+            repair=entries.last().first }
         for(asset in db.store.pending()) {
-            context.ensureActive(); if(!asset.getString("contentId").startsWith("text:") || db.store.text(asset.getString("payloadHash"))!=null) continue
-            val bytes=transport.request("GET",blob(asset.getString("payloadHash")),limit=LanProtocol.TEXT_LIMIT)
-            if(bytes==null) { missing++; continue }
-            require(bytes.size.toLong()==asset.getLong("byteSize") && LanProtocol.hash(bytes)==asset.getString("payloadHash"))
-            context.ensureActive(); db.store.storeText(asset.getString("payloadHash"),bytes)
+            context.ensureActive(); if(materialized(asset)) continue
+            try {
+                if(asset.getString("contentId").startsWith("image:")) require(asset.getLong("byteSize")<=imageLimit && asset.getLong("width")*asset.getLong("height")<=com.clipboard.clip.data.MAX_IMAGE_PIXELS && installImage!=null)
+                val ready=DavDownload.run(transport,asset,directory) { file ->
+                    context.ensureActive()
+                    if(asset.getString("contentId").startsWith("text:")) db.store.storeText(asset.getString("payloadHash"),file.readBytes())
+                    else requireNotNull(installImage).invoke(asset,file)
+                }
+                if(!ready) missing++
+            } catch(e: IllegalArgumentException) { missing++ }
+              catch(e: com.clipboard.clip.domain.UserFacingException) { missing++ }
+              catch(e: java.io.IOException) { if(e is DavException) throw e; missing++ }
         }
         require(brokenStreams==0) { "Cloud journal incomplete" }
         set("last-success" to System.currentTimeMillis().toString())
     }
     private suspend fun upload(asset: JSONObject): Boolean {
-        if(asset.getString("kind")!="upsert" || !asset.getString("contentId").startsWith("text:")) return false
+        if(asset.getString("kind")!="upsert" || asset.getString("contentId").startsWith("image:") && asset.getLong("byteSize")>imageLimit) return false
+        if(get("ack:"+asset.getString("payloadHash"))=="true") return true
         val bytes=read(asset) ?: return false; val hash=asset.getString("payloadHash")
         require(bytes.size.toLong()==asset.getLong("byteSize") && LanProtocol.hash(bytes)==hash)
         transport.publish(blob(hash),bytes); set("ack:$hash" to "true"); return true

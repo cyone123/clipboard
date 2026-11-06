@@ -5,6 +5,9 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
 {
     public Action<string>? Progress { get; set; }
     public int Missing { get; private set; }
+    public long ImageLimit { get; set; }=25L*1024*1024;
+    public string DownloadDirectory { get; set; }=Path.Combine(Path.GetTempPath(),"ClipDav",profile,writer);
+    public Func<Change,string,CancellationToken,Task>? InstallImage { get; set; }
     private string? Get(string key)=>store.DavGet(profile,key);
     private void Set(params (string Key,string Value)[] pairs)=>store.DavWrite(profile,pairs.ToDictionary(p=>p.Key,p=>p.Value));
     private static string Blob(string hash)=>$"blobs/{hash[..2]}/{hash}";
@@ -74,20 +77,34 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
             token.ThrowIfCancellationRequested(); published=batch.Seq;
             Set(("position",Protocol.Number(end)),("published",Protocol.Number(published)),("pending",""),("pending-end",""));
         }
-        foreach(var asset in store.MissingPayloads())
+        long repair=0;
+        while(true) { var entries=store.DavEvents(repair); if(entries.Count==0) break;
+            foreach(var entry in entries) if(entry.Event.Kind=="upsert" && Get("ack:"+entry.Event.PayloadHash)!="true") await UploadBody(entry.Event,token);
+            repair=entries[^1].Position; }
+        var failed=new HashSet<string>();
+        while(true)
         {
-            if(!asset.ContentId.StartsWith("text:")) { Missing++; continue; }
-            var bytes=await transport.Request("GET",Blob(asset.PayloadHash!),limit:Protocol.TextLimit,token:token);
-            if(bytes is null) { Missing++; continue; }
-            Protocol.Require(bytes.Length==asset.ByteSize && Protocol.Hash(bytes)==asset.PayloadHash);
-            token.ThrowIfCancellationRequested(); store.StoreText(asset.PayloadHash!,bytes);
+            var pending=store.DavMissing().Where(a=>!failed.Contains(a.PayloadHash!)).ToArray(); if(pending.Length==0) break;
+            foreach(var asset in pending) {
+                try {
+                    if(asset.ContentId.StartsWith("image:")) Protocol.Require(asset.ByteSize<=ImageLimit && InstallImage is not null);
+                    var ready=await DavDownload.Run(transport,asset,DownloadDirectory,async path=> {
+                        token.ThrowIfCancellationRequested();
+                        if(asset.ContentId.StartsWith("text:")) store.StoreText(asset.PayloadHash!,await File.ReadAllBytesAsync(path,token));
+                        else await InstallImage!(asset,path,token);
+                    },token);
+                    if(!ready) failed.Add(asset.PayloadHash!);
+                } catch(Exception e) when(e is InvalidDataException or IOException && e is not DavException) { failed.Add(asset.PayloadHash!); }
+            }
         }
+        Missing=failed.Count;
         Protocol.Require(brokenStreams==0);
         Set(("last-success",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString()));
     }
     private async Task<bool> UploadBody(Change asset,CancellationToken token)
     {
-        if(asset.Kind!="upsert" || !asset.ContentId.StartsWith("text:")) return false;
+        if(asset.Kind!="upsert" || asset.ContentId.StartsWith("image:") && asset.ByteSize>ImageLimit) return false;
+        if(Get("ack:"+asset.PayloadHash)=="true") return true;
         var bytes=store.ReadPayload(asset.PayloadHash!,0,Protocol.ChunkSize); if(bytes is null) return false;
         using var output=new MemoryStream(); output.Write(bytes);
         while(output.Length<asset.ByteSize) { bytes=store.ReadPayload(asset.PayloadHash!,output.Length,(int)Math.Min(Protocol.ChunkSize,asset.ByteSize-output.Length)); if(bytes is null || bytes.Length==0) return false; output.Write(bytes); }

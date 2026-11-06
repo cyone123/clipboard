@@ -27,6 +27,8 @@ public sealed class WebDavTransport : IDisposable
     private readonly HttpClient http;
     public Uri Root { get; }
     public Func<CancellationToken, Task>? BeforeRequest { get; set; }
+    public int LastStatus { get; private set; }
+    public string? LastRange { get; private set; }
     public WebDavTransport(string root, string user, string password, HttpMessageHandler? handler = null)
     {
         Root = new Uri(root.TrimEnd('/') + "/");
@@ -48,6 +50,7 @@ public sealed class WebDavTransport : IDisposable
         if (data is not null) request.Content = new ByteArrayContent(data);
         if (headers is not null) foreach (var (key, value) in headers) request.Headers.TryAddWithoutValidation(key, value);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        LastStatus=(int)response.StatusCode; LastRange=response.Content.Headers.ContentRange?.ToString();
         if (response.StatusCode == HttpStatusCode.NotFound && method == "GET") return null;
         if (!response.IsSuccessStatusCode) throw new DavException((int)response.StatusCode, response.Headers.RetryAfter?.Delta ?? (response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow));
         if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("WebDAV response too large");

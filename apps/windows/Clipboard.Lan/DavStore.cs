@@ -9,6 +9,7 @@ public interface IDavStore : ISyncStore
     void DavWrite(string profile, Dictionary<string,string> values);
     List<DavEntry> DavEvents(long after);
     void DavReceive(string profile, DavBatch batch);
+    List<Change> DavMissing() => MissingPayloads();
 }
 public static class DavSql
 {

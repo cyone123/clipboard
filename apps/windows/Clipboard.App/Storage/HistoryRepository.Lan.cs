@@ -101,7 +101,9 @@ internal sealed partial class HistoryRepository : ISyncReplica
               """, ("$hash", image.Hash), ("$mime", image.Mime), ("$bytes", image.Bytes), ("$path", "blobs/" + image.Hash), ("$asset", asset.Lifecycles[0]), ("$w", image.Width), ("$h", image.Height), ("$repr", asset.Representation), ("$c", asset.ContentId)); metadata.ExecuteNonQuery(); tx.Commit();
         }
     }
-    public List<Change> MissingPayloads()
+    public List<Change> MissingPayloads() => Missing(64);
+    public List<Change> DavMissing() => Missing(int.MaxValue);
+    private List<Change> Missing(int limit)
     {
         lock (gate)
         {
@@ -112,7 +114,7 @@ internal sealed partial class HistoryRepository : ISyncReplica
             {
                 var asset = SyncRepository.Project(db, null, content)!.Asset;
                 if (ReadPayload(asset.PayloadHash!, 0, 1) is null || content.StartsWith("image:") && ActiveLanItem(content) is null) result.Add(asset);
-                if (result.Count == 64) break;
+                if (result.Count == limit) break;
             }
             return result;
         }

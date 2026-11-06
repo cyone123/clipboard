@@ -26,6 +26,8 @@ class WebDavTransport(root: String, user: String, password: String, builder: OkH
     private val auth = Credentials.basic(user, password, Charsets.UTF_8)
     private val client = builder.followRedirects(false).followSslRedirects(false).callTimeout(60, TimeUnit.SECONDS).build()
     var beforeRequest: () -> Unit = {}
+    var lastStatus=0; private set
+    var lastRange: String?=null; private set
     init { require(this.root.isHttps && this.root.username.isEmpty() && this.root.password.isEmpty() && this.root.query == null && this.root.fragment == null) }
     fun resolve(path: String): HttpUrl {
         require(!path.startsWith('/') && !path.contains(':') && !path.contains('%') && !path.contains('\\') && path.split('/').none { it == "." || it == ".." })
@@ -40,6 +42,7 @@ class WebDavTransport(root: String, user: String, password: String, builder: OkH
         headers.forEach { (k,v) -> request.header(k,v) }
         request.method(method, if (bytes != null) bytes.toRequestBody() else if (method in listOf("PUT", "PROPFIND", "MKCOL", "MOVE")) ByteArray(0).toRequestBody() else null)
         return client.newCall(request.build()).execute().use { response ->
+            lastStatus=response.code; lastRange=response.header("Content-Range")
             if (response.code == 404 && method == "GET") return@use null
             if (!response.isSuccessful) throw DavException(response.code, response.header("Retry-After")?.toLongOrNull())
             val body = requireNotNull(response.body); require(body.contentLength() <= limit)

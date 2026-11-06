@@ -8,6 +8,7 @@ public sealed class BlobTransfer
     private readonly SemaphoreSlim serial = new(1, 1);
     public BlobTransfer(string directory) { root = directory; Directory.CreateDirectory(root); }
     private string PathFor(Change asset) { asset.Validate(); Protocol.Require(asset.Kind == "upsert"); return Path.Combine(root, asset.PayloadHash! + ".part"); }
+    public void Reset(Change asset) => File.Delete(PathFor(asset));
     public long Offset(Change asset)
     {
         var path = PathFor(asset); if (!File.Exists(path)) return 0;

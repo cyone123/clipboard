@@ -39,11 +39,23 @@
             <ToggleButton x:Name="FavoritesTab" Content="收藏" Click="FavoritesTab_Click" />
             <ToggleButton x:Name="QueueTab" Content="队列" Click="QueueTab_Click" />
           </StackPanel>
-          <ComboBox x:Name="TypeFilter" Grid.Column="1" SelectedIndex="0" SelectionChanged="Filter_Changed" MinWidth="100" AutomationProperties.Name="内容类型">
-            <ComboBoxItem Content="全部类型" Tag="" />
-            <ComboBoxItem Content="文本" Tag="text" />
-            <ComboBoxItem Content="图片" Tag="image" />
-          </ComboBox>
+          <Button x:Name="FilterButton" Grid.Column="1" Content="筛选" AutomationProperties.Name="筛选历史和收藏">
+            <Button.Flyout>
+              <Flyout Placement="BottomEdgeAlignedRight">
+                <StackPanel Width="260" Spacing="12">
+                  <TextBlock Text="筛选" FontSize="16" FontWeight="SemiBold" />
+                  <ComboBox x:Name="TypeFilter" Header="内容类型" SelectedIndex="0" SelectionChanged="Filter_Changed" HorizontalAlignment="Stretch" AutomationProperties.Name="内容类型">
+                    <ComboBoxItem Content="全部类型" Tag="" />
+                    <ComboBoxItem Content="文本" Tag="text" />
+                    <ComboBoxItem Content="图片" Tag="image" />
+                  </ComboBox>
+                  <CalendarDatePicker x:Name="StartDateFilter" Header="起始日期（最近复制时间）" PlaceholderText="不限日期" DateChanged="StartDateFilter_Changed" HorizontalAlignment="Stretch" AutomationProperties.Name="筛选起始日期" />
+                  <CheckBox x:Name="HideFavoritesFilter" Content="不看已收藏" Click="HideFavoritesFilter_Click" />
+                  <Button Content="重置筛选" Click="ResetFilters_Click" HorizontalAlignment="Stretch" />
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
         </Grid>
         <InfoBar x:Name="Notice" Grid.Row="2" IsOpen="False" Severity="Informational" IsClosable="True" />
         <Grid x:Name="HistoryContent" Grid.Row="3">

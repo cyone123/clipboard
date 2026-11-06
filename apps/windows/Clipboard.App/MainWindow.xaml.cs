@@ -91,12 +91,14 @@ public sealed partial class MainWindow : Window
         var query = SearchBox.Text;
         var kind = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
         var onlyFavorites = favorites;
+        var since = FilterStartMilliseconds;
+        var hideFavorites = HideFavoritesFilter.IsChecked == true && !onlyFavorites;
         var offset = append ? nextOffset : preserveRows ? Math.Max(0, nextOffset - rows.Count) : 0;
         var limit = preserveRows ? Math.Max(PageSize, rows.Count) : PageSize;
         LoadMoreButton.IsEnabled = false;
         try
         {
-            var items = await Task.Run(() => service.Repository.SearchSummaries(query, kind, onlyFavorites, limit, offset));
+            var items = await Task.Run(() => service.Repository.SearchSummaries(query, kind, onlyFavorites, limit, offset, since, hideFavorites));
             if (version != searchVersion) return;
             var selectedIds = SelectedItems.Select(i => i.Id).ToHashSet();
             if (preserveRows && !append) ReconcileHistoryRows(items);
@@ -121,9 +123,9 @@ public sealed partial class MainWindow : Window
             UpdateSelectionActions();
             LoadMoreButton.Visibility = items.Count == limit ? Visibility.Visible : Visibility.Collapsed;
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            var filtered = query.Length > 0 || kind.Length > 0;
+            var filtered = query.Length > 0 || kind.Length > 0 || since.HasValue || hideFavorites;
             EmptyTitle.Text = filtered ? "未找到匹配内容" : onlyFavorites ? "暂无收藏内容" : "暂无历史记录";
-            EmptyDescription.Text = filtered ? "请调整搜索关键词或内容类型。"
+            EmptyDescription.Text = filtered ? "请调整搜索关键词或筛选条件。"
                 : onlyFavorites ? "可通过记录的更多操作菜单添加收藏。"
                 : service.Paused ? "捕获已暂停，可在设置中恢复。"
                 : "复制的文本和图片将自动保存到历史记录。";
@@ -299,7 +301,7 @@ public sealed partial class MainWindow : Window
         var version = ++searchVersion; await Task.Delay(100);
         if (version == searchVersion) await RefreshAsync();
     }
-    private async void Filter_Changed(object sender, SelectionChangedEventArgs e) { if (ready) await RefreshAsync(); }
+    private async void Filter_Changed(object sender, SelectionChangedEventArgs e) { if (ready) await ApplyFiltersAsync(); }
     private async void HistoryTab_Click(object sender, RoutedEventArgs e) { favorites = false; SetQueueVisible(false); await RefreshAsync(); }
     private async void FavoritesTab_Click(object sender, RoutedEventArgs e) { favorites = true; SetQueueVisible(false); await RefreshAsync(); }
     private async void History_Tapped(object sender, TappedRoutedEventArgs e)
@@ -576,6 +578,7 @@ public sealed partial class MainWindow : Window
         await CheckQueueLifecycleAsync();
         await CheckMultiSelectionAsync();
         await CheckHistoryRemovalAsync();
+        await CheckFiltersAsync();
         await CheckThumbnailPresenterAsync();
     }
     private async Task CheckHistoryRemovalAsync()

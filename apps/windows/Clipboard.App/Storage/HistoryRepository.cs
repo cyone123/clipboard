@@ -132,7 +132,8 @@ internal sealed partial class HistoryRepository : IHistoryRepository
         }
     }
     private static HistoryItem Read(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetString(10), r.GetInt64(11), r.GetInt64(12), r.GetBoolean(13));
-    internal IReadOnlyList<HistorySummary> SearchSummaries(string query = "", string kind = "", bool favorites = false, int limit = 100, int offset = 0)
+    internal IReadOnlyList<HistorySummary> SearchSummaries(string query = "", string kind = "", bool favorites = false, int limit = 100, int offset = 0,
+        long? since = null, bool hideFavorites = false)
     {
         lock (gate)
         {
@@ -144,10 +145,14 @@ internal sealed partial class HistoryRepository : IHistoryRepository
                 FROM items WHERE state='active'
                     AND ($query='' OR instr(lower(coalesce(text,'')),lower($query))>0)
                     AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1)
+                    AND ($since IS NULL OR last_at >= $since)
+                    AND ($hideFavorite=0 OR favorite=0)
                 ORDER BY last_at DESC,id DESC LIMIT $limit OFFSET $offset
                 """;
             cmd.Parameters.AddWithValue("$query", query); cmd.Parameters.AddWithValue("$kind", kind);
             cmd.Parameters.AddWithValue("$favorite", favorites ? 1 : 0);
+            cmd.Parameters.AddWithValue("$since", (object?)since ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$hideFavorite", hideFavorites && !favorites ? 1 : 0);
             cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000)); cmd.Parameters.AddWithValue("$offset", Math.Max(0, offset));
             using var r = cmd.ExecuteReader(); var results = new List<HistorySummary>();
             while (r.Read()) results.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3),

@@ -30,7 +30,9 @@ public sealed partial class MainWindow
         QueueTab.IsChecked = visible;
         HistoryContent.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
         QueueContent.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        SearchBox.Visibility = TypeFilter.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        SearchBox.Visibility = FilterButton.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        HideFavoritesFilter.Visibility = favorites ? Visibility.Collapsed : Visibility.Visible;
+        UpdateFilterIndicator();
         MultiSelectButton.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
         if (visible) { thumbnails.Reset(clearCache: false); rows.Clear(); }
     }

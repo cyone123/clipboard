@@ -1,0 +1,46 @@
+package com.clipboard.clip
+
+import androidx.room.Room
+import com.clipboard.clip.data.*
+import com.clipboard.clip.sync.*
+import com.clipboard.clip.lan.LanProtocol
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class) @Config(sdk=[34])
+class DavEngineTest {
+    @Test fun realTlsTwoAndroidStoresConverge()= runBlocking {
+        val fixture=System.getProperty("clip.davFixture"); assumeTrue("Run Test-WebDav.ps1",!fixture.isNullOrEmpty())
+        val config=JSONObject(java.io.File(requireNotNull(fixture)).readText())
+        val certificate=java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(java.util.Base64.getDecoder().decode(config.getString("certificate")).inputStream())
+        val keys=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply { load(null); setCertificateEntry("test-root",certificate) }
+        val factory=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(keys) }
+        val trust=factory.trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().single()
+        fun builder(): okhttp3.OkHttpClient.Builder { val ssl=javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null,arrayOf(trust),null) }; return okhttp3.OkHttpClient.Builder().sslSocketFactory(ssl.socketFactory,trust) }
+        val a=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),ClipDatabase::class.java).allowMainThreadQueries().build()
+        val b=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),ClipDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val ra=LocalHistoryRepository(a); val rb=LocalHistoryRepository(b); ra.lan.enable("1".repeat(32)); rb.lan.enable("2".repeat(32))
+            val item=ra.saveText("Android cloud 跨语言\r\n"); rb.saveText("second cloud")
+            WebDavTransport(config.getString("root"),"test","secret",builder()).use { ta -> WebDavTransport(config.getString("root"),"test","secret",builder()).use { tb ->
+                ta.probe()
+                val ea=WebDavEngine(DavStore(ra.lan),ta,"p","1".repeat(32)) { ra.lan.text(it.getString("payloadHash")) }
+                val eb=WebDavEngine(DavStore(rb.lan),tb,"p","2".repeat(32)) { rb.lan.text(it.getString("payloadHash")) }
+                ea.run(); eb.run(); ea.run()
+                assertEquals(3,a.history().activeCount()); assertEquals(3,b.history().activeCount())
+                assertTrue(b.history().activeCount()==3 && rb.lan.text(LanProtocol.hash("dotnet cloud 跨语言\r\n".toByteArray()))!!.contentEquals("dotnet cloud 跨语言\r\n".toByteArray()))
+                ra.favorite(listOf(item.id),true); ea.run(); eb.run(); assertTrue(b.history().live(item.contentId)!!.favorite)
+                ra.delete(listOf(item.id)); ea.run(); eb.run(); assertEquals(2,b.history().activeCount())
+                ra.saveText("Android cloud 跨语言\r\n"); ea.run(); eb.run(); assertEquals(3,b.history().activeCount())
+                assertEquals(0,b.queue().count()); assertEquals(ra.lan.changes(JSONObject()).length(),rb.lan.changes(JSONObject()).length())
+            } }
+        } finally { a.close(); b.close() }
+    }
+}

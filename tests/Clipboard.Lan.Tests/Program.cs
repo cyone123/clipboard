@@ -4,6 +4,9 @@ using System.Security.Cryptography;
 if (args.Length == 2 && args[0] == "--dav-server")
 {
     await using var dav = new DavTestServer(); await dav.Start();
+    using var seed = new TestReplica(new string('3',32)); seed.Copy("dotnet cloud 跨语言\r\n");
+    using var seedTransport = new WebDavTransport(dav.Root,"test","secret",dav.Handler());
+    await new WebDavEngine(seed,seedTransport,"test",new string('3',32)).Run();
     File.WriteAllText(args[1], Protocol.Encode(new { root=dav.Root, certificate=Convert.ToBase64String(dav.Certificate.RawData) }));
     await Task.Delay(TimeSpan.FromMinutes(10)); return;
 }
@@ -65,4 +68,5 @@ RealtimeChecks.Run(Check);
 LanSettingsChecks.Run(Check);
 await DavChecks.Run(Check);
 await DavStoreChecks.Run(Check);
+await DavEngineChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

@@ -2,7 +2,7 @@ using Clip.Lan;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
 
-internal sealed class TestReplica : ISyncReplica, IDisposable
+internal sealed class TestReplica : ISyncReplica, IDavStore, IDisposable
 {
     private readonly SqliteConnection db = new("Data Source=:memory:");
     private readonly object gate = new();
@@ -20,6 +20,11 @@ internal sealed class TestReplica : ISyncReplica, IDisposable
     public void RemovePeer(string id) { lock (gate) peers.RemoveAll(p => p.Hello.DeviceId == id); }
     public void Acknowledge(string id, Dictionary<string, long> cursors) { }
     public void AcknowledgePayload(string id, string hash) { }
+    public string? DavGet(string profile,string key) { lock(gate) return DavSql.Get(db,null,profile,key); }
+    public void DavWrite(string profile,Dictionary<string,string> values) { lock(gate) { using var tx=db.BeginTransaction(); foreach(var (k,v) in values) DavSql.Set(db,tx,profile,k,v); tx.Commit(); } }
+    public List<DavEntry> DavEvents(long after) { lock(gate) return DavSql.Events(db,after); }
+    public void DavReceive(string profile,DavBatch batch) { lock(gate) { using var tx=db.BeginTransaction(); foreach(var record in batch.Records) SyncRepository.Apply(db,tx,record.Event); DavSql.Set(db,tx,profile,"read:"+batch.WriterId,batch.Seq.ToString()); tx.Commit(); } }
+    public void Property(string content,bool? favorite) { lock(gate) { using var tx=db.BeginTransaction(); SyncRepository.LocalProperty(db,tx,content,favorite); tx.Commit(); } }
     public void Dispose() => db.Dispose();
 }
 

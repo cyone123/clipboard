@@ -82,7 +82,7 @@ public sealed partial class MainWindow : Window
         if (!configuredHotkeyAvailable) ShowStatus("部分快捷键冲突或重复，请在设置中更换。当前可用状态：" + host.HotkeyStatus);
     }
     private HistorySummary? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
-    private HistorySummary[] SelectedItems => HistoryList.SelectedItems.Cast<HistoryRow>().Select(r => r.Item).ToArray();
+    private HistorySummary[] SelectedItems => rows.Where(r => HistoryList.SelectedItems.Contains(r)).Select(r => r.Item).ToArray();
     private async Task RefreshAsync(bool append = false, bool preserveRows = false)
     {
         if (!ready || panelHidden || quitting || settingsPage is not null) return;
@@ -117,7 +117,8 @@ public sealed partial class MainWindow : Window
             RecentButton.Visibility = nextOffset > rows.Count ? Visibility.Visible : Visibility.Collapsed;
             if (!append) foreach (var row in rows.Where(r => selectedIds.Contains(r.Item.Id)))
                 if (!HistoryList.SelectedItems.Contains(row)) HistoryList.SelectedItems.Add(row);
-            if (HistoryList.SelectedItems.Count == 0 && rows.Count > 0) HistoryList.SelectedItem = rows[0];
+            if (!multiSelecting && HistoryList.SelectedItems.Count == 0 && rows.Count > 0) HistoryList.SelectedItem = rows[0];
+            UpdateSelectionActions();
             LoadMoreButton.Visibility = items.Count == limit ? Visibility.Visible : Visibility.Collapsed;
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             var filtered = query.Length > 0 || kind.Length > 0;
@@ -304,7 +305,7 @@ public sealed partial class MainWindow : Window
     private async void History_Tapped(object sender, TappedRoutedEventArgs e)
     {
         // Modifier clicks retain native extended selection; an ordinary content click pastes that row.
-        if (Native.SelectionModifierDown || dialogOpen) return;
+        if (multiSelecting || Native.SelectionModifierDown || dialogOpen) return;
         var current = e.OriginalSource as DependencyObject;
         while (current is not null && !ReferenceEquals(current, sender))
         {
@@ -332,14 +333,14 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (e.Key == VirtualKey.Delete && FocusWithin(HistoryList) && !FocusWithinAction()) { e.Handled = true; await DeleteAsync(SelectedItems); return; }
-        if (e.Key == VirtualKey.Escape) { HidePanel(); e.Handled = true; }
+        if (e.Key == VirtualKey.Escape) { if (multiSelecting) SetMultiSelecting(false); else HidePanel(); e.Handled = true; }
         if (e.Key is VirtualKey.Down or VirtualKey.Up && SearchBox.FocusState != FocusState.Unfocused)
         {
             var count = HistoryList.Items.Count;
             if (count > 0) { HistoryList.SelectedIndex = Math.Clamp(HistoryList.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1), 0, count - 1); HistoryList.ScrollIntoView(HistoryList.SelectedItem); }
             e.Handled = true;
         }
-        if (e.Key == VirtualKey.Enter && Selected is not null && !FocusWithinAction() && (FocusWithin(SearchBox) || FocusWithin(HistoryList))) { e.Handled = true; await PasteAsync(); }
+        if (!multiSelecting && e.Key == VirtualKey.Enter && Selected is not null && !FocusWithinAction() && (FocusWithin(SearchBox) || FocusWithin(HistoryList))) { e.Handled = true; await PasteAsync(); }
     }
     private bool FocusWithinAction()
     {
@@ -573,6 +574,7 @@ public sealed partial class MainWindow : Window
         CheckSettingsLifecycle();
         await SettingsPage.CheckReuseAsync(service, host.Hwnd);
         await CheckQueueLifecycleAsync();
+        await CheckMultiSelectionAsync();
         await CheckHistoryRemovalAsync();
         await CheckThumbnailPresenterAsync();
     }

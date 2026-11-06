@@ -22,6 +22,7 @@ public sealed partial class MainWindow
     }
     private void SetQueueVisible(bool visible)
     {
+        SetMultiSelecting(false);
         ++searchVersion; ++queueRefreshVersion;
         queueVisible = visible;
         HistoryTab.IsChecked = !visible && !favorites;
@@ -30,6 +31,7 @@ public sealed partial class MainWindow
         HistoryContent.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
         QueueContent.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         SearchBox.Visibility = TypeFilter.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        MultiSelectButton.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
         if (visible) { thumbnails.Reset(clearCache: false); rows.Clear(); }
     }
     private async void QueueTab_Click(object sender, RoutedEventArgs e)

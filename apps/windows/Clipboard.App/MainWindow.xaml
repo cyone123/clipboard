@@ -47,7 +47,7 @@
         </Grid>
         <InfoBar x:Name="Notice" Grid.Row="2" IsOpen="False" Severity="Informational" IsClosable="True" />
         <Grid x:Name="HistoryContent" Grid.Row="3">
-          <ListView x:Name="HistoryList" SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
+          <ListView x:Name="HistoryList" SelectionMode="Extended" SelectionChanged="HistoryList_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
             <ListView.ItemContainerTransitions>
               <TransitionCollection>
                 <AddDeleteThemeTransition />
@@ -182,9 +182,22 @@
             </StackPanel>
           </Grid>
         </Grid>
-        <Button Grid.Row="4" HorizontalAlignment="Right" Style="{ThemeResource SubtleButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="设置" AutomationProperties.Name="设置">
-          <FontIcon Glyph="&#xE713;" FontSize="14" />
-        </Button>
+        <Grid Grid.Row="4" RowSpacing="8">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <StackPanel x:Name="SelectionActions" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+            <Button x:Name="DeleteSelectedButton" Content="删除" Click="DeleteSelected_Click" />
+            <Button x:Name="FavoriteSelectedButton" Content="收藏" Click="FavoriteSelected_Click" />
+            <Button x:Name="QueueSelectedButton" Content="加入队列" Click="QueueSelected_Click" />
+          </StackPanel>
+          <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ToggleButton x:Name="MultiSelectButton" Content="多选" Click="MultiSelect_Click" />
+            <TextBlock x:Name="SelectionCount" Grid.Column="1" VerticalAlignment="Center" Visibility="Collapsed" FontSize="12" />
+            <Button Grid.Column="2" Style="{ThemeResource SubtleButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="设置" AutomationProperties.Name="设置">
+              <FontIcon Glyph="&#xE713;" FontSize="14" />
+            </Button>
+          </Grid>
+        </Grid>
       </Grid>
     </ContentControl>
   </Grid>

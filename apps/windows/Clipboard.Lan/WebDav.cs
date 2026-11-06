@@ -6,19 +6,21 @@ using System.Xml.Linq;
 
 namespace Clip.Lan;
 
-public sealed record DavRecord(Change Event, bool PayloadAvailable);
-public sealed record DavBatch(int ProtocolVersion, string RepositoryId, string WriterId, long Seq, List<DavRecord> Records)
+public sealed record DavRecord([property:System.Text.Json.Serialization.JsonRequired] Change Event, [property:System.Text.Json.Serialization.JsonRequired] bool PayloadAvailable);
+public sealed record DavBatch([property:System.Text.Json.Serialization.JsonRequired] int ProtocolVersion, [property:System.Text.Json.Serialization.JsonRequired] string RepositoryId, [property:System.Text.Json.Serialization.JsonRequired] string WriterId, [property:System.Text.Json.Serialization.JsonRequired] long Seq, [property:System.Text.Json.Serialization.JsonRequired] List<DavRecord> Records)
 {
     public void Validate()
     {
-        Protocol.Require(ProtocolVersion == 1 && Protocol.ValidId(RepositoryId) && Protocol.ValidId(WriterId) && Seq is > 0 and <= 9007199254740991 && Records.Count is > 0 and <= 64);
+        Protocol.Require(ProtocolVersion == 1 && Protocol.ValidId(RepositoryId) && Protocol.ValidId(WriterId) && Seq is > 0 and <= 9007199254740991 && Records is { Count: >0 and <=64 });
+        Protocol.Require(Records!.All(r=>r?.Event is not null));
         foreach (var record in Records) record.Event.Validate();
         Protocol.Require(Protocol.Utf8(Protocol.Encode(this)).Length <= 262144);
     }
+    [System.Text.Json.Serialization.JsonIgnore]
     public string Path => $"streams/{WriterId}/batches/{(Seq - 1) / 256}/{Seq}.json";
 }
-public sealed record DavLibrary(int ProtocolVersion, string RepositoryId);
-public sealed record DavHead(int ProtocolVersion, string RepositoryId, string WriterId, long Seq);
+public sealed record DavLibrary([property:System.Text.Json.Serialization.JsonRequired] int ProtocolVersion, [property:System.Text.Json.Serialization.JsonRequired] string RepositoryId);
+public sealed record DavHead([property:System.Text.Json.Serialization.JsonRequired] int ProtocolVersion, [property:System.Text.Json.Serialization.JsonRequired] string RepositoryId, [property:System.Text.Json.Serialization.JsonRequired] string WriterId, [property:System.Text.Json.Serialization.JsonRequired] long Seq);
 public sealed class DavException(int status, TimeSpan? retry = null) : IOException($"WebDAV HTTP {status}")
 { public int Status { get; } = status; public TimeSpan? Retry { get; } = retry; }
 
@@ -106,7 +108,7 @@ public sealed class WebDavTransport : IDisposable
     {
         var body = await Request("PROPFIND", "streams/", headers: new() { ["Depth"] = "1" }, limit: 1048576, token: token);
         using var reader = XmlReader.Create(new MemoryStream(body!), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1048576 });
-        var doc = XDocument.Load(reader); XNamespace dav = "DAV:";
+        XDocument doc; try { doc=XDocument.Load(reader); } catch(XmlException error) { throw new InvalidDataException("Invalid WebDAV XML",error); } XNamespace dav = "DAV:";
         var result = new List<string>(); var parent = Resolve("streams/");
         foreach (var row in doc.Descendants(dav + "response"))
         {
@@ -114,8 +116,8 @@ public sealed class WebDavTransport : IDisposable
             Protocol.Require(uri.Scheme == Root.Scheme && uri.Authority == Root.Authority && Root.IsBaseOf(uri));
             if (uri.AbsolutePath.TrimEnd('/') == parent.AbsolutePath.TrimEnd('/')) continue;
             Protocol.Require(parent.IsBaseOf(uri)); var id = Uri.UnescapeDataString(parent.MakeRelativeUri(uri).ToString()).TrimEnd('/');
-            Protocol.Require(Protocol.ValidId(id) && row.Descendants(dav + "collection").Any());
-            var states = row.Descendants(dav + "status").Select(s => s.Value).ToArray(); Protocol.Require(states.Length == 0 || states.All(s => s.Contains(" 200 ")));
+            var good=row.Elements(dav+"propstat").Where(p=>p.Element(dav+"status")?.Value.Contains(" 200 ")==true);
+            Protocol.Require(Protocol.ValidId(id) && good.Any(p=>p.Descendants(dav+"collection").Any()));
             result.Add(id); Protocol.Require(result.Count <= 256);
         }
         return result.Distinct().ToArray();

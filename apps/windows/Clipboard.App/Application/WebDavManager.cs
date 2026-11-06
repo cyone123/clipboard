@@ -6,6 +6,8 @@ internal sealed class WebDavManager : IAsyncDisposable
 {
     private readonly HistoryService service;
     private readonly LanManager lan;
+    private readonly IDavCredentials secrets;
+    private readonly Func<string,string,string,WebDavTransport> factory;
     private readonly object gate=new();
     private CancellationTokenSource? runToken, timerToken;
     private Task? run;
@@ -22,9 +24,10 @@ internal sealed class WebDavManager : IAsyncDisposable
     internal bool Automatic=>service.Repository.GetSetting("dav.auto")=="true";
     internal string Diagnostics()=>Protocol.Encode(new { channel=Coordinator.Channel.ToString(),configured=Profile!="",automatic=Automatic,running=Running,deviceValidation="pending" });
     internal string LastSuccess=>Profile==""?"尚未同步":long.TryParse(service.Repository.DavGet(Profile,"last-success"),out var value)?DateTimeOffset.FromUnixTimeMilliseconds(value).ToLocalTime().ToString("MM-dd HH:mm:ss"):"尚未同步";
-    internal WebDavManager(HistoryService service,LanManager lan)
+    internal WebDavManager(HistoryService service,LanManager lan,IDavCredentials? credentials=null,Func<string,string,string,WebDavTransport>? transportFactory=null)
     {
         this.service=service; this.lan=lan;
+        secrets=credentials??new WindowsCredentialStore(); factory=transportFactory??((root,user,password)=>new WebDavTransport(root,user,password));
         var selected=Enum.TryParse<SyncChannel>(service.Repository.GetSetting("sync.channel"),out var saved)?saved:service.Repository.GetSetting("lan.running")=="true"?SyncChannel.Lan:SyncChannel.Off;
         Coordinator=new(async old=> { if(old==SyncChannel.Lan) await lan.DisableDirect(); if(old==SyncChannel.WebDav) await Stop(); },
             async next=> { if(next==SyncChannel.Lan) await lan.EnableDirect(); },
@@ -43,19 +46,19 @@ internal sealed class WebDavManager : IAsyncDisposable
     {
         if(string.IsNullOrWhiteSpace(user) || user.Contains(':')) throw new InvalidDataException();
         var profile=Protocol.Hash(Protocol.Utf8(root+"\n"+user));
-        return password!=""?(user,password):WindowsDavCredentials.Load(profile)??throw new InvalidOperationException("请输入应用密码");
+        return password!=""?(user,password):secrets.Load(profile)??throw new InvalidOperationException("请输入应用密码");
     }
     internal async Task Configure(string endpoint,string directory,string user,string password)
     {
         var root=ComposeRoot(endpoint,directory); var credentials=Credentials(root,user,password); var profile=Protocol.Hash(Protocol.Utf8(root+"\n"+user));
-        await Stop(); var old=Profile; WindowsDavCredentials.Save(profile,credentials.User,credentials.Password);
+        await Stop(); var old=Profile; secrets.Save(profile,credentials.User,credentials.Password);
         await service.MutateAsync(r=> {
             r.EnableLan(lan.Identity.Hello.DeviceId);
             if(old!="" && old!=profile) r.DavWrite(old,new(){["export"]="false"});
             r.DavWrite(profile,new(){["export"]="true",["blocked"]="false"});
             r.SetSetting("dav.endpoint",endpoint.Trim()); r.SetSetting("dav.directory",directory); r.SetSetting("dav.root",root); r.SetSetting("dav.user",user); r.SetSetting("dav.profile",profile);
         });
-        if(old!="" && old!=profile) WindowsDavCredentials.Delete(old);
+        if(old!="" && old!=profile) secrets.Delete(old);
         suspended=false; Status="配置已保存 · 点击立即同步"; Schedule(); Changed?.Invoke();
     }
     internal Task Probe(string endpoint,string directory,string user,string password)
@@ -67,13 +70,13 @@ internal sealed class WebDavManager : IAsyncDisposable
     {
         var profile=Protocol.Hash(Protocol.Utf8(root+"\n"+user));
         var policy=new DavRequestGate(k=>service.Repository.DavGet(profile,k),values=>service.Repository.DavWrite(profile,values),new Uri(root).Host.Equals("dav.jianguoyun.com",StringComparison.OrdinalIgnoreCase));
-        var transport=new WebDavTransport(root,user,password); transport.BeforeRequest=_=> { policy.Before(); return Task.CompletedTask; }; transport.Policy=policy.Execute; return transport;
+        var transport=factory(root,user,password); transport.BeforeRequest=_=> { policy.Before(); return Task.CompletedTask; }; transport.Policy=policy.Execute; return transport;
     }
     internal Task Sync(bool manual=true) => StartJob(async token=> {
         if(Coordinator.Channel!=SyncChannel.WebDav || Profile=="") throw new InvalidOperationException("请先保存WebDAV配置");
         var profile=Profile;
         if(!manual && service.Repository.DavGet(profile,"blocked")=="true") return;
-        var credentials=WindowsDavCredentials.Load(profile)??throw new InvalidOperationException("请重新输入应用密码");
+        var credentials=secrets.Load(profile)??throw new InvalidOperationException("请重新输入应用密码");
         using var transport=Transport(Root,credentials.User,credentials.Password);
         var engine=new WebDavEngine(service.Repository,transport,profile,lan.Identity.Hello.DeviceId) {
             ImageLimit=Math.Min(25L*1024*1024,service.Settings.SingleImageMiB*1024L*1024),
@@ -95,7 +98,7 @@ internal sealed class WebDavManager : IAsyncDisposable
                 catch(OperationCanceledException) { Status="同步已取消 · 已完成进度保留"; }
                 catch(DavPausedException e) { Status="限流等待至 "+DateTimeOffset.FromUnixTimeMilliseconds(e.Until).ToLocalTime().ToString("HH:mm"); }
                 catch(DavException e) { if(Profile!="" && e.Status is >=400 and <500)service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status=e.Status is 401 or 403?"凭证或权限无效，请修正后重新保存":"WebDAV服务拒绝请求，请检查地址与方法支持"; }
-                catch(InvalidDataException) { if(Profile!="")service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status="同步库或内容校验失败，请检查远端目录；未清理本地历史"; }
+                catch(Exception e) when(e is InvalidDataException or System.Text.Json.JsonException) { if(Profile!="")service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status="同步库或内容校验失败，请检查远端目录；未清理本地历史"; }
                 catch(Exception) { Status="同步未完成，请检查配置、网络或存储空间后重试"; }
                 finally { Changed?.Invoke(); }
             }); return run;

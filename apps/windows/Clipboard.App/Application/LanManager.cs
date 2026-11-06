@@ -5,6 +5,8 @@ namespace Clip;
 internal sealed class LanManager : IAsyncDisposable
 {
     private readonly HistoryService service;
+    private readonly string dataDirectory;
+    private readonly bool isolated;
     internal DeviceIdentity Identity { get; }
     internal SyncEndpoint Endpoint { get; }
     private LanHttpsHost? host;
@@ -35,11 +37,12 @@ internal sealed class LanManager : IAsyncDisposable
     internal bool HasContentErrors => contentFailed || Endpoint.HasContentFailures;
     internal bool IsConnected(string id) => Enabled && (Endpoint.RecentlyConnected(id) || successfulConnections.TryGetValue(id, out var at) && Environment.TickCount64 - at < 45000);
     internal int Port => int.TryParse(service.Repository.GetSetting("lan.port"), out var value) ? Math.Clamp(value, 1024, 65535) : Protocol.Port;
-    internal LanManager(HistoryService service)
+    internal LanManager(HistoryService service,string? directory=null,bool isolated=false)
     {
         this.service = service;
-        Identity = DeviceIdentity.LoadWindows(HistoryRepository.DataDirectory);
-        Endpoint = new(Identity, service.Repository, Path.Combine(HistoryRepository.DataDirectory, "lan-incoming"), service.InstallLanAsync);
+        dataDirectory=directory??HistoryRepository.DataDirectory; this.isolated=isolated;
+        Identity = DeviceIdentity.LoadWindows(dataDirectory);
+        Endpoint = new(Identity, service.Repository, Path.Combine(dataDirectory, "lan-incoming"), service.InstallLanAsync);
         Endpoint.Changed += () => { try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); };
         discovery.Changed += Notify;
         service.ExternalCaptured += content => { if (Enabled && !service.Paused && service.Repository.ActiveLanAsset(content) is { } asset) Endpoint.Realtime.Local(Identity.Hello.DeviceId, asset); };
@@ -73,9 +76,10 @@ internal sealed class LanManager : IAsyncDisposable
                 var response = await Endpoint.Dispatch(action, body, token);
                 if (action == "exchange") await service.MutateAsync(_ => { });
                 return response;
-            }, selected);
+            }, isolated?0:selected,isolated);
+            if(isolated) Identity.SetListenPort(host.Address.Port);
             discovery.Changed -= Notify; discovery.Dispose(); discovery = new(); discovery.Changed += Notify;
-            try { discovery.Start(Identity.Hello.DeviceId, selected); discovery.Browse(); }
+            try { if(!isolated) { discovery.Start(Identity.Hello.DeviceId, selected); discovery.Browse(); } }
             catch { Problem = "设备发现暂不可用，可手动填写地址连接"; }
             lifetime = new(); service.Repository.SetSetting("lan.running", "true");
             worker = Run(lifetime.Token); Status = "LAN 已开启 · 等待可信设备"; Notify();
@@ -112,7 +116,7 @@ internal sealed class LanManager : IAsyncDisposable
                         try {
                         if (asset.ContentId.StartsWith("image:") && service.Repository.ReadPayload(asset.PayloadHash!, 0, 1) is not null)
                         { await service.InstallLanAsync(asset, service.Images.OriginalPath(asset.PayloadHash!), token); await connection.Call("payload-ack", Protocol.Encode(asset.PayloadHash!), token); continue; }
-                        var transfer = new BlobTransfer(Path.Combine(HistoryRepository.DataDirectory, "lan-downloads"));
+                        var transfer = new BlobTransfer(Path.Combine(dataDirectory, "lan-downloads"));
                         var offset = transfer.Offset(asset);
                         while (offset < asset.ByteSize)
                         {

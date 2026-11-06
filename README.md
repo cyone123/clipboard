@@ -27,6 +27,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [P5 WebDAV 开发记录](docs/webdav-p5-progress.md)
 - [P5 WebDAV 真机验收](docs/webdav-p5-acceptance.md)
 - [LAN 配对与使用](docs/lan-user-guide.md)
+- [WebDAV 配置与使用](docs/webdav-user-guide.md)
 
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
 - [P3 Android 本地 MVP 分阶段开发计划](docs/android-p3-development-plan.md)
@@ -42,7 +43,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [当前版本内存测量基线](docs/windows-memory-baseline-2026-11-02.md)
 - [使用与验收说明](docs/windows-mvp-user-guide.md)
 
-P4 LAN 双端同步已实现，设备发现、配对、后台与视觉仍待用户验收；Android 普通模式本地 MVP 的 P3.1～P3.5 已实现并通过宿主机验证，设备与视觉验收暂缓。可选 Shizuku 增强已提前实现，真机兼容验收由用户执行。构建与测试包说明见上方 Android 文档。
+P4 LAN 与 P5 WebDAV 双端同步已实现，真实网络/服务、后台与视觉仍待用户验收。设置中选择关闭/LAN/WebDAV，默认手动WebDAV、可选5分钟自动（Android仅前台）；WebDAV不更新剪贴板，无E2EE或云端自动清理。Android本地MVP及可选Shizuku增强已实现，真机兼容验收由用户执行。构建、阶段证据与包校验见相应记录。
 
 ## 测试包
 

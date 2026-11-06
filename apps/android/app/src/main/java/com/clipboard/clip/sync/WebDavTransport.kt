@@ -12,11 +12,16 @@ import java.util.concurrent.TimeUnit
 
 class DavException(val status: Int, val retrySeconds: Long? = null) : IOException("WebDAV HTTP $status")
 object DavProtocol {
+    private fun fields(value:JSONObject,names:Set<String>)=require(value.keys().asSequence().toSet()==names)
+    fun number(value:JSONObject,key:String):Long { val n=value.get(key);require(n is Int || n is Long);return (n as Number).toLong() }
+    fun library(value:JSONObject) { fields(value,setOf("protocolVersion","repositoryId"));require(number(value,"protocolVersion")==1L && LanProtocol.id(value.getString("repositoryId"))) }
+    fun head(value:JSONObject) { fields(value,setOf("protocolVersion","repositoryId","writerId","seq"));require(number(value,"protocolVersion")==1L && LanProtocol.id(value.getString("repositoryId")) && LanProtocol.id(value.getString("writerId")) && number(value,"seq") in 0..LanProtocol.INTEGER_LIMIT) }
     fun batch(value: JSONObject) {
-        require(value.getInt("protocolVersion") == 1 && LanProtocol.id(value.getString("repositoryId")) && LanProtocol.id(value.getString("writerId")))
-        require(value.getLong("seq") in 1..LanProtocol.INTEGER_LIMIT)
+        fields(value,setOf("protocolVersion","repositoryId","writerId","seq","records"))
+        require(number(value,"protocolVersion") == 1L && LanProtocol.id(value.getString("repositoryId")) && LanProtocol.id(value.getString("writerId")))
+        require(number(value,"seq") in 1..LanProtocol.INTEGER_LIMIT)
         val records = value.getJSONArray("records"); require(records.length() in 1..64)
-        for (i in 0 until records.length()) { val record = records.getJSONObject(i); LanProtocol.validate(record.getJSONObject("event")); record.getBoolean("payloadAvailable") }
+        for (i in 0 until records.length()) { val record = records.getJSONObject(i);fields(record,setOf("event","payloadAvailable")); LanProtocol.validate(record.getJSONObject("event")); require(record.get("payloadAvailable") is Boolean) }
         require(value.toString().toByteArray().size <= 262144)
     }
     fun path(writer: String, seq: Long) = "streams/$writer/batches/${(seq - 1) / 256}/$seq.json"
@@ -89,20 +94,22 @@ class WebDavTransport(root: String, user: String, password: String, builder: OkH
         val bytes = requireNotNull(request("PROPFIND","streams/",headers=mapOf("Depth" to "1"),limit=1048576))
         val parser = Xml.newPullParser(); parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
         parser.setInput(bytes.inputStream(),"UTF-8")
-        val result = mutableListOf<String>(); var href: String? = null; var collection = false; var good = true
+        val result = mutableListOf<String>(); var href: String? = null; var collection = false; var propertyCollection=false; var good = false
         val parent = resolve("streams/")
         while(parser.eventType != XmlPullParser.END_DOCUMENT) {
-            if(parser.eventType == XmlPullParser.DOCDECL) error("DTD forbidden")
+            require(parser.eventType != XmlPullParser.DOCDECL) { "DTD forbidden" }
             if(parser.namespace == "DAV:") {
                 if(parser.eventType == XmlPullParser.START_TAG) when(parser.name) {
-                    "response" -> { href=null; collection=false; good=true }
+                    "response" -> { href=null; collection=false }
+                    "propstat" -> {propertyCollection=false;good=false}
                     "href" -> href=parser.nextText()
-                    "collection" -> collection=true
-                    "status" -> good=good && parser.nextText().contains(" 200 ")
+                    "collection" -> propertyCollection=true
+                    "status" -> good=parser.nextText().contains(" 200 ")
                 }
+                if(parser.eventType==XmlPullParser.END_TAG && parser.name=="propstat" && good && propertyCollection) collection=true
                 if(parser.eventType == XmlPullParser.END_TAG && parser.name == "response") {
                     val uri=requireNotNull(root.resolve(requireNotNull(href)))
-                    require(uri.scheme==root.scheme && uri.host==root.host && uri.port==root.port && uri.toString().startsWith(root.toString()) && good)
+                    require(uri.scheme==root.scheme && uri.host==root.host && uri.port==root.port && uri.toString().startsWith(root.toString()))
                     if(uri.toString().trimEnd('/') != parent.toString().trimEnd('/')) {
                         require(uri.toString().startsWith(parent.toString()))
                         val id=uri.toString().removePrefix(parent.toString()).trimEnd('/'); require(collection && LanProtocol.id(id)); result.add(id); require(result.size<=256)

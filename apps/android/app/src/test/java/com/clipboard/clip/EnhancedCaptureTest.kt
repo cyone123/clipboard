@@ -115,7 +115,7 @@ class EnhancedCaptureTest {
             assertTrue(db.history().item(item.id)!!.favorite)
             assertEquals("true", db.settings().get("enhancementWanted"))
             assertEquals(1, LocalQueueRepository(db).current().count)
-            assertEquals(4, db.openHelper.readableDatabase.version)
+            assertEquals(5, db.openHelper.readableDatabase.version)
         } finally { db.close() }
     }
 

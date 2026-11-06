@@ -75,7 +75,13 @@ class DavEngineTest {
                 for(name in listOf("transparent.png","rotated.jpg","static.webp")) {
                     val raw=requireNotNull(javaClass.getResourceAsStream("/images/$name")).use { it.readBytes() }
                     val file=java.io.File.createTempFile("dav-image",".tmp",RuntimeEnvironment.getApplication().cacheDir).apply { writeBytes(raw) }
-                    val image=blobs.importLanFile(file,25L*1024*1024); ra.saveImage(image); images.run(); eb.run()
+                    val image=blobs.importLanFile(file,25L*1024*1024); ra.saveImage(image); images.run()
+                    if(name=="transparent.png") {
+                        val install=eb.installImage;eb.installImage={_,_->throw com.clipboard.clip.domain.UserFacingException("存储空间不足")}
+                        val surviving=ra.saveText("text while image fails");images.run();eb.run()
+                        assertTrue(eb.missing>0);assertNotNull(b.history().live(surviving.contentId));eb.installImage=install
+                    }
+                    eb.run()
                     val remote=requireNotNull(b.history().live("image:"+image.hash)); assertEquals(image.mime,remote.mime)
                     assertArrayEquals(raw,blobs.file(remote.blobId!!,remote.mime!!).readBytes()); file.delete()
                 }

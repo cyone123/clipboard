@@ -6,7 +6,7 @@
 已实现HTTPS客户端、安全路径/有限XML、不可变发布、凭证平台存储、连接探测和共享批次向量。复用既有依赖，无新增第三方包。Windows真实Kestrel TLS覆盖核心方法、错误密码、系统信任拒绝、Depth1、冲突与限流；现有+新检查92项通过。Android API29/34协议与HTTPS路径4项通过。凭证平台真机/桌面实际使用仍待验收，后续阶段加入跨语言完整同步。
 
 ## P5.2 共享存储与切换核心
-抽取ISyncStore，增加Dav持久状态与本地rowid发布位置、原子接收/游标、串行通道协调器、待发布图片回收引用。Windows升级v6，Android升级v5；保留lan_*表。Windows本地158项与网络/存储96项通过；Android存储/迁移8项通过（含3→4→5、队列与收藏保留）。通道协调器已测试，实际入口在P5.5接线。
+抽取ISyncStore，增加Dav持久状态与本地rowid发布位置、原子接收/游标、串行通道协调器、待发布图片回收引用。Windows升级v6，Android升级v5；保留lan_*表。Windows本地自检及网络/存储96项通过；Android存储/迁移8项通过（含3→4→5、队列与收藏保留）。通道协调器已测试，实际入口在P5.5接线。
 
 ## P5.3 文本与元数据闭环
 实现同步库创建/加入、每设备冻结批次与head、原事件转发、原子读取游标、文本正文哈希校验及发布恢复。损坏流不推进读取水位，其他流仍可处理；旧库身份变化拒绝继续。Windows103项检查通过；Android实际OkHttp→Kestrel TLS读取.NET发布文本，并完成双数据库双向文本/收藏/删除/重复制，队列不变。正文准备完成后冻结元数据批次，再开始批次上传，保证payloadAvailable反映已验证状态。
@@ -16,3 +16,40 @@
 
 ## P5.5 生命周期与双端界面
 完成关闭/LAN/WebDAV选择、保留配对的串行切换、规模/可读确认、Credential Manager/Keystore配置、测试连接、立即/取消同步、最近成功与脱敏诊断。Windows驻留可选5分钟自动，Android严格前台；默认无请求。认证/协议错误停自动请求，限流与请求预算持久化，单请求有限重试。Windows构建0错误/警告，网络122项通过；Android WebDAV9项通过，包含实际Manager默认手动/后台零新请求/关闭资源以及原件互通。未新增后台服务或权限。视觉与真机仍待用户。
+
+## P5.6 集成验证与交付
+
+2026-11-07：实现完成，宿主机自动化通过，真实服务与真机待用户验收。
+
+集成收口：批次计算路径不参与JSON；固定冻结批次原始字节重试；严格JSON数字/字段与XML DTD/同源校验，允许Multi-Status里不支持的可选属性。图片超限、原件丢失和解码/空间失败隔离，并在来源端显示未完成正文；不会把单个图片失败标记成整个库不兼容。既有数据库版本断言随迁移更新。
+
+| 检查 | 结果 |
+| --- | --- |
+| Windows协议、安全、TLS、并发/持久化、分块与WebDAV | 132项通过 |
+| Windows本地历史/队列/迁移及实际Manager/WebDAV原生导入 | 176项通过 |
+| Android全量（LAN与WebDAV隔离HTTPS服务器同时参与） | 128项，0失败/错误/跳过 |
+| .NET↔Android WebDAV事件及UTF-8正文 | 双向实际TLS互通通过；C#消费并验证Android发布数据 |
+| 大目录兼容 | 800条不同历史和正文完整补齐，不列举批次/Blob目录 |
+| JSON Schema与共享向量 | 8个向量双语言及本地Schema校验通过 |
+| Windows Release、自包含发布 | 0错误、0警告，0.5.0 |
+| WinUI常规隔离smoke | 通过，设置复用/队列/资源/SQLite |
+| 新同步设置100次进入/退出与回收 | 通过；销毁后页面和LAN控件均0存活，隐藏时停止刷新 |
+| Android构建、离线严格依赖校验、签名、Manifest | 通过；API29～36，versionCode9，无新增WebDAV后台组件 |
+| Android Lint | 0错误/19警告，其中2条新增为凭证提交的UseKtx风格建议；保留检查commit返回值，无新增阻断问题 |
+| NuGet锁模式还原 | 通过；无新增第三方依赖，既有版本/许可证/锁与校验保持 |
+
+自动化使用临时数据库、隔离身份/内存凭证、测试根证书与本地HTTPS服务器；没有访问真实WebDAV账号、用户历史或系统剪贴板，没有安装模拟器/真机或修改防火墙。WinUI启动/回收检查不替代视觉验收。Windows平台凭证与Android Keystore在真实设备的使用仍需W02/W05验证。
+
+### 测试包
+
+- Android：`artifacts/Clip-Android/Clip-debug.apk`，0.5.0-webdav（9）。SHA256：`26602155ca849f9b731eb17b7a88e07793e1d0da0fcfe248aa649c26b4744045`。
+- 签名证书SHA256：`687d8437cdf3cd7e06b1a1c7f5926e23ab5e1eeaa2629c95eb31104f465573e4`，与此前调试包一致，可覆盖安装。
+- Windows：`artifacts/Clip-Windows-x64/`及`artifacts/Clip-Windows-x64.zip`，0.5.0，保留完整目录运行。ZIP SHA256：`23f5ad5f8d7387d4758f52b3189ba8b1c6f4ba5b8a66fa29d958ce40789e6095`。
+- 包旁提供.sha256；[机器报告](measurements/webdav-2026-11-07/host-validation.json)记录验证范围与校验值。上述固定目录现为0.5.0；P4文档中历史哈希仅对应原阶段包。
+- [WebDAV指南](webdav-user-guide.md)与[W01～W11验收表](webdav-p5-acceptance.md)。云端可读、不自动清理旧文件，首次使用请选择专用测试目录。
+
+### 阶段提交
+
+P5.1 `33ebe73`；P5.2 `0cd7311`；P5.3 `f01e8ec`；P5.4 `63a5948`；P5.5 `49c5df4`；P5.6为本节所在提交。未推送远端。
+
+AT-14/19/20仍待用户确认；P4、Shizuku及P3.6原待验收项不自动关闭。

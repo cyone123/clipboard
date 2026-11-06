@@ -138,5 +138,145 @@
         }
       ]
     }
+  },
+  {
+    "batch": {
+      "protocolVersion": 1,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "payloadAvailable": true,
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ],
+      "seq": "1"
+    },
+    "name": "string batch sequence",
+    "valid": false
+  },
+  {
+    "batch": {
+      "protocolVersion": 1,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "records": [
+        {
+          "payloadAvailable": true,
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ],
+      "seq": 1.5
+    },
+    "name": "fractional batch sequence",
+    "valid": false
+  },
+  {
+    "batch": {
+      "protocolVersion": 1,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "payloadAvailable": true,
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ],
+      "unexpected": 1
+    },
+    "name": "unknown batch field",
+    "valid": false
+  },
+  {
+    "batch": {
+      "protocolVersion": 1,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "byteSize": 1,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          }
+        }
+      ]
+    },
+    "name": "missing payload availability",
+    "valid": false
   }
 ]

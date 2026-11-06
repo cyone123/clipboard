@@ -6,9 +6,16 @@ if (args.Length == 2 && args[0] == "--dav-server")
     await using var dav = new DavTestServer(); await dav.Start();
     using var seed = new TestReplica(new string('3',32)); seed.Copy("dotnet cloud 跨语言\r\n");
     using var seedTransport = new WebDavTransport(dav.Root,"test","secret",dav.Handler());
-    await new WebDavEngine(seed,seedTransport,"test",new string('3',32)).Run();
+    var cloudEngine=new WebDavEngine(seed,seedTransport,"test",new string('3',32)); await cloudEngine.Run();
     File.WriteAllText(args[1], Protocol.Encode(new { root=dav.Root, certificate=Convert.ToBase64String(dav.Certificate.RawData) }));
-    await Task.Delay(TimeSpan.FromMinutes(10)); return;
+    var expires=DateTime.UtcNow.AddMinutes(10);
+    while(DateTime.UtcNow<expires) {
+        await Task.Delay(500); await cloudEngine.Run();
+        var text=Protocol.Utf8("Android cloud 跨语言\r\n");
+        if(seed.Cursors().ContainsKey(new string('1',32)) && seed.Cursors().ContainsKey(new string('2',32)) && seed.ReadPayload(Protocol.Hash(text),0,Protocol.ChunkSize)?.SequenceEqual(text)==true)
+            File.WriteAllText(args[1]+".verified","Android-to-dotnet events and UTF8 payload verified");
+    }
+    return;
 }
 
 if (args.Length == 2 && args[0] == "--interop-server")
@@ -71,4 +78,5 @@ await DavStoreChecks.Run(Check);
 await DavEngineChecks.Run(Check);
 await DavBlobChecks.Run(Check);
 await DavGateChecks.Run(Check);
+await DavScaleChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");

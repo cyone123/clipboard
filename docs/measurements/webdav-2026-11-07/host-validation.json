@@ -1,0 +1,111 @@
+{
+  "date": "2026-11-07",
+  "implementation": "complete",
+  "automation": "passed",
+  "physicalDeviceAndActualService": "pending",
+  "versions": {
+    "windowsDatabase": 6,
+    "windows": "0.5.0",
+    "targetSdk": 36,
+    "android": "0.5.0-webdav",
+    "androidDatabase": 5,
+    "versionCode": 9
+  },
+  "windows": {
+    "releaseWarnings": 0,
+    "releaseErrors": 0,
+    "settingsCycles": 100,
+    "localAndNativeChecks": 176,
+    "smoke": {
+      "passed": true,
+      "checks": [
+        "WinUI shell",
+        "settings XAML",
+        "settings lazy creation, reuse and stale-save isolation",
+        "queue navigation and bindings",
+        "queue collection controls",
+        "automatic collection stop before paste",
+        "queue collection preference binding and behavior",
+        "automatic queue settings and recovery UI",
+        "queue cursor and empty state",
+        "theme resources",
+        "native listener",
+        "SQLite"
+      ]
+    },
+    "protocolChecks": 132,
+    "releasedSettings": {
+      "Cycle": 100,
+      "Collected": true,
+      "CacheReleased": true,
+      "PagesAlive": 0,
+      "LanControlsAlive": 0,
+      "ManagedBytes": 1010040,
+      "PrivateMemorySize64": 64630784,
+      "WorkingSet64": 162172928,
+      "HandleCount": 987
+    },
+    "nugetLockedRestore": "passed"
+  },
+  "android": {
+    "lintErrors": 0,
+    "newLintWarnings": "2 UseKtx suggestions on checked SharedPreferences.commit; no new blocking errors",
+    "certificateSha256": "687d8437cdf3cd7e06b1a1c7f5926e23ab5e1eeaa2629c95eb31104f465573e4",
+    "signature": "verified",
+    "lintWarnings": 19,
+    "dependencies": "strict offline passed",
+    "manifest": "no new WebDAV services or background scheduling",
+    "tests": {
+      "errors": 0,
+      "skipped": 0,
+      "tests": 128,
+      "failures": 0
+    }
+  },
+  "interop": {
+    "imageOriginals": "PNG/JPEG/static WebP bytes retained; native Windows/Android imports tested",
+    "webdav": "real TLS bidirectional dotnet and Android journals and exact UTF8 payload verified",
+    "schemaVectors": 8,
+    "lan": "real TLS fixture passed",
+    "scale": "800 distinct histories and bodies complete without unbounded PROPFIND"
+  },
+  "safety": [
+    "Temporary databases and identities",
+    "No real cloud account or credentials used",
+    "No real history or desktop clipboard used",
+    "No emulator or physical Android installation",
+    "No firewall change",
+    "Test certificate trust restricted to isolated server"
+  ],
+  "artifacts": [
+    {
+      "sha256": "26602155ca849f9b731eb17b7a88e07793e1d0da0fcfe248aa649c26b4744045",
+      "path": "artifacts/Clip-Android/Clip-debug.apk",
+      "bytes": 60205868
+    },
+    {
+      "sha256": "23f5ad5f8d7387d4758f52b3189ba8b1c6f4ba5b8a66fa29d958ce40789e6095",
+      "path": "artifacts/Clip-Windows-x64.zip",
+      "bytes": 101740079
+    }
+  ],
+  "commands": [
+    "scripts/Test-WebDav.ps1 -AllTests",
+    ".tools/dotnet/dotnet.exe run --project tests/Clipboard.Lan.Tests",
+    ".tools/dotnet/dotnet.exe run --project tests/Clipboard.SelfTest",
+    "scripts/Publish-Windows.ps1",
+    ":app:assembleDebug :app:lintDebug --offline --dependency-verification=strict",
+    "scripts/Build-Android.ps1",
+    "Clipboard.App.exe --smoke-test --settings-memory-test",
+    "Clipboard.App.exe --smoke-test",
+    "apksigner verify --print-certs",
+    "dotnet restore --locked-mode -p:Platform=x64 -r win-x64"
+  ],
+  "pending": [
+    "W01-W11 actual cloud service and physical device acceptance",
+    "Credential Manager and Android Keystore usage on actual device",
+    "ColorOS foreground lifecycle, visuals and traffic",
+    "AT-14/19/20",
+    "Existing P4/Shizuku/P3.6 pending items unchanged"
+  ]
+}

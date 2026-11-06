@@ -13,7 +13,7 @@ internal sealed class TestReplica : ISyncReplica, IDavStore, IDisposable
     public void Receive(IReadOnlyList<Change> changes) { lock (gate) { using var tx = db.BeginTransaction(); foreach (var e in changes) SyncRepository.Apply(db, tx, e); tx.Commit(); } }
     public byte[]? ReadPayload(string hash, long offset, int count) { lock (gate) return SyncRepository.Payload(db, hash)?.Skip((int)offset).Take(count).ToArray(); }
     public void StoreText(string hash, byte[] data) { lock (gate) { using var tx = db.BeginTransaction(); SyncRepository.PutPayload(db, tx, hash, data); tx.Commit(); } }
-    public List<Change> MissingPayloads() => Changes([]).Where(c => c.Kind == "upsert" && ReadPayload(c.PayloadHash!, 0, 1) is null).ToList();
+    public List<Change> MissingPayloads() { lock(gate) { using var query=SyncRepository.Command(db,null,"SELECT DISTINCT content FROM lan_lives WHERE deleted=0 AND upsert_json IS NOT NULL"); var contents=new List<string>(); using(var reader=query.ExecuteReader())while(reader.Read())contents.Add(reader.GetString(0)); return contents.Select(c=>SyncRepository.Project(db,null,c)!.Asset).Where(a=>ReadPayload(a.PayloadHash!,0,1) is null).ToList(); } }
     private readonly List<TrustedPeer> peers = [];
     public List<TrustedPeer> Peers() { lock (gate) return peers.ToList(); }
     public void SavePeer(TrustedPeer peer) { lock (gate) { peers.RemoveAll(p => p.Hello.DeviceId == peer.Hello.DeviceId); peers.Add(peer); } }

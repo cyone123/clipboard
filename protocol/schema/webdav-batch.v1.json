@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clip.local/protocol/webdav-batch.v1.json",
+  "title": "WebDAV transport journal batch v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocolVersion", "repositoryId", "writerId", "seq", "records"],
+  "properties": {
+    "protocolVersion": {"const": 1},
+    "repositoryId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "writerId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "records": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+      "type": "object", "additionalProperties": false, "required": ["event", "payloadAvailable"],
+      "properties": {"event": {"$ref": "change.v1.json"}, "payloadAvailable": {"type": "boolean"}}
+    }}
+  }
+}

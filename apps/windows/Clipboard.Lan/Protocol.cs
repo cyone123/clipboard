@@ -11,13 +11,13 @@ public static partial class Protocol
 {
     public const int Version = 1, Port = 47381, TextLimit = 1048576, ChunkSize = 262144, BodyLimit = 2097152;
     public const long IntegerLimit = 9007199254740991;
-    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 16 };
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 16, NumberHandling = JsonNumberHandling.Strict, PropertyNameCaseInsensitive = false };
     [GeneratedRegex("^[0-9a-f]{32}$")] private static partial Regex IdPattern();
     [GeneratedRegex("^[0-9a-f]{64}$")] private static partial Regex HashPattern();
     public static string Id() => Guid.NewGuid().ToString("N");
     public static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     public static byte[] Utf8(string text) => new UTF8Encoding(false, true).GetBytes(text);
-    public static void Require(bool valid) { if (!valid) throw new InvalidDataException("Invalid LAN protocol value"); }
+    public static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool valid) { if (!valid) throw new InvalidDataException("Invalid sync protocol value"); }
     public static bool ValidId(string value) => value is not null && IdPattern().IsMatch(value);
     public static bool ValidHash(string value) => value is not null && HashPattern().IsMatch(value);
     public static string Encode<T>(T value) => JsonSerializer.Serialize(value, Json);
@@ -68,6 +68,7 @@ public sealed record Change(int ProtocolVersion, string OpId, string OriginDevic
     public void Validate()
     {
         Protocol.Require(ProtocolVersion == 1 && Protocol.ValidId(OpId) && Protocol.ValidId(OriginDeviceId));
+        Protocol.Require(ContentId is not null && Lifecycles is not null);
         Protocol.Require(Seq is > 0 and <= Protocol.IntegerLimit && LogicalCounter is > 0 and <= Protocol.IntegerLimit && CopiedAt is >= 0 and <= Protocol.IntegerLimit);
         Protocol.Require(Kind is "upsert" or "touch" or "favorite" or "delete");
         Protocol.Require(ContentId.StartsWith("text:") || ContentId.StartsWith("image:"));

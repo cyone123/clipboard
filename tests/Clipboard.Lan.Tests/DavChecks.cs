@@ -23,5 +23,11 @@ internal static class DavChecks
         try { client.Resolve("../escape"); throw new Exception(); } catch(InvalidDataException) { check(true,"WebDAV root traversal rejected"); }
         server.FailMethod="GET"; server.FailStatus=429;
         try { await client.Request("GET","anything"); throw new Exception(); } catch(DavException e) { check(e.Status==429,"WebDAV rate errors retain status for scheduler"); }
+        server.FailMethod="GET";server.FailStatus=302;server.RedirectTarget=server.Root+"leak";
+        var calls=server.Requests.Count;try {await client.Request("GET","redirect");throw new Exception();}catch(DavException e){check(e.Status==302 && server.Requests.Count==calls+1,"WebDAV redirects never forward application credentials");}
+        server.ListingOverride="<!DOCTYPE x [<!ENTITY external SYSTEM 'https://127.0.0.1/no-fetch'>]><D:multistatus xmlns:D='DAV:'>&external;</D:multistatus>";
+        try {await client.Writers(default);throw new Exception();}catch(InvalidDataException){check(true,"WebDAV rejects XML DTD without external requests");}
+        server.ListingOverride="<D:multistatus xmlns:D='DAV:'><D:response><D:href>https://other.example/streams/"+id+"/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>";
+        try {await client.Writers(default);throw new Exception();}catch(InvalidDataException){check(true,"WebDAV listing cannot escape configured origin/root");}
     }
 }

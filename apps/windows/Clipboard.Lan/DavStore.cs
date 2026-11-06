@@ -10,6 +10,7 @@ public interface IDavStore : ISyncStore
     List<DavEntry> DavEvents(long after);
     void DavReceive(string profile, DavBatch batch);
     List<Change> DavMissing() => MissingPayloads();
+    bool DavRetained(string content) => false;
 }
 public static class DavSql
 {

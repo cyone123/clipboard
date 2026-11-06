@@ -8,6 +8,8 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
     public long ImageLimit { get; set; }=25L*1024*1024;
     public string DownloadDirectory { get; set; }=Path.Combine(Path.GetTempPath(),"ClipDav",profile,writer);
     public Func<Change,string,CancellationToken,Task>? InstallImage { get; set; }
+    private readonly HashSet<string> unavailable=[];
+    private bool Unavailable(Change asset) { if(store.DavRetained(asset.ContentId))unavailable.Add(asset.PayloadHash!);return false; }
     private string? Get(string key)=>store.DavGet(profile,key);
     private void Set(params (string Key,string Value)[] pairs)=>store.DavWrite(profile,pairs.ToDictionary(p=>p.Key,p=>p.Value));
     private static string Blob(string hash)=>$"blobs/{hash[..2]}/{hash}";
@@ -36,7 +38,7 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
     }
     public async Task Run(CancellationToken token=default)
     {
-        Protocol.Require(Protocol.ValidId(writer)); Missing=0; Progress?.Invoke("正在核对同步库");
+        Protocol.Require(Protocol.ValidId(writer)); Missing=0; unavailable.Clear(); Progress?.Invoke("正在核对同步库");
         var repo=await Library(token); await transport.Ensure("streams",token);
         var writers=await transport.Writers(token); Protocol.Require(writers.Length<256 || writers.Contains(writer));
         var brokenStreams=0;
@@ -71,7 +73,7 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
             }
             batch.Validate(); Protocol.Require(batch.RepositoryId==repo && batch.WriterId==writer && batch.Seq==published+1 && local.Seq>=published && local.Seq<=batch.Seq);
             Progress?.Invoke($"正在发布历史 · 批次 {batch.Seq}");
-            await transport.Publish(batch.Path,Protocol.Utf8(Protocol.Encode(batch)),false,token);
+            await transport.Publish(batch.Path,Protocol.Utf8(string.IsNullOrEmpty(frozen)?Protocol.Encode(batch):frozen),false,token);
             local=new(1,repo,writer,batch.Seq);
             await transport.Publish($"streams/{writer}/head.json",Protocol.Utf8(Protocol.Encode(local)),true,token);
             token.ThrowIfCancellationRequested(); published=batch.Seq;
@@ -100,23 +102,24 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
                         else await InstallImage!(asset,path,token);
                     },token);
                     if(!ready) failed.Add(asset.PayloadHash!);
-                } catch(Exception e) when(e is IOException or ArgumentException or System.Runtime.InteropServices.COMException && e is not DavException) { failed.Add(asset.PayloadHash!); }
+                } catch(Exception e) when(e is InvalidDataException or IOException or ArgumentException or System.Runtime.InteropServices.COMException && e is not DavException) { failed.Add(asset.PayloadHash!); }
             }
         }
-        Missing=failed.Count;
+        Missing=failed.Union(unavailable).Count();
         Protocol.Require(brokenStreams==0);
         Set(("last-success",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString()));
     }
     private async Task<bool> UploadBody(Change asset,CancellationToken token)
     {
-        if(asset.Kind!="upsert" || asset.ContentId.StartsWith("image:") && asset.ByteSize>ImageLimit) return false;
+        if(asset.Kind!="upsert") return false;
         if(Get("ack:"+asset.PayloadHash)=="true") return true;
-        var bytes=store.ReadPayload(asset.PayloadHash!,0,Protocol.ChunkSize); if(bytes is null) return false;
+        if(asset.ContentId.StartsWith("image:") && asset.ByteSize>ImageLimit) return Unavailable(asset);
+        var bytes=store.ReadPayload(asset.PayloadHash!,0,Protocol.ChunkSize); if(bytes is null) return Unavailable(asset);
         using var output=new MemoryStream(); output.Write(bytes);
-        while(output.Length<asset.ByteSize) { bytes=store.ReadPayload(asset.PayloadHash!,output.Length,(int)Math.Min(Protocol.ChunkSize,asset.ByteSize-output.Length)); if(bytes is null || bytes.Length==0) return false; output.Write(bytes); }
-        var payload=output.ToArray(); if(payload.Length!=asset.ByteSize || Protocol.Hash(payload)!=asset.PayloadHash) return false;
+        while(output.Length<asset.ByteSize) { bytes=store.ReadPayload(asset.PayloadHash!,output.Length,(int)Math.Min(Protocol.ChunkSize,asset.ByteSize-output.Length)); if(bytes is null || bytes.Length==0) return Unavailable(asset); output.Write(bytes); }
+        var payload=output.ToArray(); if(payload.Length!=asset.ByteSize || Protocol.Hash(payload)!=asset.PayloadHash) return Unavailable(asset);
         try { await transport.Publish(Blob(asset.PayloadHash!),payload,false,token); }
-        catch(DavException e) when(e.Status is 413 or 415) { return false; }
-        Set(("ack:"+asset.PayloadHash,"true")); return true;
+        catch(DavException e) when(e.Status is 413 or 415) { return Unavailable(asset); }
+        Set(("ack:"+asset.PayloadHash,"true")); unavailable.Remove(asset.PayloadHash!); return true;
     }
 }

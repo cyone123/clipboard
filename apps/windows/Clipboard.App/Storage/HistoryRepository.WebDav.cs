@@ -8,6 +8,7 @@ internal sealed partial class HistoryRepository : IDavStore
     public void DavWrite(string profile,Dictionary<string,string> values)
     { lock(gate) { using var db=Open(); using var tx=db.BeginTransaction(); foreach(var (key,value) in values) DavSql.Set(db,tx,profile,key,value); tx.Commit(); } }
     public List<DavEntry> DavEvents(long after) { lock(gate) { using var db=Open(); return DavSql.Events(db,after); } }
+    public bool DavRetained(string content) => ActiveLanItem(content) is not null;
     public void DavReceive(string profile,DavBatch batch)
     {
         batch.Validate(); lock(gate) { using var db=Open(); using var tx=db.BeginTransaction();

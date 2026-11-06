@@ -15,8 +15,12 @@ try {
     if($AllTests) { & (Join-Path $PSScriptRoot 'Test-Lan-Interop.ps1') -AllTests }
     else { & (Join-Path $repo 'apps/android/gradlew.bat') -p (Join-Path $repo 'apps/android') :app:testDebugUnitTest --tests 'com.clipboard.clip.Dav*' --max-workers=4 --console=plain }
     if($LASTEXITCODE -ne 0){throw 'WebDAV Android TLS checks failed'}
+    for($attempt=0;$attempt -lt 50 -and -not(Test-Path -LiteralPath ($fixture+'.verified'));$attempt++){Start-Sleep -Milliseconds 100}
+    if(-not(Test-Path -LiteralPath ($fixture+'.verified'))){throw 'Dotnet did not verify Android journal and payload'}
+    Write-Output 'Bidirectional .NET/Android WebDAV journal and UTF8 payload verified.'
 } finally {
     $env:CLIP_DAV_FIXTURE=$oldFixture; $env:JAVA_HOME=$oldJava; $env:ANDROID_HOME=$oldSdk; $env:GRADLE_USER_HOME=$oldGradle
     if($process -and -not $process.HasExited){Stop-Process -Id $process.Id}
     if(Test-Path -LiteralPath $fixture){Remove-Item -LiteralPath $fixture}
+    if(Test-Path -LiteralPath ($fixture+'.verified')){Remove-Item -LiteralPath ($fixture+'.verified')}
 }

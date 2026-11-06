@@ -7,4 +7,5 @@ $dotnet = if (Test-Path "D:\CS\clipboard\.tools\dotnet\dotnet.exe") { "D:\CS\cli
 if ($LASTEXITCODE -ne 0) { throw 'Windows publish failed.' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\docs\windows-mvp-user-guide.md') -Destination (Join-Path $OutputDirectory '使用说明.md')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\docs\lan-user-guide.md') -Destination (Join-Path $OutputDirectory '局域网同步说明.md')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\docs\webdav-user-guide.md') -Destination (Join-Path $OutputDirectory 'WebDAV同步说明.md')
 Write-Output "测试包：$([IO.Path]::GetFullPath($OutputDirectory))"

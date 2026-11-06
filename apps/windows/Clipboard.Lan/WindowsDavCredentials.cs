@@ -3,6 +3,19 @@ using System.Text;
 
 namespace Clip.Lan;
 
+public interface IDavCredentials
+{
+    (string User,string Password)? Load(string profile);
+    void Save(string profile,string user,string password);
+    void Delete(string profile);
+}
+public sealed class WindowsCredentialStore : IDavCredentials
+{
+    public (string User,string Password)? Load(string profile)=>WindowsDavCredentials.Load(profile);
+    public void Save(string profile,string user,string password)=>WindowsDavCredentials.Save(profile,user,password);
+    public void Delete(string profile)=>WindowsDavCredentials.Delete(profile);
+}
+
 public static class WindowsDavCredentials
 {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct Credential

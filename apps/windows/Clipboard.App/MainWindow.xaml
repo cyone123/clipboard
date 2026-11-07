@@ -60,6 +60,9 @@
         <InfoBar x:Name="Notice" Grid.Row="2" IsOpen="False" Severity="Informational" IsClosable="True" />
         <Grid x:Name="HistoryContent" Grid.Row="3">
           <ListView x:Name="HistoryList" SelectionMode="Extended" SelectionChanged="HistoryList_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
+            <ListView.Resources>
+              <CornerRadius x:Key="ListViewItemCornerRadius">10</CornerRadius>
+            </ListView.Resources>
             <ListView.ItemContainerTransitions>
               <TransitionCollection>
                 <AddDeleteThemeTransition />
@@ -73,16 +76,17 @@
               </StackPanel>
             </ListView.Footer>
             <ListView.ItemContainerStyle>
-              <Style TargetType="ListViewItem">
+              <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                <Setter Property="Padding" Value="0" />
+                <Setter Property="Padding" Value="14" />
                 <Setter Property="Margin" Value="0,0,0,8" />
                 <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
               </Style>
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
               <DataTemplate x:DataType="local:HistoryRow">
-                <Border Tag="{x:Bind Item, Mode=OneWay}" Tapped="History_Tapped" Unloaded="HistoryCard_Unloaded" Padding="14" CornerRadius="10" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <Border Tag="{x:Bind Item, Mode=OneWay}" Tapped="History_Tapped" Unloaded="HistoryCard_Unloaded" Background="Transparent">
                   <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
                   <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>

@@ -309,7 +309,7 @@ public sealed partial class MainWindow : Window
     private async void History_Tapped(object sender, TappedRoutedEventArgs e)
     {
         // The list handles modifier clicks and enters multi-selection after native selection completes.
-        if (multiSelecting || Native.SelectionModifierDown || dialogOpen) return;
+        if (Native.SelectionModifierDown || dialogOpen) return;
         var current = e.OriginalSource as DependencyObject;
         while (current is not null && !ReferenceEquals(current, sender))
         {
@@ -317,7 +317,17 @@ public sealed partial class MainWindow : Window
             if (current is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase or MenuFlyoutItem) return;
             current = VisualTreeHelper.GetParent(current);
         }
-        if ((sender as FrameworkElement)?.Tag is HistorySummary item) { e.Handled = true; await PasteAsync(item); }
+        if ((sender as FrameworkElement)?.Tag is HistorySummary item)
+        {
+            e.Handled = true;
+            if (multiSelecting)
+            {
+                var row = rows.First(r => r.Item.Id == item.Id);
+                (HistoryList.ContainerFromItem(row) as ListViewItem)?.Focus(FocusState.Pointer);
+                ToggleHistorySelection(row);
+            }
+            else await PasteAsync(item);
+        }
     }
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {

@@ -121,11 +121,13 @@ internal sealed class Native : IDisposable
             {
                 RememberTarget();
                 var menu = CreatePopupMenu();
-                AppendMenu(menu, 0, 1, "打开历史"); AppendMenu(menu, 0, 2, "设置"); AppendMenu(menu, 0, 3, "退出 Clip");
+                AppendMenu(menu, 0, 1, "打开历史");
                 AppendMenu(menu, 0, 4, window.CapturePaused ? "恢复捕获" : "暂停捕获");
                 AppendMenu(menu, 0, 5, window.QueueCollecting ? "结束队列收集" : "开始队列收集");
                 AppendMenu(menu, 0, 6, "粘贴队列下一项");
                 AppendMenu(menu, 0, 7, "回退队列一项");
+                AppendMenu(menu, 0, 2, "设置");
+                AppendMenu(menu, 0, 3, "退出 Clip");
                 GetCursorPos(out var point); SetForegroundWindow(Hwnd);
                 var choice = TrackPopupMenu(menu, 0x100, point.X, point.Y, 0, Hwnd, 0);
                 DestroyMenu(menu);

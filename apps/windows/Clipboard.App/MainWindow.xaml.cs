@@ -466,7 +466,7 @@ public sealed partial class MainWindow : Window
                 previewImage = new Image { Source = previewSource, MaxWidth = width, MaxHeight = 380, Stretch = Stretch.Uniform };
                 preview = previewImage;
             }
-            else preview = new TextBox { Text = item.Text ?? item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxHeight = 380, MinWidth = 280 };
+            else preview = CreateTextPreview(item.Text ?? item.Detail);
             dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = item.Kind == "image" ? item.Detail : "内容预览", Content = new ScrollViewer { Content = preview }, CloseButtonText = "关闭" };
             await dialog.ShowAsync();
         }
@@ -479,6 +479,23 @@ public sealed partial class MainWindow : Window
             // source must also be closed if SetBitmapAsync or ShowAsync fails.
             previewSource?.Dispose();
             dialogOpen = false;
+        }
+    }
+    private static TextBox CreateTextPreview(string text) => new()
+    {
+        // TextBox truncates at the first newline if text is assigned before AcceptsReturn.
+        AcceptsReturn = true, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+        MaxHeight = 380, MinWidth = 280, Text = text
+    };
+
+    private static void CheckTextPreview()
+    {
+        foreach (var newline in new[] { "\n", "\r\n", "\r" })
+        {
+            var text = $"第一行{newline}{newline}第三行{newline}{new string('长', 500)}{newline}最后一行";
+            var preview = CreateTextPreview(text);
+            if (preview.Text.ReplaceLineEndings("\n") != text.ReplaceLineEndings("\n"))
+                throw new InvalidOperationException($"Multiline preview lost text: expected {text.Length} characters, got {preview.Text.Length}");
         }
     }
     internal async void ToggleCapture()
@@ -590,6 +607,7 @@ public sealed partial class MainWindow : Window
         await SettingsPage.CheckReuseAsync(service, host.Hwnd);
         await CheckQueueLifecycleAsync();
         await CheckMultiSelectionAsync();
+        CheckTextPreview();
         await CheckHistoryRemovalAsync();
         await CheckFiltersAsync();
         await CheckThumbnailPresenterAsync();

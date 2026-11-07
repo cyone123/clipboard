@@ -13,6 +13,8 @@ public partial class App : Application
         InitializeComponent();
         if (IsSmokeTest)
         {
+            UnhandledException += (_, e) => File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"),
+                System.Text.Json.JsonSerializer.Serialize(new { passed = false, error = e.Exception.ToString() }));
             DebugSettings.IsXamlResourceReferenceTracingEnabled = true;
             DebugSettings.XamlResourceReferenceFailed += (_, e) => File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "smoke-resource-errors.txt"), e.Message + Environment.NewLine);
         }

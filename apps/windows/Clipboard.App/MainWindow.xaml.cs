@@ -45,7 +45,6 @@ public sealed partial class MainWindow : Window
         Title = "Clip";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
-        SystemBackdrop = new DesktopAcrylicBackdrop();
         AppWindow.Resize(new SizeInt32(480, 680));
         AppWindow.IsShownInSwitchers = false;
         if (AppWindow.Presenter is OverlappedPresenter presenter) { presenter.IsMinimizable = false; presenter.IsMaximizable = false; }
@@ -63,7 +62,6 @@ public sealed partial class MainWindow : Window
         service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (quitting) return; host.UpdateTray(); if (AppWindow.IsVisible) await RefreshAsync(preserveRows: true); });
         service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
         host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
-        Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };
         Root.Loaded += Root_Loaded;
         HistoryList.ItemsSource = rows;
         HistoryList.AddHandler(UIElement.TappedEvent, new TappedEventHandler(HistoryList_Tapped), handledEventsToo: true);
@@ -514,7 +512,13 @@ public sealed partial class MainWindow : Window
         var settings = service.Settings;
         Root.RequestedTheme = settings.Theme == "Dark" ? ElementTheme.Dark : settings.Theme == "Light" ? ElementTheme.Light : ElementTheme.Default;
         var effects = settings.VisualEffects && !accessibility.HighContrast;
-        SystemBackdrop = effects ? new DesktopAcrylicBackdrop() : null;
+        // WinUI updates the connected backdrop's theme itself. Replacing it from
+        // ActualThemeChanged tears down a controller while its theme callback runs.
+        if (effects)
+        {
+            if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop();
+        }
+        else if (SystemBackdrop is not null) SystemBackdrop = null;
         Root.Background = effects ? null : Application.Current.Resources["ApplicationPageBackgroundThemeBrush"] as Brush;
     }
     internal void Settings_Click(object sender, RoutedEventArgs e)
@@ -611,6 +615,38 @@ public sealed partial class MainWindow : Window
         await CheckHistoryRemovalAsync();
         await CheckFiltersAsync();
         await CheckThumbnailPresenterAsync();
+        await CheckAppearanceAsync();
+    }
+    private async Task CheckAppearanceAsync()
+    {
+        var original = service.Settings;
+        AppWindow.Show(activateWindow: false);
+        try
+        {
+            await Task.Delay(100);
+            foreach (var effects in new[] { true, false })
+            foreach (var theme in new[] { "Light", "Dark", "System", "Dark" })
+            {
+                OpenSettings();
+                await settingsPage!.UsageRefresh;
+                await settingsPage.SaveAppearanceForCheckAsync(theme, effects);
+                await Task.Delay(50); // Flush theme/layout/backdrop callbacks on the connected window.
+                var expectedTheme = theme == "Light" ? ElementTheme.Light : theme == "Dark" ? ElementTheme.Dark : ElementTheme.Default;
+                if (Root.RequestedTheme != expectedTheme || service.Settings.Theme != theme
+                    || (SystemBackdrop is not null) != (effects && !accessibility.HighContrast)
+                    || !ReferenceEquals(PageHost.Content, HistorySurface))
+                    throw new InvalidOperationException("Saved appearance did not apply immediately");
+                var backdrop = SystemBackdrop;
+                ApplyAppearance();
+                if (!ReferenceEquals(backdrop, SystemBackdrop))
+                    throw new InvalidOperationException("Appearance refresh recreated the connected backdrop");
+            }
+        }
+        finally
+        {
+            await SavePreferencesAsync(original);
+            AppWindow.Hide();
+        }
     }
     private async Task CheckHistoryRemovalAsync()
     {

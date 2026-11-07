@@ -2,6 +2,14 @@ namespace Clip;
 
 public sealed partial class SettingsPage
 {
+    internal async Task SaveAppearanceForCheckAsync(string theme, bool effects)
+    {
+        ThemeBox.SelectedIndex = theme == "Dark" ? 2 : theme == "Light" ? 1 : 0;
+        EffectsToggle.IsOn = effects;
+        await SaveAsync();
+        if (IsActive) throw new InvalidOperationException("Appearance save did not return from settings");
+    }
+
     // Called only by the isolated smoke test. A delayed accepted save must not
     // close a later visit, while reopening must reload persisted preferences/usage.
     internal static async Task CheckReuseAsync(HistoryService service, nint owner)

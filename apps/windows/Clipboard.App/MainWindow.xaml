@@ -28,8 +28,7 @@
           <RowDefinition Height="*" />
           <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <AutoSuggestBox x:Name="SearchBox" Grid.Row="0" PlaceholderText="搜索剪贴板历史" QueryIcon="Find" TextChanged="Search_TextChanged" AutomationProperties.Name="搜索历史" />
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="0">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
@@ -64,6 +63,7 @@
             </Button.Flyout>
           </Button>
         </Grid>
+        <AutoSuggestBox x:Name="SearchBox" Grid.Row="1" PlaceholderText="搜索剪贴板历史" QueryIcon="Find" TextChanged="Search_TextChanged" AutomationProperties.Name="搜索历史" />
         <InfoBar x:Name="Notice" Grid.Row="2" IsOpen="False" Severity="Informational" IsClosable="True" />
         <Grid x:Name="HistoryContent" Grid.Row="3">
           <ListView x:Name="HistoryList" SelectionMode="Extended" IsMultiSelectCheckBoxEnabled="False" SelectionChanged="HistoryList_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="剪贴板历史（单击粘贴，Ctrl 或 Shift 多选）">
@@ -107,7 +107,10 @@
                         <RowDefinition Height="Auto" />
                       </Grid.RowDefinitions>
                       <TextBlock Text="{x:Bind Title, Mode=OneWay}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontSize="14" />
-                      <Grid Grid.Row="1">
+                      <Border Grid.Row="1" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120">
+                        <Image Width="{x:Bind ThumbnailWidth}" Height="{x:Bind ThumbnailHeight}" Loaded="Thumbnail_Loaded" Unloaded="Thumbnail_Unloaded" DataContextChanged="Thumbnail_DataContextChanged" EffectiveViewportChanged="Thumbnail_ViewportChanged" Stretch="Uniform" AutomationProperties.Name="图片缩略图" />
+                      </Border>
+                      <Grid Grid.Row="2">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="*" />
                           <ColumnDefinition Width="Auto" />
@@ -115,14 +118,8 @@
                         <TextBlock Text="{x:Bind Detail, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Detail, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                       </Grid>
-                      <Border Grid.Row="2" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120">
-                        <Image Width="{x:Bind ThumbnailWidth}" Height="{x:Bind ThumbnailHeight}" Loaded="Thumbnail_Loaded" Unloaded="Thumbnail_Unloaded" DataContextChanged="Thumbnail_DataContextChanged" EffectiveViewportChanged="Thumbnail_ViewportChanged" Stretch="Uniform" AutomationProperties.Name="图片缩略图" />
-                      </Border>
                     </Grid>
                     <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="2" VerticalAlignment="Center">
-                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
-                        <FontIcon Glyph="&#xE74D;" FontSize="14" />
-                      </Button>
                       <Button Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
                         <FontIcon Glyph="&#xE712;" FontSize="14" />
                         <Button.Flyout>
@@ -150,6 +147,9 @@
                             </MenuFlyoutItem>
                           </MenuFlyout>
                         </Button.Flyout>
+                      </Button>
+                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
+                        <FontIcon Glyph="&#xE74D;" FontSize="14" />
                       </Button>
                     </StackPanel>
                   </Grid>

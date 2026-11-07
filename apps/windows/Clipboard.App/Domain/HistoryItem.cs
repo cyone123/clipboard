@@ -5,7 +5,7 @@ public sealed record HistoryItem(string Id, string ContentId, string Kind, strin
     long FirstAt, long LastAt, bool Favorite)
 {
     public string Title => Kind == "image" ? "图片" : (Text ?? "")[..Math.Min(Text?.Length ?? 0, 200)].Replace('\r', ' ').Replace('\n', ' ');
-    public string Detail => Kind == "image" ? $"{Width} × {Height} · {Mime?.Replace("image/", "").ToUpperInvariant()} · {Bytes / 1024d:0.#} KB" : $"文本 · {Text?.Length ?? 0:N0} 字符";
+    public string Detail => Kind == "image" ? $"{Width} × {Height} · {Mime?.Replace("image/", "").ToUpperInvariant()} · {Bytes / 1024d:0.#} KB" : $"{Text?.Length ?? 0:N0} 字符";
     public string TimeLabel => DateTimeOffset.FromUnixTimeMilliseconds(LastAt).LocalDateTime.ToString("MM-dd HH:mm");
 }
 
@@ -20,7 +20,7 @@ public sealed record HistorySummary(string Id, string Kind, string Summary, long
     string? Mime, int Width, int Height, long Bytes, long LastAt, bool Favorite)
 {
     public string Title => Kind == "image" ? "图片" : Summary.Replace('\r', ' ').Replace('\n', ' ');
-    public string Detail => Kind == "image" ? $"{Width} × {Height} · {Mime?.Replace("image/", "").ToUpperInvariant()} · {Bytes / 1024d:0.#} KB" : $"文本 · {TextLength:N0} 字符";
+    public string Detail => Kind == "image" ? $"{Width} × {Height} · {Mime?.Replace("image/", "").ToUpperInvariant()} · {Bytes / 1024d:0.#} KB" : $"{TextLength:N0} 字符";
     public string TimeLabel => DateTimeOffset.FromUnixTimeMilliseconds(LastAt).LocalDateTime.ToString("MM-dd HH:mm");
 }
 

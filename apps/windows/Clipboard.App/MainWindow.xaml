@@ -94,6 +94,26 @@
             <ListView.ItemTemplate>
               <DataTemplate x:DataType="local:HistoryRow">
                 <Border Tag="{x:Bind Item, Mode=OneWay}" PointerPressed="History_PointerPressed" Tapped="History_Tapped" Unloaded="HistoryCard_Unloaded" Background="Transparent" Padding="14">
+                  <Border.ContextFlyout>
+                    <MenuFlyout>
+                      <MenuFlyoutItem Text="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="RowCopy_Click">
+                        <MenuFlyoutItem.Icon>
+                          <FontIcon Glyph="&#xE8C8;" />
+                        </MenuFlyoutItem.Icon>
+                      </MenuFlyoutItem>
+                      <MenuFlyoutItem Text="预览" Tag="{x:Bind Item, Mode=OneWay}" Click="RowPreview_Click">
+                        <MenuFlyoutItem.Icon>
+                          <FontIcon Glyph="&#xE890;" />
+                        </MenuFlyoutItem.Icon>
+                      </MenuFlyoutItem>
+                      <MenuFlyoutSeparator />
+                      <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
+                        <MenuFlyoutItem.Icon>
+                          <FontIcon Glyph="&#xE710;" />
+                        </MenuFlyoutItem.Icon>
+                      </MenuFlyoutItem>
+                    </MenuFlyout>
+                  </Border.ContextFlyout>
                   <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
                   <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
@@ -118,37 +138,14 @@
                         <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                       </Grid>
                     </Grid>
-                    <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="4" Margin="6,-12,6,-12" VerticalAlignment="Center">
-                      <Button Style="{ThemeResource SubtleButtonStyle}" Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="3" ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
-                        <FontIcon Glyph="&#xE712;" FontSize="14" />
-                        <Button.Flyout>
-                          <MenuFlyout Placement="Right">
-                            <MenuFlyoutItem Text="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="RowCopy_Click">
-                              <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE8C8;" />
-                              </MenuFlyoutItem.Icon>
-                            </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="预览" Tag="{x:Bind Item, Mode=OneWay}" Click="RowPreview_Click">
-                              <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE890;" />
-                              </MenuFlyoutItem.Icon>
-                            </MenuFlyoutItem>
-                            <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
-                              <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE710;" />
-                              </MenuFlyoutItem.Icon>
-                            </MenuFlyoutItem>
-                          </MenuFlyout>
-                        </Button.Flyout>
-                      </Button>
-                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowFavorite_Click" Style="{ThemeResource SubtleButtonStyle}" Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="3" ToolTipService.ToolTip="{x:Bind FavoriteActionText, Mode=OneWay}" AutomationProperties.Name="{x:Bind FavoriteActionText, Mode=OneWay}">
+                    <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="8" Margin="6,0" VerticalAlignment="Center">
+                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowFavorite_Click" Style="{ThemeResource SubtleButtonStyle}" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="5" ToolTipService.ToolTip="{x:Bind FavoriteActionText, Mode=OneWay}" AutomationProperties.Name="{x:Bind FavoriteActionText, Mode=OneWay}">
                         <Grid>
                           <FontIcon Glyph="&#xE734;" FontSize="14" Visibility="{x:Bind UnfavoriteVisibility, Mode=OneWay}" />
                           <FontIcon Glyph="&#xE735;" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Visibility="{x:Bind FavoriteVisibility, Mode=OneWay}" />
                         </Grid>
                       </Button>
-                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="3" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
+                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="5" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
                         <FontIcon Glyph="&#xE74D;" FontSize="14" />
                       </Button>
                     </StackPanel>

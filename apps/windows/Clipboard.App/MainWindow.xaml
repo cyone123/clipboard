@@ -35,11 +35,18 @@
             <ColumnDefinition Width="Auto" />
           </Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <ToggleButton x:Name="HistoryTab" Content="历史" IsChecked="True" Click="HistoryTab_Click" />
-            <ToggleButton x:Name="FavoritesTab" Content="收藏" Click="FavoritesTab_Click" />
-            <ToggleButton x:Name="QueueTab" Content="队列" Click="QueueTab_Click" />
+            <ToggleButton x:Name="HistoryTab" IsChecked="True" Click="HistoryTab_Click" Padding="10,6" AutomationProperties.Name="历史">
+              <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE81C;" FontSize="14"/><TextBlock Text="历史"/></StackPanel>
+            </ToggleButton>
+            <ToggleButton x:Name="FavoritesTab" Click="FavoritesTab_Click" Padding="10,6" AutomationProperties.Name="收藏">
+              <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE734;" FontSize="14"/><TextBlock Text="收藏"/></StackPanel>
+            </ToggleButton>
+            <ToggleButton x:Name="QueueTab" Click="QueueTab_Click" Padding="10,6" AutomationProperties.Name="队列">
+              <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE8FD;" FontSize="14"/><TextBlock Text="队列"/></StackPanel>
+            </ToggleButton>
           </StackPanel>
-          <Button x:Name="FilterButton" Grid.Column="1" Content="筛选" AutomationProperties.Name="筛选历史和收藏">
+          <Button x:Name="FilterButton" Grid.Column="1" Padding="10,6" AutomationProperties.Name="筛选历史和收藏">
+            <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE71C;" FontSize="14"/><TextBlock x:Name="FilterLabel" Text="筛选"/></StackPanel>
             <Button.Flyout>
               <Flyout Placement="BottomEdgeAlignedRight">
                 <StackPanel Width="260" Spacing="12">
@@ -203,7 +210,9 @@
           <TextBlock x:Name="SelectionCount" HorizontalAlignment="Right" Visibility="Collapsed" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
           <Grid Grid.Row="1" ColumnSpacing="8">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <ToggleButton x:Name="MultiSelectButton" Content="多选" Click="MultiSelect_Click" />
+            <ToggleButton x:Name="MultiSelectButton" Click="MultiSelect_Click" Padding="10,6" AutomationProperties.Name="多选">
+              <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon x:Name="MultiSelectIcon" Glyph="&#xE762;" FontSize="14"/><TextBlock x:Name="MultiSelectLabel" Text="多选"/></StackPanel>
+            </ToggleButton>
             <StackPanel x:Name="SelectionActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
               <Button x:Name="DeleteSelectedButton" Content="删除" Padding="8,6" Click="DeleteSelected_Click" />
               <Button x:Name="FavoriteSelectedButton" Content="收藏" Padding="8,6" Click="FavoriteSelected_Click" />

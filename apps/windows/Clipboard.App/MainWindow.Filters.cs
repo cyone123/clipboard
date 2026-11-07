@@ -29,7 +29,7 @@ public sealed partial class MainWindow
     {
         var count = (TypeFilter.SelectedIndex > 0 ? 1 : 0) + (StartDateFilter.Date.HasValue ? 1 : 0)
             + (!favorites && HideFavoritesFilter.IsChecked == true ? 1 : 0);
-        FilterButton.Content = count == 0 ? "筛选" : $"筛选 · {count}";
+        FilterLabel.Text = count == 0 ? "筛选" : $"筛选 · {count}";
     }
 
     private async void ResetFilters_Click(object sender, RoutedEventArgs e) => await ResetFiltersAsync();
@@ -56,13 +56,13 @@ public sealed partial class MainWindow
         StartDateFilter.Date = DateTimeOffset.Now.AddDays(-1);
         HideFavoritesFilter.IsChecked = true;
         await ApplyFiltersAsync();
-        if (rows.Count != 1 || rows[0].Item.Favorite || (string)FilterButton.Content != "筛选 · 3")
+        if (rows.Count != 1 || rows[0].Item.Favorite || FilterLabel.Text != "筛选 · 3")
             throw new InvalidOperationException("History filters did not combine");
         favorites = true;
         SetQueueVisible(false);
         await RefreshAsync();
         if (rows.Count != 1 || !rows[0].Item.Favorite || TypeFilter.SelectedIndex != 1 || !StartDateFilter.Date.HasValue
-            || HideFavoritesFilter.Visibility != Visibility.Collapsed || (string)FilterButton.Content != "筛选 · 2")
+            || HideFavoritesFilter.Visibility != Visibility.Collapsed || FilterLabel.Text != "筛选 · 2")
             throw new InvalidOperationException("Favorites did not share date/type or ignored the wrong filters");
         favorites = false;
         SetQueueVisible(false);
@@ -74,7 +74,7 @@ public sealed partial class MainWindow
         if (rows.Count != 0 || EmptyTitle.Text != "未找到匹配内容")
             throw new InvalidOperationException("Date filter empty state failed");
         await ResetFiltersAsync();
-        if (rows.Count != 2 || (string)FilterButton.Content != "筛选")
+        if (rows.Count != 2 || FilterLabel.Text != "筛选")
             throw new InvalidOperationException("Reset did not restore history");
     }
 }

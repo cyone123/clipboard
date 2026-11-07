@@ -15,7 +15,9 @@ public sealed partial class MainWindow
     {
         multiSelecting = enabled;
         MultiSelectButton.IsChecked = enabled;
-        MultiSelectButton.Content = enabled ? "完成" : "多选";
+        MultiSelectLabel.Text = enabled ? "完成" : "多选";
+        MultiSelectIcon.Glyph = enabled ? "\uE73E" : "\uE762";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(MultiSelectButton, MultiSelectLabel.Text);
         if (!preserveSelection) HistoryList.SelectedItems.Clear();
         UpdateSelectionActions();
     }

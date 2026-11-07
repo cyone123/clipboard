@@ -126,7 +126,7 @@ public sealed partial class MainWindow : Window
             var filtered = query.Length > 0 || kind.Length > 0 || since.HasValue || hideFavorites;
             EmptyTitle.Text = filtered ? "未找到匹配内容" : onlyFavorites ? "暂无收藏内容" : "暂无历史记录";
             EmptyDescription.Text = filtered ? "请调整搜索关键词或筛选条件。"
-                : onlyFavorites ? "可通过记录的更多操作菜单添加收藏。"
+                : onlyFavorites ? "点击记录右侧的星形按钮即可添加收藏。"
                 : service.Paused ? "捕获已暂停，可在设置中恢复。"
                 : "复制的文本和图片将自动保存到历史记录。";
         }

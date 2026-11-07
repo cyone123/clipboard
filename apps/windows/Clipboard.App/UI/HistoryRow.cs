@@ -15,11 +15,19 @@ public sealed class HistoryRow(HistorySummary item) : INotifyPropertyChanged
         Item = item;
         PropertyChanged?.Invoke(this, new(nameof(Item)));
         if (Title != oldTitle) PropertyChanged?.Invoke(this, new(nameof(Title)));
-        if (FavoriteActionText != oldAction) PropertyChanged?.Invoke(this, new(nameof(FavoriteActionText)));
+        if (FavoriteActionText != oldAction)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(FavoriteActionText)));
+            PropertyChanged?.Invoke(this, new(nameof(FavoriteVisibility)));
+            PropertyChanged?.Invoke(this, new(nameof(UnfavoriteVisibility)));
+        }
         if (Detail != oldDetail) PropertyChanged?.Invoke(this, new(nameof(Detail)));
         if (TimeLabel != oldTime) PropertyChanged?.Invoke(this, new(nameof(TimeLabel)));
     }
-    public string Title => (Item.Favorite ? "★  " : "") + Item.Title;
+    public string Title => Item.Title;
+    public Visibility FavoriteVisibility => Item.Favorite ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility UnfavoriteVisibility => Item.Favorite ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility TextVisibility => Item.Kind == "image" ? Visibility.Collapsed : Visibility.Visible;
     public string FavoriteActionText => Item.Favorite ? "取消收藏" : "收藏";
     public string Detail => Item.Detail;
     public string TimeLabel => Item.TimeLabel;

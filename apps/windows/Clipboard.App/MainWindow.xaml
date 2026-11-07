@@ -100,17 +100,16 @@
                       <ColumnDefinition Width="*" />
                       <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Grid RowSpacing="8">
+                    <Grid RowSpacing="16">
                       <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                       </Grid.RowDefinitions>
-                      <TextBlock Text="{x:Bind Title, Mode=OneWay}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontSize="14" />
-                      <Border Grid.Row="1" Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120">
+                      <TextBlock Visibility="{x:Bind TextVisibility}" Height="40" Text="{x:Bind Title, Mode=OneWay}" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontSize="14" />
+                      <Border Visibility="{x:Bind ImageVisibility}" CornerRadius="6" HorizontalAlignment="Left" MaxHeight="120">
                         <Image Width="{x:Bind ThumbnailWidth}" Height="{x:Bind ThumbnailHeight}" Loaded="Thumbnail_Loaded" Unloaded="Thumbnail_Unloaded" DataContextChanged="Thumbnail_DataContextChanged" EffectiveViewportChanged="Thumbnail_ViewportChanged" Stretch="Uniform" AutomationProperties.Name="图片缩略图" />
                       </Border>
-                      <Grid Grid.Row="2">
+                      <Grid Grid.Row="1">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="*" />
                           <ColumnDefinition Width="Auto" />
@@ -119,8 +118,8 @@
                         <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                       </Grid>
                     </Grid>
-                    <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="2" VerticalAlignment="Center">
-                      <Button Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
+                    <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="4" Margin="6,-12,6,-12" VerticalAlignment="Center">
+                      <Button Style="{ThemeResource SubtleButtonStyle}" Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="3" ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
                         <FontIcon Glyph="&#xE712;" FontSize="14" />
                         <Button.Flyout>
                           <MenuFlyout Placement="Right">
@@ -134,11 +133,6 @@
                                 <FontIcon Glyph="&#xE890;" />
                               </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="{x:Bind FavoriteActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}" Click="RowFavorite_Click">
-                              <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE734;" />
-                              </MenuFlyoutItem.Icon>
-                            </MenuFlyoutItem>
                             <MenuFlyoutSeparator />
                             <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
                               <MenuFlyoutItem.Icon>
@@ -148,7 +142,13 @@
                           </MenuFlyout>
                         </Button.Flyout>
                       </Button>
-                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Padding="7" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
+                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowFavorite_Click" Style="{ThemeResource SubtleButtonStyle}" Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="3" ToolTipService.ToolTip="{x:Bind FavoriteActionText, Mode=OneWay}" AutomationProperties.Name="{x:Bind FavoriteActionText, Mode=OneWay}">
+                        <Grid>
+                          <FontIcon Glyph="&#xE734;" FontSize="14" Visibility="{x:Bind UnfavoriteVisibility, Mode=OneWay}" />
+                          <FontIcon Glyph="&#xE735;" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Visibility="{x:Bind FavoriteVisibility, Mode=OneWay}" />
+                        </Grid>
+                      </Button>
+                      <Button Tag="{x:Bind Item, Mode=OneWay}" Click="RowDelete_Click" Style="{ThemeResource SubtleButtonStyle}" Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="3" ToolTipService.ToolTip="删除记录" AutomationProperties.Name="删除记录">
                         <FontIcon Glyph="&#xE74D;" FontSize="14" />
                       </Button>
                     </StackPanel>

@@ -66,6 +66,7 @@ public sealed partial class MainWindow : Window
         Root.ActualThemeChanged += (_, _) => { if (ready) ApplyAppearance(); };
         Root.Loaded += Root_Loaded;
         HistoryList.ItemsSource = rows;
+        HistoryList.AddHandler(UIElement.TappedEvent, new TappedEventHandler(HistoryList_Tapped), handledEventsToo: true);
         QueueList.ItemsSource = queueRows;
         RestoreBounds();
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
@@ -307,7 +308,7 @@ public sealed partial class MainWindow : Window
     private async void FavoritesTab_Click(object sender, RoutedEventArgs e) { favorites = true; SetQueueVisible(false); await RefreshAsync(); }
     private async void History_Tapped(object sender, TappedRoutedEventArgs e)
     {
-        // Modifier clicks retain native extended selection; an ordinary content click pastes that row.
+        // The list handles modifier clicks and enters multi-selection after native selection completes.
         if (multiSelecting || Native.SelectionModifierDown || dialogOpen) return;
         var current = e.OriginalSource as DependencyObject;
         while (current is not null && !ReferenceEquals(current, sender))

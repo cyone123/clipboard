@@ -15,12 +15,14 @@ internal sealed class ThumbnailPresenter
         internal bool Completed;
     }
     private readonly Dictionary<Image, Request> visible = new();
-    // Each disk thumbnail is at most 256 x 256 BGRA, charged conservatively in full.
+    // Charge the requested decode bounds in BGRA for originals and disk thumbnails.
     // Visible Image.Source references are released separately when leaving the viewport.
     private readonly BoundedLruCache<Key, BitmapImage> cache = new(24, 6 * 1024 * 1024);
     private bool pumping;
     private int generation;
     internal Task Completion { get; private set; } = Task.CompletedTask;
+    internal long CachedBytes => cache.Bytes;
+    internal int CachedCount => cache.Count;
 
     internal ThumbnailPresenter(Func<string, long, Task<string>> ensureSource)
     {
@@ -35,33 +37,12 @@ internal sealed class ThumbnailPresenter
     internal void Show(Image image, HistoryRow row, double scale)
     {
         if (row.Item.BlobId is not { } hash) { Hide(image); return; }
-        var isThumbnail = ImageStore.ShouldUseThumbnail(row.Item.Bytes);
-        int targetWidth;
-        int targetHeight;
-        if (isThumbnail)
-        {
-            var physW = Math.Max(1, (int)Math.Ceiling(row.ThumbnailWidth * scale));
-            var physH = Math.Max(1, (int)Math.Ceiling(row.ThumbnailHeight * scale));
-            var fit = Math.Min(1d, Math.Min(256d / physW, 256d / physH));
-            targetWidth = Math.Max(1, (int)Math.Round(physW * fit));
-            targetHeight = Math.Max(1, (int)Math.Round(physH * fit));
-        }
-        else
-        {
-            if (row.Item.Width > 1024 || row.Item.Height > 1024)
-            {
-                var physW = Math.Max(1, (int)Math.Ceiling(row.ThumbnailWidth * scale));
-                var physH = Math.Max(1, (int)Math.Ceiling(row.ThumbnailHeight * scale));
-                var fit = Math.Min(1d, Math.Min(512d / physW, 512d / physH));
-                targetWidth = Math.Max(1, (int)Math.Round(physW * fit));
-                targetHeight = Math.Max(1, (int)Math.Round(physH * fit));
-            }
-            else
-            {
-                targetWidth = 0;
-                targetHeight = 0;
-            }
-        }
+        var limit = ImageStore.ShouldUseThumbnail(row.Item.Bytes) ? 256 : 512;
+        var physW = Math.Max(1, (int)Math.Ceiling(row.ThumbnailWidth * scale));
+        var physH = Math.Max(1, (int)Math.Ceiling(row.ThumbnailHeight * scale));
+        var fit = Math.Min(1d, Math.Min((double)limit / physW, (double)limit / physH));
+        var targetWidth = Math.Max(1, (int)Math.Round(physW * fit));
+        var targetHeight = Math.Max(1, (int)Math.Round(physH * fit));
         var key = new Key(hash, row.Item.Bytes, targetWidth, targetHeight);
         if (visible.TryGetValue(image, out var previous) && previous.Key == key) return;
         Hide(image);
@@ -96,16 +77,19 @@ internal sealed class ThumbnailPresenter
                         var path = await ensureSource(key.Hash, key.Bytes);
                         if (version != generation || !visible.Values.Any(r => r.Key == key)) continue;
                         source = new BitmapImage();
-                        if (key.Width > 0 && key.Height > 0)
-                        {
-                            if (key.Width >= key.Height) source.DecodePixelWidth = key.Width;
-                            else source.DecodePixelHeight = key.Height;
-                        }
+                        if (key.Width >= key.Height) source.DecodePixelWidth = key.Width;
+                        else source.DecodePixelHeight = key.Height;
                         using var file = File.OpenRead(path);
                         using var stream = file.AsRandomAccessStream();
                         await source.SetSourceAsync(stream);
                         if (version != generation || !visible.Values.Any(r => r.Key == key)) continue;
-                        cache.Add(key, source, 256 * 256 * 4);
+                        // PixelWidth/Height report the intrinsic size, even after a scaled decode.
+                        // Derive the other edge from that aspect ratio and round up for budgeting.
+                        var decodedWidth = key.Width >= key.Height ? key.Width
+                            : (int)Math.Ceiling((double)key.Height * source.PixelWidth / source.PixelHeight);
+                        var decodedHeight = key.Width >= key.Height
+                            ? (int)Math.Ceiling((double)key.Width * source.PixelHeight / source.PixelWidth) : key.Height;
+                        cache.Add(key, source, (long)decodedWidth * decodedHeight * 4);
                     }
                     foreach (var (image, request) in visible.Where(pair => pair.Value.Key == key).ToArray())
                     {

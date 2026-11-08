@@ -747,5 +747,65 @@ public sealed partial class MainWindow : Window
         var wideRow = new HistoryRow(new HistorySummary("wide", "image", "", 0, imported.Hash, imported.Mime, 256, 65, 50 * 1024, 0, false));
         if (Math.Abs((wideRow.ThumbnailWidth / wideRow.ThumbnailHeight) - (256.0 / 65.0)) > 0.01)
             throw new InvalidOperationException("Wide image row aspect ratio check failed");
+
+        var displayProbe = new ThumbnailPresenter(service.EnsureDisplayImageAsync);
+        var target = new Image();
+        foreach (var (width, height, largeFile) in new[]
+        {
+            (1024, 256, false), (256, 1024, false), (1024, 1024, false),
+            (2048, 512, false), (1024, 256, true), (256, 1024, true)
+        })
+        {
+            using var sample = new Windows.Graphics.Imaging.SoftwareBitmap(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+                width, height, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+            if (largeFile)
+            {
+                var pixels = new byte[width * height * 4];
+                new Random(42).NextBytes(pixels);
+                for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+                sample.CopyFromBuffer(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(pixels));
+            }
+            var asset = await service.Images.ImportAsync(await ImageStore.EncodeAsync(sample, Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId), "PNG");
+            if (ImageStore.ShouldUseThumbnail(asset.Bytes) != largeFile)
+                throw new InvalidOperationException("Decode fixture did not exercise the requested image tier");
+            var sampleRow = new HistoryRow(new HistorySummary("decode", "image", "", 0, asset.Hash, asset.Mime,
+                asset.Width, asset.Height, asset.Bytes, 0, false));
+            foreach (var scale in new[] { 1d, 2d, 4d })
+            {
+                displayProbe.Reset(clearCache: true);
+                displayProbe.Show(target, sampleRow, scale);
+                await displayProbe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+                if (target.Source is not Microsoft.UI.Xaml.Media.Imaging.BitmapImage decoded)
+                    throw new InvalidOperationException("Display image decode failed");
+                var limit = largeFile ? 256 : 512;
+                var expectedEdge = Math.Min(limit, Math.Ceiling(Math.Max(sampleRow.ThumbnailWidth, sampleRow.ThumbnailHeight) * scale));
+                if (Math.Abs(Math.Max(decoded.DecodePixelWidth, decoded.DecodePixelHeight) - expectedEdge) > 1
+                    || Math.Min(decoded.DecodePixelWidth, decoded.DecodePixelHeight) != 0
+                    || Math.Abs(decoded.PixelWidth * (double)height / width - decoded.PixelHeight) > 1)
+                    throw new InvalidOperationException($"Decode bounds/aspect ratio failed: {width}x{height}, scale {scale}, large {largeFile}: {decoded.PixelWidth}x{decoded.PixelHeight}");
+                var expectedWidth = width >= height ? (int)expectedEdge : (int)Math.Ceiling(expectedEdge * width / height);
+                var expectedHeight = width >= height ? (int)Math.Ceiling(expectedEdge * height / width) : (int)expectedEdge;
+                if (displayProbe.CachedBytes != (long)expectedWidth * expectedHeight * 4)
+                    throw new InvalidOperationException("Decoded image cache cost does not match its pixels");
+                displayProbe.Hide(target);
+            }
+        }
+
+        displayProbe.Reset(clearCache: true);
+        for (var i = 0; i < 8; i++)
+        {
+            using var sample = new Windows.Graphics.Imaging.SoftwareBitmap(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+                1024, 1024 - i, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+            var asset = await service.Images.ImportAsync(await ImageStore.EncodeAsync(sample, Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId), "PNG");
+            var sampleRow = new HistoryRow(new HistorySummary("budget", "image", "", 0, asset.Hash, asset.Mime,
+                asset.Width, asset.Height, asset.Bytes, 0, false));
+            displayProbe.Show(target, sampleRow, 4);
+            await displayProbe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            if (target.Source is null) throw new InvalidOperationException("Cache budget fixture decode failed");
+            displayProbe.Hide(target);
+        }
+        if (displayProbe.CachedCount >= 8 || displayProbe.CachedBytes > 6 * 1024 * 1024)
+            throw new InvalidOperationException("Decoded image cache did not evict at its byte budget");
+        displayProbe.Reset(clearCache: true);
     }
 }

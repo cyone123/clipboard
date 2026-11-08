@@ -125,6 +125,11 @@ internal sealed class HistoryService
         }
         finally { serial.Release(); }
     }
+    internal async Task<string> EnsureDisplayImageAsync(string hash, long bytes)
+    {
+        if (!ImageStore.ShouldUseThumbnail(bytes)) return Images.OriginalPath(hash);
+        return await EnsureThumbnailAsync(hash).ConfigureAwait(false);
+    }
     internal Task InstallLanAsync(Clip.Lan.Change asset, string path, CancellationToken token) => captures.RunAsync(async () =>
     {
         await serial.WaitAsync(token).ConfigureAwait(false);

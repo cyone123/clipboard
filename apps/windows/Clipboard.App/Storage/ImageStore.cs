@@ -11,6 +11,8 @@ internal sealed class ImageStore : IBlobStore
 {
     internal const int MaxPixels = 40_000_000;
     internal const int MaxBytes = 25 * 1024 * 1024;
+    internal const long ThumbnailThresholdBytes = 100 * 1024;
+    internal static bool ShouldUseThumbnail(long bytes) => bytes > ThumbnailThresholdBytes;
     private readonly string root;
     internal ImageStore(string? root = null)
     {

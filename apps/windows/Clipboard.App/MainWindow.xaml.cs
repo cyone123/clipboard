@@ -55,7 +55,7 @@ public sealed partial class MainWindow : Window
         service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
         if (!App.IsSmokeTest || App.IsSettingsMemoryTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; webdav=new WebDavManager(service,lan); service.LanDiagnostic = ()=>"LAN: "+lan.DiagnosticsJson()+"\nWebDAV: "+webdav.Diagnostics(); }
         catch { ShowStatus("LAN 身份初始化失败，本地功能可继续使用。"); }
-        thumbnails = new ThumbnailPresenter(hash => Task.Run(() => service.EnsureThumbnailAsync(hash)));
+        thumbnails = new ThumbnailPresenter((hash, bytes) => Task.Run(() => service.EnsureDisplayImageAsync(hash, bytes)));
         var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
         ApplyAppearance(); UpdateCaptureStatus();
         host.ClipboardChanged += async () => await service.CaptureAsync();
@@ -744,5 +744,8 @@ public sealed partial class MainWindow : Window
         gate.SetResult(service.Images.ThumbnailPath(imported.Hash));
         await probe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
         if (first.Source is not null) throw new InvalidOperationException("Stale thumbnail restored after idle clear");
+        var wideRow = new HistoryRow(new HistorySummary("wide", "image", "", 0, imported.Hash, imported.Mime, 256, 65, 50 * 1024, 0, false));
+        if (Math.Abs((wideRow.ThumbnailWidth / wideRow.ThumbnailHeight) - (256.0 / 65.0)) > 0.01)
+            throw new InvalidOperationException("Wide image row aspect ratio check failed");
     }
 }

@@ -125,3 +125,14 @@ await images.ImportAsync(original, "PNG");
 File.Delete(images.ThumbnailPath(imported.Hash));
 await images.EnsureThumbnailAsync(imported.Hash);
 Check(File.Exists(images.ThumbnailPath(imported.Hash)), "missing thumbnail can be rebuilt on demand from the original stream");
+Check(!ImageStore.ShouldUseThumbnail(100 * 1024), "images up to 100KB do not use thumbnails");
+Check(!ImageStore.ShouldUseThumbnail(1024), "small image does not use thumbnails");
+Check(ImageStore.ShouldUseThumbnail(100 * 1024 + 1), "images larger than 100KB use thumbnails");
+Check(ImageStore.ShouldUseThumbnail(500 * 1024), "500KB image uses thumbnails");
+repository.Upsert("image:" + imported.Hash, "image", null, imported.Hash, imported.Mime,
+    imported.Width, imported.Height, imported.Bytes, imported.Format, imported.Representation, null);
+var testService = new HistoryService(new ClipboardAccess(0, () => (null, null)), repository, images, disableCapture: true);
+Check(await testService.EnsureDisplayImageAsync(imported.Hash, 100 * 1024) == images.OriginalPath(imported.Hash),
+    "tiered display image returns original path for images <= 100KB");
+Check(await testService.EnsureDisplayImageAsync(imported.Hash, 100 * 1024 + 1) == images.ThumbnailPath(imported.Hash),
+    "tiered display image returns thumbnail path for images > 100KB");

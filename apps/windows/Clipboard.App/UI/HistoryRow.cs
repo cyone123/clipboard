@@ -12,6 +12,7 @@ public sealed class HistoryRow(HistorySummary item) : INotifyPropertyChanged
         if (Item == item) return;
         if (Item.Id != item.Id) throw new ArgumentException("Cannot change a history row's identity.", nameof(item));
         var oldTitle = Title; var oldAction = FavoriteActionText; var oldDetail = Detail; var oldTime = TimeLabel;
+        var oldWidth = ThumbnailWidth; var oldHeight = ThumbnailHeight;
         Item = item;
         PropertyChanged?.Invoke(this, new(nameof(Item)));
         if (Title != oldTitle) PropertyChanged?.Invoke(this, new(nameof(Title)));
@@ -23,6 +24,8 @@ public sealed class HistoryRow(HistorySummary item) : INotifyPropertyChanged
         }
         if (Detail != oldDetail) PropertyChanged?.Invoke(this, new(nameof(Detail)));
         if (TimeLabel != oldTime) PropertyChanged?.Invoke(this, new(nameof(TimeLabel)));
+        if (ThumbnailWidth != oldWidth) PropertyChanged?.Invoke(this, new(nameof(ThumbnailWidth)));
+        if (ThumbnailHeight != oldHeight) PropertyChanged?.Invoke(this, new(nameof(ThumbnailHeight)));
     }
     public string Title => Item.Title;
     public Visibility FavoriteVisibility => Item.Favorite ? Visibility.Visible : Visibility.Collapsed;

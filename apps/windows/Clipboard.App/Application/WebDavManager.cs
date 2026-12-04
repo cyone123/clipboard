@@ -96,6 +96,7 @@ internal sealed class WebDavManager : IAsyncDisposable
             run=Task.Run(async()=> {
                 try { Status="正在连接 WebDAV"; Changed?.Invoke(); await operation(token); }
                 catch(OperationCanceledException) { Status="同步已取消 · 已完成进度保留"; }
+                catch(InvalidOperationException e) { Status=e.Message; }
                 catch(DavPausedException e) { Status="限流等待至 "+DateTimeOffset.FromUnixTimeMilliseconds(e.Until).ToLocalTime().ToString("HH:mm"); }
                 catch(DavException e) { if(Profile!="" && e.Status is >=400 and <500)service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status=e.Status is 401 or 403?"凭证或权限无效，请修正后重新保存":"WebDAV服务拒绝请求，请检查地址与方法支持"; }
                 catch(Exception e) when(e is InvalidDataException or System.Text.Json.JsonException) { if(Profile!="")service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status="同步库或内容校验失败，请检查远端目录；未清理本地历史"; }

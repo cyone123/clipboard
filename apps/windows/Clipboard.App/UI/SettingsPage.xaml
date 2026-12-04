@@ -58,7 +58,7 @@
           </StackPanel></Border>
         </StackPanel>
         <StackPanel x:Name="LanSection" Spacing="10"/>
-        <StackPanel Spacing="10"><TextBlock Text="关于 Clip" FontWeight="SemiBold"/><TextBlock Text="本地优先的剪贴板历史工具。开启 LAN 后通过加密连接与可信设备同步，不上传云端。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        <StackPanel Spacing="10"><TextBlock Text="关于 Clip" FontWeight="SemiBold"/><TextBlock Text="本地优先的剪贴板历史工具。默认仅保存在本机，可按需开启局域网加密同步或自有 WebDAV 同步。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           <StackPanel Orientation="Horizontal" Spacing="8"><Button Content="打开数据目录" Click="OpenData_Click"/><Button Content="导出诊断日志" Click="Export_Click"/></StackPanel>
         </StackPanel>
       </StackPanel>

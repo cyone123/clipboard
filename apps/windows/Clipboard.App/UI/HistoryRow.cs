@@ -35,6 +35,7 @@ public sealed class HistoryRow(HistorySummary item) : INotifyPropertyChanged
     public string Detail => Item.Detail;
     public string TimeLabel => Item.TimeLabel;
     public Visibility ImageVisibility => Item.Kind == "image" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility QueueVisibility => Item.Kind == "files" ? Visibility.Collapsed : Visibility.Visible;
     private double ThumbnailScale => Math.Min(1d, Math.Min(256d / Math.Max(1, Item.Width), 120d / Math.Max(1, Item.Height)));
     public double ThumbnailWidth => Math.Max(1, Item.Width * ThumbnailScale);
     public double ThumbnailHeight => Math.Max(1, Item.Height * ThumbnailScale);

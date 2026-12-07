@@ -419,6 +419,24 @@ public sealed partial class MainWindow : Window
     {
         var item = await LoadItemAsync(summary.Id);
         if (item is null) return false;
+        if (item.Kind == "files")
+        {
+            var paths = item.Text!.Split('\n');
+            try
+            {
+                await Task.Run(() =>
+                {
+                    foreach (var path in paths) File.GetAttributes(path);
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ShowStatus("原文件或文件夹已移动、删除或无法访问。");
+                return false;
+            }
+            clipboard.WriteFiles(paths);
+            return true;
+        }
         await WriteItemAsync(item);
         return true;
     }

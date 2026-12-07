@@ -54,7 +54,8 @@ internal sealed class CaptureQueue(Func<ClipboardPayload, Task> process, int max
             if (entries >= maxEntries || bytes >= maxBytes) throw new CaptureQueueFullException();
             var payload = read(checked(maxBytes - (int)bytes));
             if (payload is null) return Task.CompletedTask;
-            var size = (payload.Image?.LongLength ?? 0) + (payload.Text?.Length ?? 0) * 2L;
+            var size = (payload.Image?.LongLength ?? 0) + (payload.Text?.Length ?? 0) * 2L
+                + (payload.FilePaths?.Sum(path => (path.Length + 1L) * sizeof(char)) ?? 0);
             if (size > maxBytes - bytes) throw new CaptureQueueFullException();
             var work = new Work(payload, size);
             pending.Enqueue(work);

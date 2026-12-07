@@ -55,6 +55,7 @@
                     <ComboBoxItem Content="全部类型" Tag="" />
                     <ComboBoxItem Content="文本" Tag="text" />
                     <ComboBoxItem Content="图片" Tag="image" />
+                    <ComboBoxItem Content="文件和文件夹" Tag="files" />
                   </ComboBox>
                   <CalendarDatePicker x:Name="StartDateFilter" Header="起始日期（最近复制时间）" PlaceholderText="不限日期" DateChanged="StartDateFilter_Changed" HorizontalAlignment="Stretch" AutomationProperties.Name="筛选起始日期" />
                   <CheckBox x:Name="HideFavoritesFilter" Content="不看已收藏" Click="HideFavoritesFilter_Click" />
@@ -108,7 +109,7 @@
                         </MenuFlyoutItem.Icon>
                       </MenuFlyoutItem>
                       <MenuFlyoutSeparator />
-                      <MenuFlyoutItem Text="加入队列" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
+                      <MenuFlyoutItem Text="加入队列" Visibility="{x:Bind QueueVisibility}" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
                         <MenuFlyoutItem.Icon>
                           <FontIcon Glyph="&#xE710;" />
                         </MenuFlyoutItem.Icon>

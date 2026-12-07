@@ -7,7 +7,7 @@ internal static class WebDavChecks
     {
         public uint CurrentSequence=>0;
         public int MaxImageBytes {get;set;}
-        public ClipboardPayload? Read(int maxPayloadBytes)=>throw new Exception("WebDAV must not read system clipboard");
+        public ClipboardPayload? Read(int maxPayloadBytes, bool captureFiles = false)=>throw new Exception("WebDAV must not read system clipboard");
     }
     private sealed class Credentials : IDavCredentials
     {

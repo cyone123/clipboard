@@ -7,12 +7,15 @@ namespace Clip;
 internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Path)> getSource) : IClipboardCapture, IClipboardWriter
 {
     private readonly uint marker = RegisterClipboardFormat("Clip.Desktop.OwnWrite");
+    private readonly uint dropEffect = RegisterClipboardFormat("Preferred DropEffect");
+    private const uint FileDropFormat = 15;
+    private const int MaxFileDropBytes = 16 * 1024 * 1024;
     private readonly string token = Guid.NewGuid().ToString("N");
     private uint ownSequence;
     public int MaxImageBytes { get; set; } = ImageStore.MaxBytes;
     internal static uint Sequence => GetClipboardSequenceNumber();
     public uint CurrentSequence => Sequence;
-    public ClipboardPayload? Read(int maxPayloadBytes)
+    public ClipboardPayload? Read(int maxPayloadBytes, bool captureFiles = false)
     {
         if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
@@ -26,6 +29,13 @@ internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Pat
             if (seq == ownSequence && stamp is not null && Encoding.Unicode.GetString(stamp).TrimEnd('\0') == token) return null;
             var source = getSource();
             ClipboardPayload Payload(string? text, byte[]? image = null, string? format = null) => new(seq, text, image, format, source.Name, source.Path);
+            if (captureFiles && GetClipboardData(FileDropFormat) is var drop && drop != 0)
+            {
+                var effect = ReadBytes(dropEffect, 4);
+                if (effect?.Length == 4 && (BitConverter.ToUInt32(effect) & 3) == 2) return null;
+                var paths = ReadFilePaths(drop, maxPayloadBytes);
+                if (paths is not null) return Payload(null) with { FilePaths = paths };
+            }
             foreach (var name in new[] { "PNG", "image/png", "JFIF", "JPEG", "image/jpeg", "WebP", "image/webp" })
             {
                 var image = ReadBytes(RegisterClipboardFormat(name), MaxImageBytes, maxPayloadBytes);
@@ -52,18 +62,52 @@ internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Pat
             Put(RegisterClipboardFormat("PNG"), png); Put(17, dib);
             if (filePath is not null)
             {
-                Put(15, DropFiles(filePath)); // CF_HDROP
-                Put(RegisterClipboardFormat("Preferred DropEffect"), BitConverter.GetBytes(1)); // DROPEFFECT_COPY
+                Put(FileDropFormat, DropFiles([filePath]));
+                Put(dropEffect, BitConverter.GetBytes(1)); // DROPEFFECT_COPY
             }
             Put(marker, Encoding.Unicode.GetBytes(token + '\0'));
             ownSequence = Sequence;
         }
         finally { CloseClipboard(); }
     }
-    private static byte[] DropFiles(string filePath)
+    private static string[]? ReadFilePaths(nint drop, int maxPayloadBytes)
+    {
+        if (GlobalSize(drop) > MaxFileDropBytes) throw new CaptureQueueFullException();
+        var count = DragQueryFile(drop, uint.MaxValue, null, 0);
+        if (count == 0) return null;
+        long budget = maxPayloadBytes;
+        var paths = new List<string>();
+        for (uint index = 0; index < count; index++)
+        {
+            var length = DragQueryFile(drop, index, null, 0);
+            budget -= (length + 1L) * sizeof(char);
+            if (budget < 0) throw new CaptureQueueFullException();
+            var path = new StringBuilder(checked((int)length + 1));
+            if (length == 0 || DragQueryFile(drop, index, path, (uint)path.Capacity) != length) return null;
+            var value = path.ToString();
+            if (!Path.IsPathFullyQualified(value) || value.Contains('\r') || value.Contains('\n')) return null;
+            paths.Add(value);
+        }
+        return paths.ToArray();
+    }
+    internal void WriteFiles(IReadOnlyList<string> paths)
+    {
+        var drop = DropFiles(paths);
+        if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            if (!EmptyClipboard()) throw new Win32Exception();
+            Put(FileDropFormat, drop);
+            Put(dropEffect, BitConverter.GetBytes(1)); // DROPEFFECT_COPY
+            Put(marker, Encoding.Unicode.GetBytes(token + '\0'));
+            ownSequence = Sequence;
+        }
+        finally { CloseClipboard(); }
+    }
+    private static byte[] DropFiles(IReadOnlyList<string> filePaths)
     {
         const int headerSize = 20; // DROPFILES uses DWORD, POINT, BOOL, BOOL.
-        var paths = Encoding.Unicode.GetBytes(filePath + "\0\0");
+        var paths = Encoding.Unicode.GetBytes(string.Join('\0', filePaths) + "\0\0");
         var result = new byte[headerSize + paths.Length];
         BitConverter.GetBytes(headerSize).CopyTo(result, 0);
         BitConverter.GetBytes(1).CopyTo(result, 16); // fWide
@@ -130,6 +174,7 @@ internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Pat
     [DllImport("user32.dll")] private static extern nint SetClipboardData(uint format, nint memory);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern uint DragQueryFile(nint drop, uint index, StringBuilder? path, uint capacity);
     [DllImport("kernel32.dll")] private static extern nuint GlobalSize(nint memory);
     [DllImport("kernel32.dll")] private static extern nint GlobalLock(nint memory);
     [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(nint memory);

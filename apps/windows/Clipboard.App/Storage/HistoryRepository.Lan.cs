@@ -20,7 +20,7 @@ internal sealed partial class HistoryRepository : ISyncReplica
             SyncRepository.Meta(db, tx, "device", deviceId);
             SyncRepository.Meta(db, tx, "enabled", "true");
             var rows = new List<HistoryItem>();
-            using (var cmd = SyncRepository.Command(db, tx, "SELECT * FROM items WHERE state='active'"))
+            using (var cmd = SyncRepository.Command(db, tx, "SELECT * FROM items WHERE state='active' AND kind IN ('text','image')"))
             using (var reader = cmd.ExecuteReader()) while (reader.Read()) rows.Add(Read(reader));
             foreach (var row in rows)
                 if (SyncRepository.Lives(db, tx, row.ContentId).Length == 0)

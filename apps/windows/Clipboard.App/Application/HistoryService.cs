@@ -59,9 +59,9 @@ internal sealed class HistoryService
             {
                 var completion = captures.Enqueue(remaining =>
                 {
-                    var payload = clipboard.Read(remaining);
+                    var payload = clipboard.Read(remaining, Settings.CaptureFiles);
                     if (payload is null || payload.Sequence == lastProcessed
-                        || (string.IsNullOrEmpty(payload.Text) && payload.Image is null)) return null;
+                        || (string.IsNullOrEmpty(payload.Text) && payload.Image is null && payload.FilePaths is null)) return null;
                     lastProcessed = payload.Sequence;
                     return Settings.Excludes(payload.SourceName, payload.SourcePath) ? null
                         : payload with { CollectionSession = collectionSession, CopiedAtMilliseconds = clock() };
@@ -94,6 +94,16 @@ internal sealed class HistoryService
             var automatic = Settings.QueueCollectionMode == "Automatic"
                 ? new AutomaticQueueCapture(payload.CopiedAtMilliseconds, Settings.AutoQueueIntervalSeconds) : null;
             HistoryItem captured;
+            if (payload.FilePaths is { } paths)
+            {
+                if (!Settings.CaptureFiles) return;
+                var text = string.Join('\n', paths);
+                Repository.Upsert("files:" + HistoryRepository.Hash(System.Text.Encoding.UTF8.GetBytes(text)),
+                    "files", text, null, null, 0, 0, 0, "CF_HDROP", "original", payload.SourceName);
+                EnforceLimits();
+                Changed?.Invoke();
+                return;
+            }
             if (payload.Image is not null)
             {
                 if (Images.OriginalBytes > Settings.ImageBudgetMiB * 1024L * 1024)

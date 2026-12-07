@@ -112,6 +112,11 @@ internal sealed partial class HistoryRepository : IHistoryRepository
                 image.Parameters.AddWithValue("$w", width); image.Parameters.AddWithValue("$h", height); image.Parameters.AddWithValue("$format", format!); image.Parameters.AddWithValue("$repr", representation);
                 image.ExecuteNonQuery();
             }
+            if (kind == "files")
+            {
+                tx.Commit();
+                return item;
+            }
             SyncRepository.LocalCapture(db, tx, contentId, text is null ? null : Encoding.UTF8.GetBytes(text), now, mime, bytes, width, height, representation, item.Favorite);
             var queueCleanup = automatic is not null && AppendAutomatic(db, tx, item, automatic);
             if (automatic is null && collectionSession is not null) AppendCaptured(db, tx, item, collectionSession);
@@ -142,7 +147,8 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             // Filter against the complete body in SQLite, project only a bounded preview into the UI.
             cmd.CommandText = """
                 SELECT id,kind,substr(coalesce(text,''),1,200),length(coalesce(text,'')),blob_id,mime,
-                    width,height,bytes,last_at,favorite
+                    width,height,bytes,last_at,favorite,
+                    CASE WHEN kind='files' THEN length(text)-length(replace(text,char(10),''))+1 ELSE 0 END
                 FROM items WHERE state='active'
                     AND ($query='' OR instr(lower(coalesce(text,'')),lower($query))>0)
                     AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1)
@@ -158,7 +164,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             using var r = cmd.ExecuteReader(); var results = new List<HistorySummary>();
             while (r.Read()) results.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3),
                 r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5),
-                r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.GetInt64(9), r.GetBoolean(10)));
+                r.GetInt32(6), r.GetInt32(7), r.GetInt64(8), r.GetInt64(9), r.GetBoolean(10), r.GetInt32(11)));
             return results;
         }
     }
@@ -190,7 +196,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
         {
             using var db = Open(); using var tx = db.BeginTransaction();
             foreach (var id in ids) { using var cmd = db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = "UPDATE items SET favorite=$value WHERE id=$id AND state='active'"; cmd.Parameters.AddWithValue("$value", value ? 1 : 0); cmd.Parameters.AddWithValue("$id", id); cmd.ExecuteNonQuery();
-                using var lookup = SyncRepository.Command(db, tx, "SELECT content_id FROM items WHERE id=$id AND state='active'", ("$id", id));
+                using var lookup = SyncRepository.Command(db, tx, "SELECT content_id FROM items WHERE id=$id AND state='active' AND kind<>'files'", ("$id", id));
                 if (lookup.ExecuteScalar() is string content) SyncRepository.LocalProperty(db, tx, content, value);
             }
             tx.Commit();
@@ -204,7 +210,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             foreach (var id in ids?.Distinct() ?? new string?[] { null })
             {
                 using var cmd = db.CreateCommand(); cmd.Transaction = tx;
-                using (var lookup = SyncRepository.Command(db, tx, "SELECT content_id FROM items WHERE state!='deleted' AND ($id IS NULL OR id=$id)", ("$id", id)))
+                using (var lookup = SyncRepository.Command(db, tx, "SELECT content_id FROM items WHERE state!='deleted' AND kind<>'files' AND ($id IS NULL OR id=$id)", ("$id", id)))
                 {
                     var contents = new List<string>(); using (var r = lookup.ExecuteReader()) while (r.Read()) contents.Add(r.GetString(0));
                     foreach (var content in contents) SyncRepository.LocalProperty(db, tx, content, null);
@@ -229,7 +235,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             {
                 if (row.LastAt >= cutoff && count <= countLimit && (!row.Image || imageBytes <= imageByteLimit)) continue;
                 using var cmd = db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = "UPDATE items SET state='evicted',text=NULL WHERE id=$id"; cmd.Parameters.AddWithValue("$id", row.Id); cmd.ExecuteNonQuery();
-                using var evict = SyncRepository.Command(db, tx, "INSERT OR IGNORE INTO lan_evicted SELECT content_id FROM items WHERE id=$id", ("$id", row.Id)); evict.ExecuteNonQuery();
+                using var evict = SyncRepository.Command(db, tx, "INSERT OR IGNORE INTO lan_evicted SELECT content_id FROM items WHERE id=$id AND kind<>'files'", ("$id", row.Id)); evict.ExecuteNonQuery();
                 count--; if (row.Image) imageBytes -= row.Bytes; changed = true;
             }
             tx.Commit(); return changed;

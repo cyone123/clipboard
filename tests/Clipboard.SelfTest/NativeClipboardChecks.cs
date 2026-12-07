@@ -39,6 +39,7 @@ internal static class NativeClipboardChecks
                 Check(clipboard.Read(4096) is null, "native image self-write is suppressed after CloseClipboard " + i);
             }
             CheckImageFileClipboard(clipboard, second, png, dib);
+            CheckFileHistory(clipboard, external, second);
             external.WriteText("synthetic queue item 7");
             Check(clipboard.Read(4096)?.Text == "synthetic queue item 7", "real external recopy of identical text is accepted");
             clipboard.WriteText("synthetic queue item 7");
@@ -93,6 +94,66 @@ internal static class NativeClipboardChecks
         Require(data != 0);
         try { return Marshal.ReadInt32(data); }
         finally { GlobalUnlock(handle); }
+    }
+    private static void CheckFileHistory(ClipboardAccess clipboard, ClipboardAccess external, nint writer)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "ClipNativeFileTest", Guid.NewGuid().ToString("N"));
+        var repository = new HistoryRepository(directory);
+        repository.UpsertText("已有文本", null);
+        var settings = new AppSettings { QueueCollectionMode = "Automatic" };
+        var service = new HistoryService(clipboard, repository, new ImageStore(directory));
+        string[] paths = [Path.Combine(directory, "文件.txt"), Path.Combine(directory, "文件夹")];
+        void Complete(Task task) => task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        try
+        {
+            Check(!AppSettings.Load("{}").CaptureFiles, "older preferences default to file capture off");
+            external.WriteFiles(paths);
+            Complete(service.CaptureAsync());
+            Check(repository.Search(kind: "files").Count == 0, "file history is opt-in");
+            Complete(service.SaveSettingsAsync(settings with { CaptureFiles = true }));
+            external.WriteFiles(paths);
+            Require(OpenClipboard(writer));
+            try
+            {
+                var handle = GetClipboardData(ClipboardAccess.RegisterClipboardFormat("Preferred DropEffect"));
+                var effect = GlobalLock(handle);
+                Require(effect != 0);
+                try { Marshal.WriteInt32(effect, 2); }
+                finally { GlobalUnlock(handle); }
+            }
+            finally { CloseClipboard(); }
+            Complete(service.CaptureAsync());
+            Check(repository.Search(kind: "files").Count == 0, "native move-only clipboard is skipped");
+            external.WriteFiles(paths);
+            Complete(service.CaptureAsync());
+            var item = repository.Search(kind: "files", query: "文件夹").Single();
+            Check(item.Text!.Split('\n').SequenceEqual(paths) && repository.SearchSummaries(kind: "files").Single().FileCount == 2,
+                "native multi-file history preserves order and Unicode, with a bounded summary");
+            Check(repository.GetQueueRows().Count == 0, "file copies do not enter automatic queues");
+            repository.AddToQueue([item.Id]);
+            Check(repository.GetQueueRows().Count == 0, "file records do not enter manual queues");
+            repository.EnableLan(Guid.NewGuid().ToString("N"));
+            Check(repository.Changes([]).All(change => change.ContentId != item.ContentId)
+                && repository.DavEvents(0).All(entry => entry.Event.ContentId != item.ContentId),
+                "LAN and WebDAV enablement skip existing file history");
+            external.WriteFiles([paths[0]]);
+            Complete(service.CaptureAsync());
+            var later = repository.Search(kind: "files").Single(row => row.Id != item.Id);
+            repository.SetFavorite([item.Id], true);
+            repository.Delete([later.Id]);
+            Check(repository.Changes([]).All(change => !change.ContentId.StartsWith("files:"))
+                && repository.DavEvents(0).All(entry => !entry.Event.ContentId.StartsWith("files:")),
+                "file capture, favorite and delete produce no sync events");
+            Complete(service.SaveSettingsAsync(settings));
+            clipboard.WriteFiles(paths);
+            Check(external.Read(4096, captureFiles: true)?.FilePaths?.SequenceEqual(paths) == true
+                && clipboard.Read(4096, captureFiles: true) is null, "native file replay works and suppresses self-capture");
+            var reopened = new HistoryRepository(directory);
+            Check(!AppSettings.Load(reopened.GetSetting("preferences")).CaptureFiles
+                && reopened.GetActive(item.Id)?.Favorite == true && reopened.Search(kind: "text").Count == 1,
+                "disabling file capture preserves existing history and favorites");
+        }
+        finally { Complete(service.DrainAsync()); }
     }
     private static void CheckQueueConsumption(ClipboardAccess clipboard, ClipboardAccess external)
     {

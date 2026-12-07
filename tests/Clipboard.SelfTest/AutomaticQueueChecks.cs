@@ -16,7 +16,7 @@ internal static class AutomaticQueueChecks
             CurrentSequence++;
             Payload = unreadable ? null : new(CurrentSequence, text, image, image is null ? null : "PNG", source);
         }
-        public ClipboardPayload? Read(int maxPayloadBytes) { Reads++; return Payload; }
+        public ClipboardPayload? Read(int maxPayloadBytes, bool captureFiles = false) { Reads++; return Payload; }
     }
     private sealed class Context : IAsyncDisposable
     {

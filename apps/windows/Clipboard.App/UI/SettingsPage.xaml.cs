@@ -44,6 +44,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         var settings = service!.Settings;
         PausedToggle.IsOn = settings.Paused; EffectsToggle.IsOn = settings.VisualEffects;
         PasteImagesAsFilesToggle.IsOn = settings.PasteImagesAsFiles;
+        CaptureFilesToggle.IsOn = settings.CaptureFiles;
         ThemeBox.SelectedIndex = settings.Theme == "Dark" ? 2 : settings.Theme == "Light" ? 1 : 0;
         HotkeyBox.SelectedItem = settings.Hotkey;
         CollectHotkeyBox.SelectedItem = settings.CollectHotkey;
@@ -131,6 +132,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
                 HistoryLimit = (int)CountBox.Value,
                 HistoryRetentionDays = (int)retention,
                 PasteImagesAsFiles = PasteImagesAsFilesToggle.IsOn,
+                CaptureFiles = CaptureFilesToggle.IsOn,
                 ImageBudgetMiB = (int)BudgetBox.Value,
                 SingleImageMiB = (int)SingleBox.Value,
                 Exclusions = ExclusionsBox.Text

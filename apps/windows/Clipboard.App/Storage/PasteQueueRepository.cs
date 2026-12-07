@@ -143,6 +143,7 @@ internal sealed partial class HistoryRepository
             cmd.CommandText = "SELECT * FROM items WHERE id=$id AND state='active'"; cmd.Parameters.AddWithValue("$id", id);
             HistoryItem item;
             using (var r = cmd.ExecuteReader()) { if (!r.Read()) throw new InvalidOperationException("部分记录已删除或清理，请重新选择。"); item = Read(r); }
+            if (item.Kind == "files") continue;
             InsertQueueEntry(db, tx, item, position++);
         }
         if (position > state.Count) QueueCommand(db, tx,

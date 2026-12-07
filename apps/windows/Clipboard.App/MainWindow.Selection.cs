@@ -55,7 +55,8 @@ public sealed partial class MainWindow
         SelectionActions.Visibility = SelectionCount.Visibility = multiSelecting ? Visibility.Visible : Visibility.Collapsed;
         var items = SelectedItems;
         SelectionCount.Text = $"已选 {items.Length} 项";
-        DeleteSelectedButton.IsEnabled = FavoriteSelectedButton.IsEnabled = QueueSelectedButton.IsEnabled = items.Length > 0;
+        DeleteSelectedButton.IsEnabled = FavoriteSelectedButton.IsEnabled = items.Length > 0;
+        QueueSelectedButton.IsEnabled = items.Any(item => item.Kind != "files");
         FavoriteSelectedButton.Content = items.Length > 0 && items.All(i => i.Favorite) ? "取消收藏" : "收藏";
     }
 
@@ -85,7 +86,8 @@ public sealed partial class MainWindow
 
     private async void DeleteSelected_Click(object sender, RoutedEventArgs e) => await DeleteAsync(SelectedItems);
     private async void FavoriteSelected_Click(object sender, RoutedEventArgs e) => await FavoriteAsync(SelectedItems);
-    private async void QueueSelected_Click(object sender, RoutedEventArgs e) => await AddQueueAsync(SelectedItems.Select(i => i.Id).ToArray());
+    private async void QueueSelected_Click(object sender, RoutedEventArgs e) =>
+        await AddQueueAsync(SelectedItems.Where(item => item.Kind != "files").Select(item => item.Id).ToArray());
 
     private async Task CheckMultiSelectionAsync()
     {

@@ -10,6 +10,8 @@
             <ComboBox x:Name="ThemeBox" Header="外观" HorizontalAlignment="Stretch"><ComboBoxItem Content="跟随系统" Tag="System"/><ComboBoxItem Content="浅色" Tag="Light"/><ComboBoxItem Content="深色" Tag="Dark"/></ComboBox>
             <ToggleSwitch x:Name="EffectsToggle" Header="半透明背景效果" OffContent="关闭" OnContent="开启"/>
             <ToggleSwitch x:Name="PasteImagesAsFilesToggle" Header="允许粘贴为图片文件" OffContent="关闭" OnContent="开启"/>
+            <ToggleSwitch x:Name="CaptureFilesToggle" Header="记录文件和文件夹" OffContent="关闭" OnContent="开启"/>
+            <TextBlock Text="仅在本机保存原路径。关闭后仍可使用已有记录。" TextWrapping="Wrap"/>
             <TextBlock Text="开启后，从 Clip 复制图片可在文件资源管理器的文件夹中按 Ctrl+V 保存为图片文件。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           </StackPanel></Border>
         </StackPanel>

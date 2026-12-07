@@ -108,7 +108,11 @@
                           <FontIcon Glyph="&#xE890;" />
                         </MenuFlyoutItem.Icon>
                       </MenuFlyoutItem>
-                      <MenuFlyoutItem x:Name="ImageOcrMenuItem" Text="识别文字" Visibility="Collapsed" Tag="{x:Bind Item, Mode=OneWay}" Click="ImageOcr_Click"/>
+                      <MenuFlyoutItem x:Name="ImageOcrMenuItem" Text="图片文字" Visibility="Collapsed" Tag="{x:Bind Item, Mode=OneWay}" Click="ImageOcr_Click">
+                        <MenuFlyoutItem.Icon>
+                          <SymbolIcon Symbol="Font" />
+                        </MenuFlyoutItem.Icon>
+                      </MenuFlyoutItem>
                       <MenuFlyoutSeparator />
                       <MenuFlyoutItem Text="加入队列" Visibility="{x:Bind QueueVisibility}" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
                         <MenuFlyoutItem.Icon>

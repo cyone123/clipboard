@@ -79,7 +79,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         OcrStatus.Text = ocr.Availability switch
         {
             OcrAvailability.Preparing => $"正在准备 OCR 模型 · {ocr.Percent}%",
-            OcrAvailability.Ready => "模型已就绪，可在图片历史菜单离线识别文字。",
+            OcrAvailability.Ready => "可从图片历史菜单离线识别文字，结果会保存在本机。",
             OcrAvailability.Failed => "模型下载或校验失败，请检查网络和磁盘空间后重试。",
             _ => "首次保存为开启时下载约 22.5 MB 的模型，随后可离线识别。"
         };

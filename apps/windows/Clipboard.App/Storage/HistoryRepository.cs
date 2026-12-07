@@ -41,6 +41,12 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             CREATE TABLE IF NOT EXISTS blobs (blob_id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, local_path TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS image_assets (asset_id TEXT PRIMARY KEY,item_id TEXT UNIQUE NOT NULL,original_blob_id TEXT NOT NULL,
               compatible_blob_id TEXT,thumbnail_blob_id TEXT,width INTEGER NOT NULL,height INTEGER NOT NULL,origin_format TEXT,representation TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS image_ocr (item_id TEXT PRIMARY KEY, text TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS clear_image_ocr AFTER UPDATE OF state,blob_id ON items
+              WHEN OLD.kind='image' AND (NEW.state<>'active' OR NEW.blob_id IS NOT OLD.blob_id)
+              BEGIN
+                DELETE FROM image_ocr WHERE item_id=OLD.id;
+              END;
             CREATE TABLE IF NOT EXISTS paste_queue (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
               session TEXT NOT NULL, state TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0);
             INSERT OR IGNORE INTO paste_queue VALUES(1,lower(hex(randomblob(16))),'Idle',0,0);
@@ -77,6 +83,31 @@ internal sealed partial class HistoryRepository : IHistoryRepository
     }
     private SqliteConnection Open() { var db = new SqliteConnection(connectionString); db.Open(); return db; }
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    internal string? GetImageOcrText(string itemId)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            using var command = SyncRepository.Command(db, null, "SELECT text FROM image_ocr WHERE item_id=$id", ("$id", itemId));
+            return command.ExecuteScalar() as string;
+        }
+    }
+
+    // Save only if the same image is still active when inference finishes.
+    internal bool SaveImageOcrText(HistoryItem image, string text)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            using var command = SyncRepository.Command(db, null, """
+                INSERT INTO image_ocr(item_id,text)
+                SELECT id,$text FROM items WHERE id=$id AND kind='image' AND state='active' AND blob_id=$blob
+                ON CONFLICT(item_id) DO UPDATE SET text=excluded.text
+                """, ("$id", image.Id), ("$text", text), ("$blob", image.BlobId!));
+            return command.ExecuteNonQuery() == 1;
+        }
+    }
+
     public HistoryItem UpsertText(string text, string? source) => Upsert("text:" + Hash(Encoding.UTF8.GetBytes(text)), "text", text, null, null, 0, 0, 0, null, "original", source);
     internal HistoryItem Upsert(string contentId, string kind, string? text, string? blobId, string? mime, int width, int height, long bytes, string? format, string representation, string? source, string? collectionSession = null, AutomaticQueueCapture? automatic = null)
     {
@@ -126,12 +157,23 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             return item;
         }
     }
+    private const string TextSearchPredicate = """
+        ($query='' OR instr(lower(coalesce(items.text,'')),lower($query))>0
+            OR (items.kind='image' AND EXISTS (
+                SELECT 1 FROM image_ocr WHERE item_id=items.id AND instr(lower(image_ocr.text),lower($query))>0
+            )))
+        """;
+
     public IReadOnlyList<HistoryItem> Search(string query = "", string kind = "", bool favorites = false, int limit = 300, int offset = 0)
     {
         lock (gate)
         {
             using var db = Open(); using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT * FROM items WHERE state='active' AND ($query='' OR instr(lower(coalesce(text,'')),lower($query))>0) AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1) ORDER BY last_at DESC,id DESC LIMIT $limit OFFSET $offset";
+            cmd.CommandText = $"""
+                SELECT * FROM items WHERE state='active' AND {TextSearchPredicate}
+                    AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1)
+                ORDER BY last_at DESC,id DESC LIMIT $limit OFFSET $offset
+                """;
             cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000)); cmd.Parameters.AddWithValue("$offset", Math.Max(0, offset));
             cmd.Parameters.AddWithValue("$query", query); cmd.Parameters.AddWithValue("$kind", kind); cmd.Parameters.AddWithValue("$favorite", favorites ? 1 : 0);
             using var reader = cmd.ExecuteReader(); var items = new List<HistoryItem>(); while (reader.Read()) items.Add(Read(reader)); return items;
@@ -145,12 +187,11 @@ internal sealed partial class HistoryRepository : IHistoryRepository
         {
             using var db = Open(); using var cmd = db.CreateCommand();
             // Filter against the complete body in SQLite, project only a bounded preview into the UI.
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT id,kind,substr(coalesce(text,''),1,200),length(coalesce(text,'')),blob_id,mime,
                     width,height,bytes,last_at,favorite,
                     CASE WHEN kind='files' THEN length(text)-length(replace(text,char(10),''))+1 ELSE 0 END
-                FROM items WHERE state='active'
-                    AND ($query='' OR instr(lower(coalesce(text,'')),lower($query))>0)
+                FROM items WHERE state='active' AND {TextSearchPredicate}
                     AND ($kind='' OR kind=$kind) AND ($favorite=0 OR favorite=1)
                     AND ($since IS NULL OR last_at >= $since)
                     AND ($hideFavorite=0 OR favorite=0)

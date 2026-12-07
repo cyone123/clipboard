@@ -257,15 +257,21 @@ public sealed partial class MainWindow : Window
     private void UpdateThumbnailVisibility(Image image)
     {
         if (thumbnails is null) return;
-        if (panelHidden || quitting || settingsPage is not null || !AppWindow.IsVisible || !image.IsLoaded
-            || image.DataContext is not HistoryRow row || row.Item.Kind != "image")
+        var (hash, bytes, width, height) = image.DataContext switch
+        {
+            HistoryRow row when !queueVisible => (row.Item.BlobId, row.Item.Bytes, row.ThumbnailWidth, row.ThumbnailHeight),
+            PasteQueueRow row when queueVisible => (row.BlobId, row.Bytes, row.ThumbnailWidth, row.ThumbnailHeight),
+            _ => (null, 0L, 0d, 0d)
+        };
+        if (panelHidden || quitting || settingsPage is not null || !AppWindow.IsVisible || !image.IsLoaded || hash is null)
         { thumbnails.Hide(image); return; }
+        var list = queueVisible ? QueueList : HistoryList;
         try
         {
-            var bounds = image.TransformToVisual(HistoryList).TransformBounds(new Windows.Foundation.Rect(0, 0, image.ActualWidth, image.ActualHeight));
-            if (bounds.Width > 0 && bounds.Height > 0 && bounds.Bottom > 0 && bounds.Top < HistoryList.ActualHeight
-                && bounds.Right > 0 && bounds.Left < HistoryList.ActualWidth)
-                thumbnails.Show(image, row, Root.XamlRoot.RasterizationScale);
+            var bounds = image.TransformToVisual(list).TransformBounds(new Windows.Foundation.Rect(0, 0, image.ActualWidth, image.ActualHeight));
+            if (bounds.Width > 0 && bounds.Height > 0 && bounds.Bottom > 0 && bounds.Top < list.ActualHeight
+                && bounds.Right > 0 && bounds.Left < list.ActualWidth)
+                thumbnails.Show(image, hash, bytes, width, height, Root.XamlRoot.RasterizationScale);
             else thumbnails.Hide(image);
         }
         catch (ArgumentException) { thumbnails.Hide(image); } // Detached during recycling.
@@ -274,10 +280,10 @@ public sealed partial class MainWindow : Window
     {
         void Visit(DependencyObject element)
         {
-            if (element is Image image && image.DataContext is HistoryRow) UpdateThumbnailVisibility(image);
+            if (element is Image image && image.DataContext is HistoryRow or PasteQueueRow) UpdateThumbnailVisibility(image);
             for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++) Visit(VisualTreeHelper.GetChild(element, i));
         }
-        if (!panelHidden && !quitting && settingsPage is null) Visit(HistoryList);
+        if (!panelHidden && !quitting && settingsPage is null) Visit(queueVisible ? QueueList : HistoryList);
     }
     private void SaveBounds()
     {
@@ -590,8 +596,14 @@ public sealed partial class MainWindow : Window
         if (items.Length == 0 || dialogOpen) return; dialogOpen = true;
         try
         {
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？", Content = "所选内容（包括收藏）将删除，并向可信设备传播已同步内容的删除，无法撤销。已加入队列的内容快照会保留，可在队列中单独移除。", PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
+            var dialog = new ConfirmationDialog
+            {
+                XamlRoot = Root.XamlRoot, Title = $"删除 {items.Length} 条历史？",
+                Content = "所选内容（包括收藏）将删除，并向可信设备传播已同步内容的删除，无法撤销。已加入队列的内容快照会保留，可在队列中单独移除。",
+                PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+                DestructiveButton = ContentDialogButton.Primary
+            };
+            if (await dialog.ShowConfirmationAsync() == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
         }
         catch (Exception ex) { Diagnostics.Log("delete", ex); ShowStatus("删除失败，请重试。"); }
         finally { dialogOpen = false; }
@@ -622,12 +634,17 @@ public sealed partial class MainWindow : Window
         await CheckHistoryRemovalAsync();
         await CheckFiltersAsync();
         await CheckThumbnailPresenterAsync();
-        await CheckAppearanceAsync();
+        AppWindow.Show(activateWindow: false);
+        try
+        {
+            await CheckAppearanceAsync();
+            await CheckQueueAndConfirmationLayoutAsync();
+        }
+        finally { AppWindow.Hide(); }
     }
     private async Task CheckAppearanceAsync()
     {
         var original = service.Settings;
-        AppWindow.Show(activateWindow: false);
         try
         {
             await Task.Delay(100);
@@ -649,11 +666,7 @@ public sealed partial class MainWindow : Window
                     throw new InvalidOperationException("Appearance refresh recreated the connected backdrop");
             }
         }
-        finally
-        {
-            await SavePreferencesAsync(original);
-            AppWindow.Hide();
-        }
+        finally { await SavePreferencesAsync(original); }
     }
     private async Task CheckHistoryRemovalAsync()
     {
@@ -734,19 +747,20 @@ public sealed partial class MainWindow : Window
         var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var loads = 0;
         var probe = new ThumbnailPresenter(_ => { loads++; return gate.Task; });
-        probe.Show(first, row, 1); probe.Show(second, row, 1);
+        void ShowSample(Image image) => probe.Show(image, imported.Hash, imported.Bytes, row.ThumbnailWidth, row.ThumbnailHeight, 1);
+        ShowSample(first); ShowSample(second);
         probe.Hide(first); // Recycling while a decode is pending must not restore the old image.
         gate.SetResult(service.Images.ThumbnailPath(imported.Hash));
         await probe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
         if (loads != 1 || first.Source is not null || second.Source is null)
             throw new InvalidOperationException("Thumbnail coalescing or recycled target check failed");
-        probe.Show(first, row, 1);
+        ShowSample(first);
         if (!ReferenceEquals(first.Source, second.Source)) throw new InvalidOperationException("Thumbnail cache reuse failed");
         probe.Reset(clearCache: true);
         if (first.Source is not null || second.Source is not null) throw new InvalidOperationException("Thumbnail release failed");
 
         gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        probe.Show(first, row, 1);
+        ShowSample(first);
         probe.Reset(clearCache: true);
         gate.SetResult(service.Images.ThumbnailPath(imported.Hash));
         await probe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
@@ -780,7 +794,7 @@ public sealed partial class MainWindow : Window
             foreach (var scale in new[] { 1d, 2d, 4d })
             {
                 displayProbe.Reset(clearCache: true);
-                displayProbe.Show(target, sampleRow, scale);
+                displayProbe.Show(target, asset.Hash, asset.Bytes, sampleRow.ThumbnailWidth, sampleRow.ThumbnailHeight, scale);
                 await displayProbe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
                 if (target.Source is not Microsoft.UI.Xaml.Media.Imaging.BitmapImage decoded)
                     throw new InvalidOperationException("Display image decode failed");
@@ -806,7 +820,7 @@ public sealed partial class MainWindow : Window
             var asset = await service.Images.ImportAsync(await ImageStore.EncodeAsync(sample, Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId), "PNG");
             var sampleRow = new HistoryRow(new HistorySummary("budget", "image", "", 0, asset.Hash, asset.Mime,
                 asset.Width, asset.Height, asset.Bytes, 0, false));
-            displayProbe.Show(target, sampleRow, 4);
+            displayProbe.Show(target, asset.Hash, asset.Bytes, sampleRow.ThumbnailWidth, sampleRow.ThumbnailHeight, 4);
             await displayProbe.Completion.WaitAsync(TimeSpan.FromSeconds(10));
             if (target.Source is null) throw new InvalidOperationException("Cache budget fixture decode failed");
             displayProbe.Hide(target);

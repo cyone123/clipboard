@@ -145,12 +145,12 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         finally { saving = false; if (IsActive) SaveButton.IsEnabled = true; }
     }
 
-    private async Task<ContentDialogResult> ShowLanDialogAsync(ContentDialog dialog)
+    private async Task<ContentDialogResult> ShowLanDialogAsync(ConfirmationDialog dialog)
     {
         if (visit is not { } session || HasModalOperation) return ContentDialogResult.None;
         var token = session.Token;
         dialog.XamlRoot = Root.XamlRoot; activeDialog = dialog;
-        try { return await dialog.ShowAsync(); }
+        try { return await dialog.ShowConfirmationAsync(); }
         finally { dialog.Content = null; if (ReferenceEquals(activeDialog, dialog)) activeDialog = null; if (Current(token)) modalEnded?.Invoke(); }
     }
 
@@ -166,19 +166,20 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     {
         if (visit is not { } session || HasModalOperation || service is not { } current) return;
         var token = session.Token;
-        var confirm = new ContentDialog
+        var confirm = new ConfirmationDialog
         {
             XamlRoot = Root.XamlRoot,
             Title = "清空全部历史？",
             Content = "将删除历史记录、收藏及不再引用的图片，并向可信设备传播已同步历史的删除，无法撤销。当前及上一队列快照和系统剪贴板内容会保留；如需移除队列内容，请单独清空队列。",
             PrimaryButtonText = "清空历史",
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
+            DefaultButton = ContentDialogButton.Close,
+            DestructiveButton = ContentDialogButton.Primary
         };
         activeDialog = confirm;
         try
         {
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary || !Current(token)) return;
+            if (await confirm.ShowConfirmationAsync() != ContentDialogResult.Primary || !Current(token)) return;
             await current.MutateAsync(r => r.Delete());
             if (!Current(token)) return;
             await UpdateUsageAsync(); if (Current(token)) Show("历史和收藏已清空。");

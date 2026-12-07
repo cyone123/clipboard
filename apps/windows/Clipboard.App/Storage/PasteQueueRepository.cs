@@ -157,17 +157,20 @@ internal sealed partial class HistoryRepository
             using var db = Open(); var state = ReadQueue(db); using var cmd = db.CreateCommand();
             cmd.CommandText = """
                 SELECT id,position,json_extract(snapshot,'$.Kind'),substr(json_extract(snapshot,'$.Text'),1,200),
-                  length(json_extract(snapshot,'$.Text')),json_extract(snapshot,'$.Width'),json_extract(snapshot,'$.Height')
+                  length(json_extract(snapshot,'$.Text')),json_extract(snapshot,'$.Width'),json_extract(snapshot,'$.Height'),
+                  blob_id,json_extract(snapshot,'$.Bytes')
                 FROM queue_entries ORDER BY position
                 """;
             using var r = cmd.ExecuteReader(); var rows = new List<PasteQueueRow>();
             while (r.Read())
             {
                 var position = r.GetInt32(1); var image = r.GetString(2) == "image";
+                var width = r.GetInt32(5); var height = r.GetInt32(6);
                 rows.Add(new(r.GetString(0), position,
                     image ? "图片" : (r.IsDBNull(3) ? "" : r.GetString(3)).Replace('\r', ' ').Replace('\n', ' '),
-                    image ? $"图片 · {r.GetInt32(5)} × {r.GetInt32(6)}" : $"文本 · {(r.IsDBNull(4) ? 0 : r.GetInt64(4)):N0} 字符",
-                    position < state.Cursor ? "已触发" : position == state.Cursor ? "下一项" : "待粘贴"));
+                    image ? $"图片 · {width} × {height}" : $"文本 · {(r.IsDBNull(4) ? 0 : r.GetInt64(4)):N0} 字符",
+                    position < state.Cursor ? "已触发" : position == state.Cursor ? "下一项" : "待粘贴",
+                    r.IsDBNull(7) ? null : r.GetString(7), width, height, r.GetInt64(8)));
             }
             return rows;
         }

@@ -24,6 +24,8 @@ public sealed partial class MainWindow
     {
         SetMultiSelecting(false);
         ++searchVersion; ++queueRefreshVersion;
+        var enteringQueue = visible && !queueVisible;
+        if (queueVisible != visible) thumbnails.Reset(clearCache: false);
         queueVisible = visible;
         HistoryTab.IsChecked = !visible && !favorites;
         FavoritesTab.IsChecked = !visible && favorites;
@@ -34,7 +36,16 @@ public sealed partial class MainWindow
         HideFavoritesFilter.Visibility = favorites ? Visibility.Collapsed : Visibility.Visible;
         UpdateFilterIndicator();
         MultiSelectButton.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
-        if (visible) { thumbnails.Reset(clearCache: false); rows.Clear(); }
+        if (visible) rows.Clear();
+        // The queue retains its containers while collapsed, so Loaded and
+        // EffectiveViewportChanged need not fire again for the same visible rows.
+        if (enteringQueue)
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!queueVisible || panelHidden || quitting || settingsPage is not null) return;
+                QueueList.UpdateLayout();
+                RefreshRealizedThumbnails();
+            });
     }
     private async void QueueTab_Click(object sender, RoutedEventArgs e)
     { SetQueueVisible(true); await RefreshQueueAsync(); FocusCurrentList(); }
@@ -49,7 +60,11 @@ public sealed partial class MainWindow
         if (version != queueRefreshVersion || !queueVisible || panelHidden || quitting || settingsPage is not null || queueDragging) return;
         var selectedId = (QueueList.SelectedItem as PasteQueueRow)?.Id;
         queueRevision = result.State.Revision;
-        queueRows.Clear(); foreach (var row in result.Items) queueRows.Add(row);
+        if (!queueRows.SequenceEqual(result.Items))
+        {
+            queueRows.Clear();
+            foreach (var row in result.Items) queueRows.Add(row);
+        }
         QueueList.SelectedItem = queueRows.FirstOrDefault(r => r.Id == selectedId)
             ?? queueRows.FirstOrDefault(r => r.Position == result.State.Cursor);
         var state = result.State;
@@ -67,7 +82,7 @@ public sealed partial class MainWindow
         queueOperation = true;
         try { await service.ChangeQueueAsync(action); host.UpdateTray(); return true; }
         catch (Exception ex) { Diagnostics.Log("queue-edit", ex); ShowPanel(); ShowStatus(ex is InvalidOperationException ? ex.Message : "队列更新失败，请重试。"); return false; }
-        finally { queueOperation = false; await RefreshAsync(); }
+        finally { queueOperation = false; await RefreshAsync(preserveRows: true); }
     }
     private async void RowQueue_Click(object sender, RoutedEventArgs e)
     {
@@ -99,14 +114,14 @@ public sealed partial class MainWindow
                     ShowPanel(); dialogOpen = true;
                     try
                     {
-                        var dialog = new ContentDialog
+                        var dialog = new ConfirmationDialog
                         {
                             XamlRoot = Root.XamlRoot, Title = "开始队列收集",
                             Content = "继续向当前队列添加内容，或清空当前队列后重新收集。",
                             PrimaryButtonText = "继续收集", SecondaryButtonText = "新建队列", CloseButtonText = "取消",
-                            DefaultButton = ContentDialogButton.Primary
+                            DefaultButton = ContentDialogButton.Primary, DestructiveButton = ContentDialogButton.Secondary
                         };
-                        var choice = await dialog.ShowAsync();
+                        var choice = await dialog.ShowConfirmationAsync();
                         if (choice == ContentDialogResult.None) return;
                         reset = choice == ContentDialogResult.Secondary;
                     }
@@ -126,12 +141,13 @@ public sealed partial class MainWindow
         dialogOpen = true;
         try
         {
-            var dialog = new ContentDialog
+            var dialog = new ConfirmationDialog
             {
                 XamlRoot = Root.XamlRoot, Title = "清空队列？", Content = "将清空当前队列和上一队列恢复记录，并结束收集。清空后无法恢复队列，历史记录不受影响。",
-                PrimaryButtonText = "清空", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+                PrimaryButtonText = "清空", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+                DestructiveButton = ContentDialogButton.Primary
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await dialog.ShowConfirmationAsync() != ContentDialogResult.Primary) return;
         }
         finally { dialogOpen = false; }
         await QueueActionAsync(r => r.ClearQueue());

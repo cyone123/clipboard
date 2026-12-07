@@ -34,16 +34,15 @@ internal sealed class ThumbnailPresenter
     {
     }
 
-    internal void Show(Image image, HistoryRow row, double scale)
+    internal void Show(Image image, string hash, long bytes, double width, double height, double scale)
     {
-        if (row.Item.BlobId is not { } hash) { Hide(image); return; }
-        var limit = ImageStore.ShouldUseThumbnail(row.Item.Bytes) ? 256 : 512;
-        var physW = Math.Max(1, (int)Math.Ceiling(row.ThumbnailWidth * scale));
-        var physH = Math.Max(1, (int)Math.Ceiling(row.ThumbnailHeight * scale));
+        var limit = ImageStore.ShouldUseThumbnail(bytes) ? 256 : 512;
+        var physW = Math.Max(1, (int)Math.Ceiling(width * scale));
+        var physH = Math.Max(1, (int)Math.Ceiling(height * scale));
         var fit = Math.Min(1d, Math.Min((double)limit / physW, (double)limit / physH));
         var targetWidth = Math.Max(1, (int)Math.Round(physW * fit));
         var targetHeight = Math.Max(1, (int)Math.Round(physH * fit));
-        var key = new Key(hash, row.Item.Bytes, targetWidth, targetHeight);
+        var key = new Key(hash, bytes, targetWidth, targetHeight);
         if (visible.TryGetValue(image, out var previous) && previous.Key == key) return;
         Hide(image);
         var request = new Request(key);

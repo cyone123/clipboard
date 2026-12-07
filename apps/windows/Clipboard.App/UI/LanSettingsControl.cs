@@ -12,7 +12,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
 {
     private readonly HistoryService history;
     private readonly LanManager lan;
-    private readonly Func<ContentDialog, Task<ContentDialogResult>> showDialog;
+    private readonly Func<ConfirmationDialog, Task<ContentDialogResult>> showDialog;
     private readonly bool embeddedInSync;
     private readonly StackPanel panel = new() { Spacing = 10 };
     private readonly TextBlock status = new() { FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
@@ -47,7 +47,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
     internal bool RefreshTimerRunning => timer.IsRunning;
     private string deviceKey = "", foundKey = "";
 
-    internal LanSettingsControl(HistoryService history, LanManager lan, Func<ContentDialog, Task<ContentDialogResult>> showDialog, bool embeddedInSync = false)
+    internal LanSettingsControl(HistoryService history, LanManager lan, Func<ConfirmationDialog, Task<ContentDialogResult>> showDialog, bool embeddedInSync = false)
     {
         this.history = history;
         this.lan = lan;
@@ -232,7 +232,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         {
             var stats = await Task.Run(history.Repository.Statistics, token);
             if (!Current(token)) return;
-            var dialog = new ContentDialog
+            var dialog = new ConfirmationDialog
             {
                 Title = "开启局域网同步？",
                 PrimaryButtonText = "开启并同步",
@@ -305,7 +305,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
     {
         if (visit is not { } session) return;
         var token = session.Token;
-        var dialog = new ContentDialog
+        var dialog = new ConfirmationDialog
         {
             Title = "移除已配对设备？",
             Content = $"移除后，将不再与“{peer.Hello.Name}”同步剪贴板历史；本机已保存的历史记录会保留。",

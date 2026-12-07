@@ -39,7 +39,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
 
     internal WeakReference LanControlReference => new(lanPanel);
 
-    internal SyncSettingsControl(HistoryService history, LanManager lan, WebDavManager dav, Func<ContentDialog, Task<ContentDialogResult>> showDialog)
+    internal SyncSettingsControl(HistoryService history, LanManager lan, WebDavManager dav, Func<ConfirmationDialog, Task<ContentDialogResult>> showDialog)
     {
         this.dav = dav;
         var root = new StackPanel { Spacing = 10 };
@@ -123,7 +123,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
                 {
                     var scale = await Task.Run(history.Repository.Statistics);
                     if (disposed) return;
-                    var dialog = new ContentDialog
+                    var dialog = new ConfirmationDialog
                     {
                         Title = "启用 WebDAV 同步？",
                         Content = $"将上传并同步当前 {scale.Total:N0} 条历史记录（含 {scale.Favorites:N0} 条收藏，图片共 {scale.ImageBytes / 1048576d:0.#} MiB）。\n\n• 仅同步历史与收藏，不同步队列\n• 内容将明文保存在您的 WebDAV 服务器中\n• 本地删除历史后，云端旧文件不会自动清理",
@@ -178,7 +178,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
                 {
                     var scale = await Task.Run(history.Repository.Statistics);
                     if (disposed) return;
-                    var dialog = new ContentDialog
+                    var dialog = new ConfirmationDialog
                     {
                         Title = "开启局域网同步？",
                         Content = $"当前保留 {scale.Total:N0} 条历史记录（含 {scale.Favorites:N0} 条收藏，图片共 {scale.ImageBytes / 1048576d:0.#} MiB）。\n\n开启后将与已配对的可信设备共享这些历史；本机也会在局域网内中继已配对设备的历史。既往已删除内容与粘贴队列不会同步。",

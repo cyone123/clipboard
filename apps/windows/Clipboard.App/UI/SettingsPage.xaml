@@ -64,7 +64,7 @@
           <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="12">
             <TextBox x:Name="ExclusionsBox" Header="排除应用 · 每行一个进程名或完整路径" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="220" PlaceholderText="例如：KeePassXC.exe"/>
             <TextBlock Text="规则忽略大小写。无法识别来源且存在排除规则时跳过捕获。来源识别依赖应用提供的剪贴板所有者，不能保证识别所有敏感内容。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-            <Button Content="清空全部历史…" Click="Clear_Click" HorizontalAlignment="Left"/>
+            <Button Content="清空全部历史…" Click="Clear_Click" HorizontalAlignment="Left" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
           </StackPanel></Border>
         </StackPanel>
         <StackPanel x:Name="LanSection" Spacing="10"/>

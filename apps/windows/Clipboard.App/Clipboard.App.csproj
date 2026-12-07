@@ -24,6 +24,16 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.33" />
+    <PackageReference Include="RapidOcrNet" Version="4.2.0" ExcludeAssets="build;buildTransitive" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.29.0" GeneratePathProperty="true" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="3.119.1" GeneratePathProperty="true" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="Assets/ThirdParty/RapidOcrNet.*.txt" Link="ThirdParty/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgMicrosoft_ML_OnnxRuntime)/LICENSE" Link="ThirdParty/OnnxRuntime.LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgMicrosoft_ML_OnnxRuntime)/ThirdPartyNotices.txt" Link="ThirdParty/OnnxRuntime.NOTICE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgSkiaSharp_NativeAssets_Win32)/LICENSE.txt" Link="ThirdParty/SkiaSharp.LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgSkiaSharp_NativeAssets_Win32)/THIRD-PARTY-NOTICES.txt" Link="ThirdParty/SkiaSharp.NOTICE.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup><Content Update="Assets/Clip.ico" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
   <Target Name="PublishWinUIResources" AfterTargets="Publish">

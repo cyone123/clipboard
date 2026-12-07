@@ -18,6 +18,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     private ContentDialog? activeDialog;
     private LanSettingsControl? lanControl;
     private SyncSettingsControl? syncControl;
+    private readonly ImageOcrService? ocr;
     private IAsyncOperation<StorageFile>? pickerOperation;
     internal bool IsDisposed { get; private set; }
     internal bool IsActive => visit is not null;
@@ -25,9 +26,12 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     internal WeakReference? LanControlReference => syncControl?.LanControlReference ?? (lanControl is null ? null : new(lanControl));
     internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null;
 
-    internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null, WebDavManager? webdav = null)
+    internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null, WebDavManager? webdav = null, ImageOcrService? ocr = null)
     {
         InitializeComponent();
+        this.ocr = ocr;
+        if (ocr is null) OcrSettings.Visibility = Visibility.Collapsed;
+        else ocr.Changed += UpdateOcrStatus;
         if (lan is not null && webdav is not null) { syncControl=new(service,lan,webdav,ShowLanDialogAsync); LanSection.Children.Add(syncControl); }
         else if (lan is not null) { lanControl = new LanSettingsControl(service, lan, ShowLanDialogAsync); LanSection.Children.Add(lanControl); }
         this.service = service; this.owner = owner; this.save = save; this.close = close; this.modalEnded = modalEnded;
@@ -45,6 +49,8 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         PausedToggle.IsOn = settings.Paused; EffectsToggle.IsOn = settings.VisualEffects;
         PasteImagesAsFilesToggle.IsOn = settings.PasteImagesAsFiles;
         CaptureFilesToggle.IsOn = settings.CaptureFiles;
+        OcrToggle.IsOn = settings.OcrEnabled;
+        UpdateOcrStatus();
         ThemeBox.SelectedIndex = settings.Theme == "Dark" ? 2 : settings.Theme == "Light" ? 1 : 0;
         HotkeyBox.SelectedItem = settings.Hotkey;
         CollectHotkeyBox.SelectedItem = settings.CollectHotkey;
@@ -67,6 +73,21 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     }
 
     private void Page_Loaded(object sender, RoutedEventArgs e) => FocusBack();
+    private void UpdateOcrStatus()
+    {
+        if (!IsActive || ocr is null) return;
+        OcrStatus.Text = ocr.Availability switch
+        {
+            OcrAvailability.Preparing => $"正在准备 OCR 模型 · {ocr.Percent}%",
+            OcrAvailability.Ready => "模型已就绪，可在图片历史菜单离线识别文字。",
+            OcrAvailability.Failed => "模型下载或校验失败，请检查网络和磁盘空间后重试。",
+            _ => "首次保存为开启时下载约 22.5 MB 的模型，随后可离线识别。"
+        };
+        OcrProgress.Value = ocr.Percent;
+        OcrProgress.Visibility = ocr.Availability == OcrAvailability.Preparing ? Visibility.Visible : Visibility.Collapsed;
+        OcrRetry.Visibility = ocr.Availability == OcrAvailability.Failed ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void OcrRetry_Click(object sender, RoutedEventArgs e) => ocr?.Retry();
 
     private bool Current(CancellationToken token) => !IsDisposed && visit?.Token == token && !token.IsCancellationRequested;
     internal void FocusBack() { if (IsActive) BackButton.Focus(FocusState.Programmatic); }
@@ -133,14 +154,16 @@ public sealed partial class SettingsPage : UserControl, IDisposable
                 HistoryRetentionDays = (int)retention,
                 PasteImagesAsFiles = PasteImagesAsFilesToggle.IsOn,
                 CaptureFiles = CaptureFilesToggle.IsOn,
+                OcrEnabled = OcrToggle.IsOn,
                 ImageBudgetMiB = (int)BudgetBox.Value,
                 SingleImageMiB = (int)SingleBox.Value,
                 Exclusions = ExclusionsBox.Text
             };
             if (value.HotkeyLetters.Distinct().Count() != 4) { Show("各项快捷键不能重复，请选择不同字母。"); return; }
             // An accepted save completes even if the popup is dismissed during disk I/O.
+            var enablingOcr = value.OcrEnabled && !current.Settings.OcrEnabled;
             await saveSettings(value);
-            if (Current(token)) close?.Invoke();
+            if (Current(token) && !enablingOcr) close?.Invoke();
         }
         catch (HotkeyConflictException) { if (Current(token)) Show("该快捷键已被其他应用占用，请更换。原快捷键仍然有效。"); }
         catch (Exception ex) { Diagnostics.Log("settings-save", ex); if (Current(token)) Show("保存失败，请检查数据目录或磁盘空间。"); }
@@ -237,6 +260,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     {
         if (IsDisposed) return;
         Leave(); IsDisposed = true;
+        if (ocr is not null) ocr.Changed -= UpdateOcrStatus;
         Loaded -= Page_Loaded;
         lanControl?.Dispose(); lanControl = null;
         syncControl?.Dispose(); syncControl = null;

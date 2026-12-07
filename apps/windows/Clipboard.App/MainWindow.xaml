@@ -97,7 +97,7 @@
               <DataTemplate x:DataType="local:HistoryRow">
                 <Border Tag="{x:Bind Item, Mode=OneWay}" PointerPressed="History_PointerPressed" Tapped="History_Tapped" Unloaded="HistoryCard_Unloaded" Background="Transparent" Padding="14">
                   <Border.ContextFlyout>
-                    <MenuFlyout>
+                    <MenuFlyout Opening="HistoryMenu_Opening">
                       <MenuFlyoutItem Text="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="RowCopy_Click">
                         <MenuFlyoutItem.Icon>
                           <FontIcon Glyph="&#xE8C8;" />
@@ -108,6 +108,7 @@
                           <FontIcon Glyph="&#xE890;" />
                         </MenuFlyoutItem.Icon>
                       </MenuFlyoutItem>
+                      <MenuFlyoutItem x:Name="ImageOcrMenuItem" Text="识别文字" Visibility="Collapsed" Tag="{x:Bind Item, Mode=OneWay}" Click="ImageOcr_Click"/>
                       <MenuFlyoutSeparator />
                       <MenuFlyoutItem Text="加入队列" Visibility="{x:Bind QueueVisibility}" Tag="{x:Bind Item, Mode=OneWay}" Click="RowQueue_Click">
                         <MenuFlyoutItem.Icon>

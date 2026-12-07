@@ -19,6 +19,7 @@ internal sealed record AppSettings
     public int HistoryRetentionDays { get; init; }
     public bool PasteImagesAsFiles { get; init; }
     public bool CaptureFiles { get; init; }
+    public bool OcrEnabled { get; init; }
     public int ImageBudgetMiB { get; init; } = 1024;
     public int SingleImageMiB { get; init; } = 25;
     public string Exclusions { get; init; } = "1Password.exe\nKeePass.exe\nKeePassXC.exe\nBitwarden.exe";

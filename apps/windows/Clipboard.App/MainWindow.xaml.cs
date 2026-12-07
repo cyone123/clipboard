@@ -54,6 +54,8 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd, Native.ClipboardSource);
         service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
+        ocr = new ImageOcrService(new OcrModelStore(Path.Combine(HistoryRepository.DataDirectory, "ocr", "ppocr-v5-rapidocr-3.10.0"), OcrHttp), service.Images);
+        ocr.SetEnabled(service.Settings.OcrEnabled);
         historyCleanupTimer = DispatcherQueue.CreateTimer();
         historyCleanupTimer.Interval = TimeSpan.FromMinutes(15);
         historyCleanupTimer.Tick += async (_, _) =>
@@ -564,7 +566,7 @@ public sealed partial class MainWindow : Window
         ++searchVersion;
         thumbnails.Reset(clearCache: false);
         settingsPage = cachedSettingsPage ??= new SettingsPage(service, host.Hwnd, SavePreferencesAsync,
-            () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive), lan, webdav);
+            () => CloseSettings(), () => DispatcherQueue.TryEnqueue(DismissIfInactive), lan, webdav, ocr);
         settingsPage.Enter();
         PageHost.Content = settingsPage;
     }
@@ -573,6 +575,7 @@ public sealed partial class MainWindow : Window
         var oldSettings = service.Settings;
         if (!host.ConfigureHotkeys(settings)) throw new HotkeyConflictException();
         try { await service.SaveSettingsAsync(settings); } catch { host.ConfigureHotkeys(oldSettings); throw; }
+        ocr.SetEnabled(service.Settings.OcrEnabled);
         ApplyAppearance(); UpdateCaptureStatus();
     }
     private void CloseSettings(bool restoreFocus = true)
@@ -634,6 +637,7 @@ public sealed partial class MainWindow : Window
         idleReleaseTimer.Stop(); historyCleanupTimer.Stop(); ++searchVersion;
         thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
+        await ocr.DisposeAsync();
         if (webdav is not null) await webdav.DisposeAsync();
         if (lan is not null) await lan.DisposeAsync();
         await service.DrainAsync();

@@ -8,7 +8,7 @@ internal sealed class HistoryService
     internal HistoryRepository Repository { get; }
     internal ImageStore Images { get; }
     internal Func<string>? LanDiagnostic { get; set; }
-    private readonly Task recovery;
+    internal Task Ready { get; }
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly CaptureQueue captures;
     private uint lastProcessed;
@@ -37,7 +37,16 @@ internal sealed class HistoryService
         var queue = Repository.GetQueueState();
         collectionSession = queue.Collecting ? queue.Session : null;
         clipboard.MaxImageBytes = Settings.SingleImageMiB * 1024 * 1024;
-        recovery = Task.Run(() => { try { Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024); Images.CollectOrphans(Repository.LiveBlobHashes()); } catch (Exception ex) { this.log("blob-recovery", ex); } });
+        Ready = Task.Run(() =>
+        {
+            try
+            {
+                EnforceHistoryLimits();
+                Images.CollectOrphans(Repository.LiveBlobHashes());
+                Images.PruneClipboardFiles();
+            }
+            catch (Exception ex) { this.log("blob-recovery", ex); }
+        });
     }
 
     internal async Task CaptureAsync()
@@ -79,7 +88,7 @@ internal sealed class HistoryService
         await serial.WaitAsync().ConfigureAwait(false);
         try
         {
-            await recovery.ConfigureAwait(false);
+            await Ready.ConfigureAwait(false);
             // Recheck privacy settings after waiting for earlier captures/settings changes.
             if (Paused || Settings.Excludes(payload.SourceName, payload.SourcePath)) return;
             var automatic = Settings.QueueCollectionMode == "Automatic"
@@ -105,12 +114,44 @@ internal sealed class HistoryService
         catch (Exception ex) { log("capture", ex); Status?.Invoke("历史保存失败，请检查磁盘空间。"); }
         finally { serial.Release(); }
     }
+    private bool EnforceHistoryLimits()
+    {
+        var keepSince = Settings.HistoryRetentionDays == 0 ? (long?)null
+            : DateTimeOffset.UtcNow.AddDays(-Settings.HistoryRetentionDays).ToUnixTimeMilliseconds();
+        return Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024, keepSince);
+    }
     private void EnforceLimits()
     {
         var queueCleanup = Repository.TakeQueueCleanupRequest();
-        if (Repository.EnforceLimits(Settings.HistoryLimit, Settings.ImageBudgetMiB * 1024L * 1024) || queueCleanup)
+        var changed = EnforceHistoryLimits();
+        if (changed || queueCleanup)
             Images.CollectOrphans(Repository.LiveBlobHashes());
         if (Repository.Statistics().ImageBytes > Settings.ImageBudgetMiB * 1024L * 1024) Status?.Invoke("收藏图片已超过容量上限；请手动管理收藏，自动清理不会删除收藏。");
+    }
+    internal Task CleanExpiredHistoryAsync() => captures.RunAsync(async () =>
+    {
+        await serial.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await Ready.ConfigureAwait(false);
+            if (Settings.HistoryRetentionDays != 0 && EnforceHistoryLimits())
+            {
+                Images.CollectOrphans(Repository.LiveBlobHashes());
+                Changed?.Invoke();
+            }
+        }
+        finally { serial.Release(); }
+    });
+
+    internal async Task<(byte[] Png, byte[] Dib, string? FilePath)> PrepareClipboardImageAsync(HistoryItem item)
+    {
+        await serial.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await Ready.ConfigureAwait(false);
+            return await Images.PrepareClipboardAsync(item, Settings.PasteImagesAsFiles).ConfigureAwait(false);
+        }
+        finally { serial.Release(); }
     }
     internal async Task<string> EnsureThumbnailAsync(string hash)
     {
@@ -119,7 +160,7 @@ internal sealed class HistoryService
         await serial.WaitAsync().ConfigureAwait(false);
         try
         {
-            await recovery.ConfigureAwait(false);
+            await Ready.ConfigureAwait(false);
             await Images.EnsureThumbnailAsync(hash).ConfigureAwait(false);
             return Images.ThumbnailPath(hash);
         }
@@ -135,7 +176,7 @@ internal sealed class HistoryService
         await serial.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            await recovery.ConfigureAwait(false);
+            await Ready.ConfigureAwait(false);
             if (asset.ContentId.StartsWith("text:")) Repository.StoreText(asset.PayloadHash!, await File.ReadAllBytesAsync(path, token));
             else
             {
@@ -152,7 +193,7 @@ internal sealed class HistoryService
         await serial.WaitAsync().ConfigureAwait(false);
         try
         {
-            await recovery.ConfigureAwait(false); var validated = settings.Validate();
+            await Ready.ConfigureAwait(false); var validated = settings.Validate();
             Repository.SetSetting("preferences", validated.Serialize());
             if (Settings.QueueCollectionMode != validated.QueueCollectionMode || Settings.AutoQueueIntervalSeconds != validated.AutoQueueIntervalSeconds)
             {
@@ -169,7 +210,7 @@ internal sealed class HistoryService
     private async Task MutateCoreAsync(Action<HistoryRepository> change)
     {
         await serial.WaitAsync().ConfigureAwait(false);
-        try { await recovery.ConfigureAwait(false); await Task.Run(() => { change(Repository); UpdateCollectionSession(); EnforceLimits(); Images.CollectOrphans(Repository.LiveBlobHashes()); }).ConfigureAwait(false); }
+        try { await Ready.ConfigureAwait(false); await Task.Run(() => { change(Repository); UpdateCollectionSession(); EnforceLimits(); Images.CollectOrphans(Repository.LiveBlobHashes()); }).ConfigureAwait(false); }
         finally { serial.Release(); }
         Changed?.Invoke();
     }
@@ -178,7 +219,7 @@ internal sealed class HistoryService
         stopping = true;
         await captures.StopAsync();
         await serial.WaitAsync(); serial.Release();
-        await recovery;
+        await Ready;
     }
     internal Task SetQueueCollectingAsync(bool collecting, bool reset = false)
     {

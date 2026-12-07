@@ -215,18 +215,19 @@ internal sealed partial class HistoryRepository : IHistoryRepository
             tx.Commit();
         }
     }
-    internal bool EnforceLimits(int countLimit, long imageByteLimit)
+    internal bool EnforceLimits(int countLimit, long imageByteLimit, long? keepSince = null)
     {
         lock (gate)
         {
             using var db = Open(); using var tx = db.BeginTransaction(); using var query = db.CreateCommand(); query.Transaction = tx;
-            query.CommandText = "SELECT id,kind,bytes,favorite FROM items WHERE state='active' ORDER BY last_at ASC,id ASC";
-            var rows = new List<(string Id, bool Image, long Bytes, bool Favorite)>();
-            using (var r = query.ExecuteReader()) while (r.Read()) rows.Add((r.GetString(0), r.GetString(1) == "image", r.GetInt64(2), r.GetBoolean(3)));
+            query.CommandText = "SELECT id,kind,bytes,favorite,last_at FROM items WHERE state='active' ORDER BY last_at ASC,id ASC";
+            var rows = new List<(string Id, bool Image, long Bytes, bool Favorite, long LastAt)>();
+            using (var r = query.ExecuteReader()) while (r.Read()) rows.Add((r.GetString(0), r.GetString(1) == "image", r.GetInt64(2), r.GetBoolean(3), r.GetInt64(4)));
             var count = rows.Count(r => !r.Favorite); var imageBytes = rows.Where(r => r.Image).Sum(r => r.Bytes); var changed = false;
+            var cutoff = keepSince ?? long.MinValue;
             foreach (var row in rows.Where(r => !r.Favorite))
             {
-                if (count <= countLimit && (!row.Image || imageBytes <= imageByteLimit)) continue;
+                if (row.LastAt >= cutoff && count <= countLimit && (!row.Image || imageBytes <= imageByteLimit)) continue;
                 using var cmd = db.CreateCommand(); cmd.Transaction = tx; cmd.CommandText = "UPDATE items SET state='evicted',text=NULL WHERE id=$id"; cmd.Parameters.AddWithValue("$id", row.Id); cmd.ExecuteNonQuery();
                 using var evict = SyncRepository.Command(db, tx, "INSERT OR IGNORE INTO lan_evicted SELECT content_id FROM items WHERE id=$id", ("$id", row.Id)); evict.ExecuteNonQuery();
                 count--; if (row.Image) imageBytes -= row.Bytes; changed = true;

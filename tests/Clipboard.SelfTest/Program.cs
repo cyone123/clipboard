@@ -13,6 +13,7 @@ if (args.Contains("--native-clipboard-test"))
 var directory = Path.Combine(Path.GetTempPath(), "ClipSelfTest", Guid.NewGuid().ToString("N"));
 var repository = new HistoryRepository(directory);
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine("PASS " + message); }
+await HistoryFilterChecks.CheckRetentionAsync(Check);
 var a = repository.UpsertText("A", "test");
 repository.UpsertText("B", "test");
 var repeated = repository.UpsertText("A", "test");
@@ -129,10 +130,29 @@ Check(!ImageStore.ShouldUseThumbnail(100 * 1024), "images up to 100KB do not use
 Check(!ImageStore.ShouldUseThumbnail(1024), "small image does not use thumbnails");
 Check(ImageStore.ShouldUseThumbnail(100 * 1024 + 1), "images larger than 100KB use thumbnails");
 Check(ImageStore.ShouldUseThumbnail(500 * 1024), "500KB image uses thumbnails");
-repository.Upsert("image:" + imported.Hash, "image", null, imported.Hash, imported.Mime,
+var clipboardItem = repository.Upsert("image:" + imported.Hash, "image", null, imported.Hash, imported.Mime,
     imported.Width, imported.Height, imported.Bytes, imported.Format, imported.Representation, null);
 var testService = new HistoryService(new ClipboardAccess(0, () => (null, null)), repository, images, disableCapture: true);
 Check(await testService.EnsureDisplayImageAsync(imported.Hash, 100 * 1024) == images.OriginalPath(imported.Hash),
     "tiered display image returns original path for images <= 100KB");
 Check(await testService.EnsureDisplayImageAsync(imported.Hash, 100 * 1024 + 1) == images.ThumbnailPath(imported.Hash),
     "tiered display image returns thumbnail path for images > 100KB");
+var imageOnly = await testService.PrepareClipboardImageAsync(clipboardItem);
+Check(imageOnly.FilePath is null && imageOnly.Png.SequenceEqual(original) && imageOnly.Dib.Length > 0,
+    "default image copy produces bitmap formats without a file");
+await testService.SaveSettingsAsync(testService.Settings with { PasteImagesAsFiles = true });
+var imageWithFile = await testService.PrepareClipboardImageAsync(clipboardItem);
+Check(imageWithFile.FilePath is { } path && Path.GetExtension(path) == ".png"
+    && Path.GetFileName(path).StartsWith("clip-", StringComparison.Ordinal)
+    && DateTime.TryParseExact(Path.GetFileNameWithoutExtension(path)[5..], "yyyy-MM-dd_HH-mm-ss",
+        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _)
+    && (await File.ReadAllBytesAsync(path)).SequenceEqual(original)
+    && imageOnly.Png.SequenceEqual(imageWithFile.Png) && imageOnly.Dib.SequenceEqual(imageWithFile.Dib),
+    "file paste stages the original image under a timestamped name while preserving the bitmap representations");
+var repeatedImage = await testService.PrepareClipboardImageAsync(clipboardItem);
+Check(repeatedImage.FilePath != imageWithFile.FilePath && File.Exists(imageWithFile.FilePath),
+    "copying the same image again stages a separate file without replacing the previous one");
+await testService.SaveSettingsAsync(testService.Settings with { PasteImagesAsFiles = false });
+Check((await testService.PrepareClipboardImageAsync(clipboardItem)).FilePath is null,
+    "disabling file paste stops publishing image paths");
+await testService.DrainAsync();

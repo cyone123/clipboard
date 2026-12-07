@@ -43,17 +43,32 @@ internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Pat
         }
         finally { CloseClipboard(); }
     }
-    internal void WriteImage(byte[] png, byte[] dib)
+    internal void WriteImage(byte[] png, byte[] dib, string? filePath = null)
     {
         if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
             if (!EmptyClipboard()) throw new Win32Exception();
             Put(RegisterClipboardFormat("PNG"), png); Put(17, dib);
+            if (filePath is not null)
+            {
+                Put(15, DropFiles(filePath)); // CF_HDROP
+                Put(RegisterClipboardFormat("Preferred DropEffect"), BitConverter.GetBytes(1)); // DROPEFFECT_COPY
+            }
             Put(marker, Encoding.Unicode.GetBytes(token + '\0'));
             ownSequence = Sequence;
         }
         finally { CloseClipboard(); }
+    }
+    private static byte[] DropFiles(string filePath)
+    {
+        const int headerSize = 20; // DROPFILES uses DWORD, POINT, BOOL, BOOL.
+        var paths = Encoding.Unicode.GetBytes(filePath + "\0\0");
+        var result = new byte[headerSize + paths.Length];
+        BitConverter.GetBytes(headerSize).CopyTo(result, 0);
+        BitConverter.GetBytes(1).CopyTo(result, 16); // fWide
+        paths.CopyTo(result, headerSize);
+        return result;
     }
     private static byte[] BitmapAsDib(nint bitmap, int maxPayloadBytes)
     {

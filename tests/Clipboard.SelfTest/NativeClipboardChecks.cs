@@ -1,6 +1,7 @@
 using Clip;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 
 // Opt-in, separate process. A private noninteractive window station has its own
 // clipboard: these tests never open the user's interactive clipboard or send input.
@@ -37,6 +38,7 @@ internal static class NativeClipboardChecks
                 clipboard.WriteImage(png, dib);
                 Check(clipboard.Read(4096) is null, "native image self-write is suppressed after CloseClipboard " + i);
             }
+            CheckImageFileClipboard(clipboard, second, png, dib);
             external.WriteText("synthetic queue item 7");
             Check(clipboard.Read(4096)?.Text == "synthetic queue item 7", "real external recopy of identical text is accepted");
             clipboard.WriteText("synthetic queue item 7");
@@ -55,6 +57,42 @@ internal static class NativeClipboardChecks
             if (desktop != 0) CloseDesktop(desktop);
             CloseWindowStation(station);
         }
+    }
+    private static void CheckImageFileClipboard(ClipboardAccess clipboard, nint reader, byte[] png, byte[] dib)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"Clip-图片-{Guid.NewGuid():N}.png");
+        File.WriteAllBytes(path, png);
+        try
+        {
+            clipboard.WriteImage(png, dib, path);
+            Require(OpenClipboard(reader));
+            try
+            {
+                var drop = GetClipboardData(15);
+                var effect = GetClipboardData(ClipboardAccess.RegisterClipboardFormat("Preferred DropEffect"));
+                var name = new StringBuilder(1024);
+                Check(drop != 0 && DragQueryFile(drop, uint.MaxValue, null, 0) == 1
+                    && DragQueryFile(drop, 0, name, (uint)name.Capacity) == path.Length && name.ToString() == path,
+                    "Windows Shell reads one Unicode file path from CF_HDROP");
+                Check(effect != 0 && ReadDropEffect(effect) == 1, "image file drop requests a copy operation");
+                Check(GetClipboardData(ClipboardAccess.RegisterClipboardFormat("PNG")) != 0 && GetClipboardData(17) != 0,
+                    "file paste publishes PNG and DIBV5 alongside the file");
+            }
+            finally { CloseClipboard(); }
+            Check(clipboard.Read(4096) is null, "file-capable image self-write is suppressed");
+            clipboard.WriteImage(png, dib);
+            Require(OpenClipboard(reader));
+            try { Check(GetClipboardData(15) == 0, "image-only write clears the previous file drop format"); }
+            finally { CloseClipboard(); }
+        }
+        finally { File.Delete(path); }
+    }
+    private static int ReadDropEffect(nint handle)
+    {
+        var data = GlobalLock(handle);
+        Require(data != 0);
+        try { return Marshal.ReadInt32(data); }
+        finally { GlobalUnlock(handle); }
     }
     private static void CheckQueueConsumption(ClipboardAccess clipboard, ClipboardAccess external)
     {
@@ -113,4 +151,7 @@ internal static class NativeClipboardChecks
     [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(nint window);
     [DllImport("user32.dll")] private static extern bool CloseClipboard();
     [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern uint DragQueryFile(nint drop, uint index, StringBuilder? path, uint capacity);
+    [DllImport("kernel32.dll")] private static extern nint GlobalLock(nint handle);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(nint handle);
 }

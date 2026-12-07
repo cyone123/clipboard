@@ -43,6 +43,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         visit = new();
         var settings = service!.Settings;
         PausedToggle.IsOn = settings.Paused; EffectsToggle.IsOn = settings.VisualEffects;
+        PasteImagesAsFilesToggle.IsOn = settings.PasteImagesAsFiles;
         ThemeBox.SelectedIndex = settings.Theme == "Dark" ? 2 : settings.Theme == "Light" ? 1 : 0;
         HotkeyBox.SelectedItem = settings.Hotkey;
         CollectHotkeyBox.SelectedItem = settings.CollectHotkey;
@@ -53,6 +54,8 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         AutoQueueIntervalBox.Value = settings.AutoQueueIntervalSeconds;
         QueueCollectionModeBox.SelectedIndex = settings.QueueCollectionMode == "Automatic" ? 1 : 0;
         CountBox.Value = settings.HistoryLimit; BudgetBox.Value = settings.ImageBudgetMiB;
+        RetentionDaysBox.Value = settings.HistoryRetentionDays == 0 ? 30 : settings.HistoryRetentionDays;
+        RetentionBox.SelectedIndex = settings.HistoryRetentionDays switch { 0 => 0, 7 => 1, 30 => 2, _ => 3 };
         SingleBox.Value = settings.SingleImageMiB; ExclusionsBox.Text = settings.Exclusions;
         Notice.IsOpen = false;
         SaveButton.IsEnabled = !saving;
@@ -66,6 +69,11 @@ public sealed partial class SettingsPage : UserControl, IDisposable
 
     private bool Current(CancellationToken token) => !IsDisposed && visit?.Token == token && !token.IsCancellationRequested;
     internal void FocusBack() { if (IsActive) BackButton.Focus(FocusState.Programmatic); }
+    private void Retention_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (RetentionDaysBox is not null)
+            RetentionDaysBox.Visibility = RetentionBox.SelectedIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
+    }
     private void QueueCollectionMode_Changed(object sender, SelectionChangedEventArgs e)
     {
         var automatic = (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic";
@@ -97,6 +105,10 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         var token = session.Token;
         if (!double.IsFinite(CountBox.Value) || !double.IsFinite(BudgetBox.Value) || !double.IsFinite(SingleBox.Value))
         { Show("请输入有效的容量数值。"); return; }
+        var retention = RetentionBox.SelectedIndex switch { 1 => 7, 2 => 30, 3 => RetentionDaysBox.Value, _ => 0 };
+        if (!double.IsFinite(retention) || retention < 0 || retention > AppSettings.MaxHistoryRetentionDays
+            || retention != Math.Truncate(retention) || (RetentionBox.SelectedIndex == 3 && retention == 0))
+        { Show($"自定义保留天数请输入 1 至 {AppSettings.MaxHistoryRetentionDays} 的整数。"); return; }
         var automatic = (QueueCollectionModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "Automatic";
         if (automatic && (!double.IsFinite(AutoQueueIntervalBox.Value) || AutoQueueIntervalBox.Value < 1
             || AutoQueueIntervalBox.Value > 86400 || AutoQueueIntervalBox.Value != Math.Truncate(AutoQueueIntervalBox.Value)))
@@ -117,6 +129,8 @@ public sealed partial class SettingsPage : UserControl, IDisposable
                 QueueCollectionMode = automatic ? "Automatic" : "Manual",
                 AutoQueueIntervalSeconds = double.IsFinite(AutoQueueIntervalBox.Value) ? (int)AutoQueueIntervalBox.Value : current.Settings.AutoQueueIntervalSeconds,
                 HistoryLimit = (int)CountBox.Value,
+                HistoryRetentionDays = (int)retention,
+                PasteImagesAsFiles = PasteImagesAsFilesToggle.IsOn,
                 ImageBudgetMiB = (int)BudgetBox.Value,
                 SingleImageMiB = (int)SingleBox.Value,
                 Exclusions = ExclusionsBox.Text

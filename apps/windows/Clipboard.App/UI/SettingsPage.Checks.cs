@@ -29,6 +29,9 @@ public sealed partial class SettingsPage
             page.Enter(); await page.UsageRefresh;
             var usage = page.UsageText.Text;
             page.ExclusionsBox.Text = "saved-from-earlier-visit";
+            page.RetentionBox.SelectedIndex = 3;
+            page.RetentionDaysBox.Value = 14;
+            page.PasteImagesAsFilesToggle.IsOn = true;
             var pendingSave = page.SaveAsync();
             page.Leave();
             await service.MutateAsync(r => r.UpsertText("Settings usage refresh probe", null));
@@ -40,10 +43,13 @@ public sealed partial class SettingsPage
             release.SetResult();
             await pendingSave;
             if (saves != 1 || closes != 0 || !page.IsActive || !page.SaveButton.IsEnabled
-                || service.Settings.Exclusions != "saved-from-earlier-visit")
+                || service.Settings.Exclusions != "saved-from-earlier-visit"
+                || service.Settings.HistoryRetentionDays != 14 || !service.Settings.PasteImagesAsFiles)
                 throw new InvalidOperationException("A save from an earlier visit affected the new visit or was lost");
             page.Leave(); page.Enter();
-            if (page.ExclusionsBox.Text.ReplaceLineEndings("\n") != service.Settings.Exclusions.ReplaceLineEndings("\n"))
+            if (page.ExclusionsBox.Text.ReplaceLineEndings("\n") != service.Settings.Exclusions.ReplaceLineEndings("\n")
+                || page.RetentionBox.SelectedIndex != 3 || page.RetentionDaysBox.Value != 14
+                || page.RetentionDaysBox.Visibility != Microsoft.UI.Xaml.Visibility.Visible || !page.PasteImagesAsFilesToggle.IsOn)
                 throw new InvalidOperationException("Settings did not reload a completed save");
             await page.SaveAsync();
             if (saves != 2 || closes != 1) throw new InvalidOperationException("Current settings save failed to close normally");

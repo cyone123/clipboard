@@ -9,6 +9,8 @@
             <ToggleSwitch x:Name="PausedToggle" Header="暂停捕获" OffContent="自动保存复制内容" OnContent="已暂停保存新内容"/>
             <ComboBox x:Name="ThemeBox" Header="外观" HorizontalAlignment="Stretch"><ComboBoxItem Content="跟随系统" Tag="System"/><ComboBoxItem Content="浅色" Tag="Light"/><ComboBoxItem Content="深色" Tag="Dark"/></ComboBox>
             <ToggleSwitch x:Name="EffectsToggle" Header="半透明背景效果" OffContent="关闭" OnContent="开启"/>
+            <ToggleSwitch x:Name="PasteImagesAsFilesToggle" Header="允许粘贴为图片文件" OffContent="关闭" OnContent="开启"/>
+            <TextBlock Text="开启后，从 Clip 复制图片可在文件资源管理器的文件夹中按 Ctrl+V 保存为图片文件。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           </StackPanel></Border>
         </StackPanel>
         <StackPanel Spacing="10"><TextBlock Text="快捷键" FontWeight="SemiBold"/>
@@ -44,6 +46,14 @@
         <StackPanel Spacing="10"><TextBlock Text="历史记录与存储" FontWeight="SemiBold"/>
           <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"><StackPanel Spacing="14">
             <TextBlock x:Name="UsageText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <ComboBox x:Name="RetentionBox" Header="非收藏记录保留时间" HorizontalAlignment="Stretch" SelectionChanged="Retention_Changed">
+              <ComboBoxItem Content="不按时间清理"/>
+              <ComboBoxItem Content="7 天"/>
+              <ComboBoxItem Content="30 天"/>
+              <ComboBoxItem Content="自定义"/>
+            </ComboBox>
+            <NumberBox x:Name="RetentionDaysBox" Header="自定义保留天数" Minimum="1" Maximum="36500" Value="30" SpinButtonPlacementMode="Compact" Visibility="Collapsed"/>
+            <TextBlock Text="保存设置后立即按最近一次复制时间清理过期记录，收藏永久保留。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             <NumberBox x:Name="CountBox" Header="非收藏历史上限（条）" Minimum="1" Maximum="100000" SpinButtonPlacementMode="Compact"/>
             <NumberBox x:Name="BudgetBox" Header="图片总容量上限（MiB）" Minimum="1" Maximum="102400" SpinButtonPlacementMode="Compact"/>
             <NumberBox x:Name="SingleBox" Header="单张图片上限（MiB）" Minimum="1" Maximum="100" SpinButtonPlacementMode="Compact"/>

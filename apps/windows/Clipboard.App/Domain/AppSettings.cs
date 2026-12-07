@@ -4,6 +4,7 @@ namespace Clip;
 
 internal sealed record AppSettings
 {
+    internal const int MaxHistoryRetentionDays = 36500;
     public bool Paused { get; init; }
     public bool VisualEffects { get; init; } = true;
     public string Theme { get; init; } = "System";
@@ -15,6 +16,8 @@ internal sealed record AppSettings
     public string QueueCollectionMode { get; init; } = "Manual";
     public int AutoQueueIntervalSeconds { get; init; } = 30;
     public int HistoryLimit { get; init; } = 5000;
+    public int HistoryRetentionDays { get; init; }
+    public bool PasteImagesAsFiles { get; init; }
     public int ImageBudgetMiB { get; init; } = 1024;
     public int SingleImageMiB { get; init; } = 25;
     public string Exclusions { get; init; } = "1Password.exe\nKeePass.exe\nKeePassXC.exe\nBitwarden.exe";
@@ -28,6 +31,7 @@ internal sealed record AppSettings
     internal AppSettings Validate() => this with
     {
         HistoryLimit = Math.Clamp(HistoryLimit, 1, 100000),
+        HistoryRetentionDays = Math.Clamp(HistoryRetentionDays, 0, MaxHistoryRetentionDays),
         ImageBudgetMiB = Math.Clamp(ImageBudgetMiB, 1, 102400),
         SingleImageMiB = Math.Clamp(SingleImageMiB, 1, 100),
         Hotkey = Hotkey is { Length: 1 } && char.IsAsciiLetterUpper(Hotkey[0]) ? Hotkey : "V",

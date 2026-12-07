@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window
     private bool quitting;
     private bool panelHidden;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer idleReleaseTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer historyCleanupTimer;
     internal bool CapturePaused => service?.Paused ?? false;
 
     public MainWindow()
@@ -53,6 +54,15 @@ public sealed partial class MainWindow : Window
         host.RememberTarget();
         clipboard = new ClipboardAccess(host.Hwnd, Native.ClipboardSource);
         service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
+        historyCleanupTimer = DispatcherQueue.CreateTimer();
+        historyCleanupTimer.Interval = TimeSpan.FromMinutes(15);
+        historyCleanupTimer.Tick += async (_, _) =>
+        {
+            if (quitting || service.Settings.HistoryRetentionDays == 0) return;
+            try { await service.CleanExpiredHistoryAsync(); }
+            catch (Exception ex) { Diagnostics.Log("history-retention", ex); }
+        };
+        historyCleanupTimer.Start();
         if (!App.IsSmokeTest || App.IsSettingsMemoryTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; webdav=new WebDavManager(service,lan); service.LanDiagnostic = ()=>"LAN: "+lan.DiagnosticsJson()+"\nWebDAV: "+webdav.Diagnostics(); }
         catch { ShowStatus("LAN 身份初始化失败，本地功能可继续使用。"); }
         thumbnails = new ThumbnailPresenter((hash, bytes) => Task.Run(() => service.EnsureDisplayImageAsync(hash, bytes)));
@@ -85,7 +95,9 @@ public sealed partial class MainWindow : Window
     private HistorySummary[] SelectedItems => rows.Where(r => HistoryList.SelectedItems.Contains(r)).Select(r => r.Item).ToArray();
     private async Task RefreshAsync(bool append = false, bool preserveRows = false)
     {
-        if (!ready || panelHidden || quitting || settingsPage is not null) return;
+        if (!ready) return;
+        await service.Ready;
+        if (panelHidden || quitting || settingsPage is not null) return;
         if (queueVisible) { await RefreshQueueAsync(); return; }
         var version = ++searchVersion;
         var query = SearchBox.Text;
@@ -404,14 +416,14 @@ public sealed partial class MainWindow : Window
         await WriteItemAsync(item);
         return true;
     }
-    private async Task WriteItemAsync(HistoryItem item)
+    private async Task WriteItemAsync(HistoryItem item, Func<bool>? allowed = null)
     {
         if (item.Kind == "image")
         {
-            var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
-            clipboard.WriteImage(data.Png, data.Dib);
+            var data = await Task.Run(() => service.PrepareClipboardImageAsync(item));
+            if (allowed?.Invoke() != false) clipboard.WriteImage(data.Png, data.Dib, data.FilePath);
         }
-        else clipboard.WriteText(item.Text ?? "");
+        else if (allowed?.Invoke() != false) clipboard.WriteText(item.Text ?? "");
     }
     private Task WriteLanClipboardAsync(Clip.Lan.Change asset, Func<bool> allowed)
     {
@@ -423,12 +435,7 @@ public sealed partial class MainWindow : Window
                 if (!allowed()) { done.SetResult(); return; }
                 var item = await Task.Run(() => service.Repository.ActiveLanItem(asset.ContentId));
                 if (item is null) throw new InvalidOperationException("Realtime content unavailable");
-                if (item.Kind == "image")
-                {
-                    var data = await Task.Run(() => service.Images.PrepareClipboardAsync(item));
-                    if (allowed()) clipboard.WriteImage(data.Png, data.Dib);
-                }
-                else if (allowed()) clipboard.WriteText(item.Text ?? "");
+                await WriteItemAsync(item, allowed);
                 done.SetResult();
             }
             catch (Exception error) { done.SetException(error); }
@@ -594,7 +601,7 @@ public sealed partial class MainWindow : Window
         if (quitting) return; quitting = true;
         CloseSettings(restoreFocus: false);
         DisposeSettingsCache();
-        idleReleaseTimer.Stop(); ++searchVersion;
+        idleReleaseTimer.Stop(); historyCleanupTimer.Stop(); ++searchVersion;
         thumbnails.Reset(clearCache: true);
         SaveBounds(); host.Dispose();
         if (webdav is not null) await webdav.DisposeAsync();

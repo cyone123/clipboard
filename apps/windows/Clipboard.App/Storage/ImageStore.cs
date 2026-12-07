@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -66,7 +67,7 @@ internal sealed class ImageStore : IBlobStore
         using var stream = file.AsRandomAccessStream();
         var decoder = await BitmapDecoder.CreateAsync(stream); ValidateDimensions(decoder.PixelWidth, decoder.PixelHeight); await MakeThumbnailAsync(decoder, hash);
     }
-    internal async Task<(byte[] Png, byte[] Dib)> PrepareClipboardAsync(HistoryItem item)
+    internal async Task<(byte[] Png, byte[] Dib, string? FilePath)> PrepareClipboardAsync(HistoryItem item, bool includeFile = false)
     {
         var bytes = await File.ReadAllBytesAsync(OriginalPath(item.BlobId!));
         if (bytes.Length > 100 * 1024 * 1024 || HistoryRepository.Hash(bytes) != item.BlobId) throw new InvalidDataException("Blob checksum mismatch");
@@ -87,7 +88,44 @@ internal sealed class ImageStore : IBlobStore
                 await File.WriteAllTextAsync(checksum, HistoryRepository.Hash(png));
             }
         }
-        return (png, DibCodec.Encode(bitmap));
+        var dib = DibCodec.Encode(bitmap);
+        var filePath = includeFile ? await ExportClipboardFileAsync(item, bytes) : null;
+        return (png, dib, filePath);
+    }
+
+    private async Task<string> ExportClipboardFileAsync(HistoryItem item, byte[] bytes)
+    {
+        var extension = item.Mime switch
+        {
+            "image/jpeg" => ".jpg",
+            "image/webp" => ".webp",
+            _ => ".png"
+        };
+        var directory = Path.Combine(root, "clipboard-files");
+        Directory.CreateDirectory(directory);
+        var name = "clip-" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+        var path = Path.Combine(directory, name + extension);
+        for (var suffix = 2; File.Exists(path); suffix++)
+            path = Path.Combine(directory, $"{name}-{suffix}{extension}");
+        await AtomicWriteAsync(path, bytes);
+        PruneClipboardFiles();
+        return path;
+    }
+
+    internal void PruneClipboardFiles()
+    {
+        var directory = new DirectoryInfo(Path.Combine(root, "clipboard-files"));
+        if (!directory.Exists) return;
+        var cutoff = DateTime.UtcNow.AddDays(-1);
+        // Keep the latest export available to the system clipboard across app restarts.
+        var options = new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive };
+        foreach (var file in directory.EnumerateFiles("clip-*", options).OrderByDescending(file => file.LastWriteTimeUtc).Skip(1))
+        {
+            if (file.LastWriteTimeUtc >= cutoff) break;
+            try { file.Delete(); }
+            catch (IOException) { } // The shell can still have an export open.
+            catch (UnauthorizedAccessException) { }
+        }
     }
     internal async Task<SoftwareBitmap> LoadPreviewAsync(HistoryItem item, int maxWidth, int maxHeight)
     {

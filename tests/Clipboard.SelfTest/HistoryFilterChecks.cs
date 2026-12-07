@@ -39,4 +39,53 @@ internal static class HistoryFilterChecks
             "filtered results exclude deleted items and can become empty");
         check(repository.SearchSummaries().Count == 3, "clearing filters restores older and favorite history");
     }
+
+    internal static async Task CheckRetentionAsync(Action<bool, string> check)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ClipRetention", Guid.NewGuid().ToString("N"));
+        var repository = new HistoryRepository(root);
+        var expired = repository.UpsertText("queued and expired", null);
+        var favorite = repository.UpsertText("favorite", null);
+        var recent = repository.UpsertText("recently copied", null);
+        repository.SetFavorite([favorite.Id], true);
+        repository.AddToQueue([expired.Id]);
+        var now = DateTimeOffset.UtcNow;
+
+        void Age(string id, int days)
+        {
+            using var db = new SqliteConnection($"Data Source={Path.Combine(root, "history.db")}");
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "UPDATE items SET first_at=0,last_at=$at WHERE id=$id";
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$at", now.AddDays(-days).ToUnixTimeMilliseconds());
+            command.ExecuteNonQuery();
+        }
+
+        Age(expired.Id, 31);
+        Age(favorite.Id, 90);
+        Age(recent.Id, 6);
+        HistoryService OpenService() => new(new ClipboardAccess(0, () => (null, null)), repository, new ImageStore(root));
+        var service = OpenService();
+        await service.Ready;
+        check(service.Settings.HistoryRetentionDays == 0 && repository.GetActive(expired.Id) is not null,
+            "existing settings default to no age-based eviction");
+        await service.SaveSettingsAsync(service.Settings with { HistoryRetentionDays = 7 });
+        check(repository.GetActive(expired.Id) is null && repository.GetActive(recent.Id) is not null
+            && repository.GetActive(favorite.Id)?.Favorite == true, "saving retention immediately evicts expired non-favorites by last copy time");
+        check(repository.GetQueueRows().Single().Title == expired.Text, "time-based eviction preserves queue snapshots");
+        Age(recent.Id, 8);
+        await service.CleanExpiredHistoryAsync();
+        check(repository.GetActive(recent.Id) is null, "periodic retention removes newly expired history without a new copy");
+        var recaptured = repository.UpsertText(expired.Text!, null);
+        check(recaptured.Id == expired.Id && repository.GetActive(expired.Id)?.Text == expired.Text,
+            "recopying an evicted item refreshes its history");
+        Age(recaptured.Id, 8);
+        await service.DrainAsync();
+        service = OpenService();
+        await service.Ready;
+        check(service.Settings.HistoryRetentionDays == 7 && repository.Search().Single().Id == favorite.Id,
+            "retention persists across restart and startup cleanup keeps the old favorite");
+        await service.DrainAsync();
+    }
 }

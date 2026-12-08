@@ -31,14 +31,16 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
-fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit, openEnhancement: Boolean = false, consumed: () -> Unit = {}, openLan: Boolean = false, lanConsumed: () -> Unit = {}) {
+fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit, openEnhancement: Boolean = false, consumed: () -> Unit = {}, openLan: Boolean = false, lanConsumed: () -> Unit = {},
+    fileInvite: String? = null, sharedFile: android.net.Uri? = null, fileConsumed: () -> Unit = {}) {
     val config by model.service.config.collectAsStateWithLifecycle()
-    ClipTheme(config.dynamicColor) { ClipContent(model, config, capture, openEnhancement, consumed, openLan, lanConsumed) }
+    ClipTheme(config.dynamicColor) { ClipContent(model, config, capture, openEnhancement, consumed, openLan, lanConsumed, fileInvite, sharedFile, fileConsumed) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boolean) -> Unit, openEnhancement: Boolean, consumed: () -> Unit, openLan: Boolean, lanConsumed: () -> Unit) {
+private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boolean) -> Unit, openEnhancement: Boolean, consumed: () -> Unit, openLan: Boolean, lanConsumed: () -> Unit,
+    fileInvite: String?, sharedFile: android.net.Uri?, fileConsumed: () -> Unit) {
     val service = model.service
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val history by model.history.collectAsStateWithLifecycle()
@@ -56,8 +58,22 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
-    val names = listOf("历史", "队列", "设备")
-    val icons = listOf(Icons.Outlined.History, Icons.Outlined.Queue, Icons.Outlined.Devices)
+    val app = LocalContext.current.applicationContext as com.clipboard.clip.ClipApplication
+    val transfers by app.lan.files.rows.collectAsStateWithLifecycle()
+    val waiting = transfers.count { it.recipient == app.lan.files.localId && it.state == "pending" }
+    LaunchedEffect(fileInvite, sharedFile) {
+        if (fileInvite != null || sharedFile != null) {
+            tab = 3
+            selection = emptySet()
+            lan = false
+            enhancement = false
+            settings = false
+            preview = null
+            confirm = null
+        }
+    }
+    val names = listOf("历史", "队列", "设备", "传输")
+    val icons = listOf(Icons.Outlined.History, Icons.Outlined.Queue, Icons.Outlined.Devices, Icons.Outlined.SwapHoriz)
     LaunchedEffect(service) { service.notices.collect { snack.showSnackbar(it) } }
     LaunchedEffect(history) { selection = selection.intersect(history.map { it.id }.toSet()) }
     if (ready && !config.introduced) AlertDialog(onDismissRequest = { service.updateConfig(config.copy(introduced = true)) },
@@ -88,7 +104,9 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
             }
         })
     }, bottomBar = {
-        NavigationBar { names.forEachIndexed { i, name -> NavigationBarItem(tab == i, { tab = i; selection = emptySet(); keyboard?.hide() }, { Icon(icons[i], null) }, label = { Text(name) }) } }
+        NavigationBar { names.forEachIndexed { i, name -> NavigationBarItem(tab == i, { tab = i; selection = emptySet(); keyboard?.hide() }, {
+            BadgedBox(badge = { if (i == 3 && waiting > 0) Badge { Text(waiting.toString()) } }) { Icon(icons[i], null) }
+        }, label = { Text(name) }) } }
     }, floatingActionButton = {
         if (tab == 0 && selection.isEmpty()) ExtendedFloatingActionButton(onClick = { keyboard?.hide(); capture(true) }, icon = { Icon(Icons.Outlined.ContentPaste, null) }, text = { Text("保存当前内容") })
     }) { padding ->
@@ -98,7 +116,7 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(names[tab], style = MaterialTheme.typography.headlineLarge)
-                            Text(if (tab == 0) "留住片刻，随时取用" else if (tab == 1) "让内容按顺序就位" else "本机优先，安心保存", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (tab != 3) Text(if (tab == 0) "留住片刻，随时取用" else if (tab == 1) "让内容按顺序就位" else "本机优先，安心保存", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (tab == 0) Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.large) { Text("$count 条", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelLarge) }
                     }
@@ -125,6 +143,7 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
                     }
                     if (history.size < count) item { OutlinedButton(onClick = model::more, modifier = Modifier.fillMaxWidth()) { Text("加载更多") } }
                 } else if (tab == 2) DevicePage(service, config, ready)
+                else if (tab == 3) FileTransferPage(app, fileInvite, sharedFile, fileConsumed) { lan = true }
                 else QueuePage(service, config)
             }
         }

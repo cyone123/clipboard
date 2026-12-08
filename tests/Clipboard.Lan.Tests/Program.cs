@@ -25,9 +25,27 @@ if (args.Length == 2 && args[0] == "--interop-server")
     var endpoint = new SyncEndpoint(id, store); endpoint.OpenPairing();
     var confirmed = false;
     endpoint.Changed += () => { if (!confirmed && endpoint.PairCode is { } code) { confirmed = true; endpoint.ConfirmPairing(code); } };
-    await using var host = await LanHttpsHost.Start(id, endpoint.Dispatch, 0, true);
+    var files = new FileTransfers();
+    files.Start();
+    var download = System.Text.Encoding.UTF8.GetBytes("Windows → Android 跨语言");
+    var seeded = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+    files.Contact += peer =>
+    {
+        if (seeded.TryAdd(peer, 0))
+            files.Offer(id.Hello.DeviceId, peer, new(Protocol.Id(), "windows.txt", download.Length), new MemoryStream(download));
+    };
+    await using var host = await LanHttpsHost.Start(id, endpoint.Dispatch, 0, true, files, endpoint.Authenticate);
     File.WriteAllText(args[1], Protocol.Encode(new { address = host.Address.ToString(), hello = id.Hello }));
-    Console.WriteLine("Isolated interop server ready"); await Task.Delay(TimeSpan.FromMinutes(5)); return;
+    Console.WriteLine("Isolated interop server ready");
+    var until = DateTime.UtcNow.AddMinutes(5);
+    while (DateTime.UtcNow < until)
+    {
+        foreach (var row in files.LocalSnapshot().Where(row => row.Sender != id.Hello.DeviceId && row.State == "pending"))
+            files.AcceptUpload(row.File.Id, new InteropFileDestination(args[1] + ".upload"));
+        files.Sweep();
+        await Task.Delay(100);
+    }
+    return;
 }
 
 var passed = 0;
@@ -70,6 +88,7 @@ await using (var host = await LanHttpsHost.Start(a, (action, body, token) => Tas
 }
 StoreChecks.Run(Check);
 await EndpointChecks.Run(Check);
+await FileTransferChecks.Run(Check, args.Contains("--file-transfer-limit"));
 await BlobChecks.Run(Check);
 RealtimeChecks.Run(Check);
 LanSettingsChecks.Run(Check);

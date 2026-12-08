@@ -20,11 +20,12 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     private SyncSettingsControl? syncControl;
     private readonly ImageOcrService? ocr;
     private IAsyncOperation<StorageFile>? pickerOperation;
+    private bool pickingTransferDirectory;
     internal bool IsDisposed { get; private set; }
     internal bool IsActive => visit is not null;
     internal Task UsageRefresh { get; private set; } = Task.CompletedTask;
     internal WeakReference? LanControlReference => syncControl?.LanControlReference ?? (lanControl is null ? null : new(lanControl));
-    internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null;
+    internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null || pickingTransferDirectory;
 
     internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null, WebDavManager? webdav = null, ImageOcrService? ocr = null)
     {
@@ -35,6 +36,26 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         if (lan is not null && webdav is not null) { syncControl=new(service,lan,webdav,ShowLanDialogAsync); LanSection.Children.Add(syncControl); }
         else if (lan is not null) { lanControl = new LanSettingsControl(service, lan, ShowLanDialogAsync); LanSection.Children.Add(lanControl); }
         this.service = service; this.owner = owner; this.save = save; this.close = close; this.modalEnded = modalEnded;
+        if (lan is not null)
+        {
+            var path = new TextBlock { Text = lan.Files.DefaultDirectory, TextWrapping = TextWrapping.Wrap };
+            var choose = new Button { Content = "更改默认保存目录…" };
+            choose.Click += async (_, _) =>
+            {
+                if (pickingTransferDirectory || visit is not { } session) return;
+                pickingTransferDirectory = true;
+                try
+                {
+                    if (await MainWindow.PickTransferFolder(owner) is { } folder && visit == session)
+                        path.Text = lan.Files.DefaultDirectory = folder;
+                }
+                catch (Exception) { Show("无法更改接收文件默认保存目录。"); }
+                finally { pickingTransferDirectory = false; this.modalEnded?.Invoke(); }
+            };
+            LanSection.Children.Add(new TextBlock { Text = "接收文件默认保存目录" });
+            LanSection.Children.Add(path);
+            LanSection.Children.Add(choose);
+        }
         HotkeyBox.ItemsSource = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).ToArray();
         foreach (var box in new[] { CollectHotkeyBox, NextHotkeyBox, BackHotkeyBox }) box.ItemsSource = HotkeyBox.ItemsSource;
         Loaded += Page_Loaded;

@@ -65,8 +65,9 @@ public sealed partial class MainWindow : Window
             catch (Exception ex) { Diagnostics.Log("history-retention", ex); }
         };
         historyCleanupTimer.Start();
-        if (!App.IsSmokeTest || App.IsSettingsMemoryTest) try { lan = new LanManager(service); lan.WriteRequested = WriteLanClipboardAsync; webdav=new WebDavManager(service,lan); service.LanDiagnostic = ()=>"LAN: "+lan.DiagnosticsJson()+"\nWebDAV: "+webdav.Diagnostics(); }
+        if (!App.IsSmokeTest || App.IsSettingsMemoryTest || App.IsFileTransferTest) try { lan = new LanManager(service, isolated: App.IsFileTransferTest); lan.WriteRequested = WriteLanClipboardAsync; webdav=new WebDavManager(service,lan); service.LanDiagnostic = ()=>"LAN: "+lan.DiagnosticsJson()+"\nWebDAV: "+webdav.Diagnostics(); }
         catch { ShowStatus("LAN 身份初始化失败，本地功能可继续使用。"); }
+        if (lan is not null) lan.Files.Changed += () => DispatcherQueue.TryEnqueue(UpdateTransfers);
         thumbnails = new ThumbnailPresenter((hash, bytes) => Task.Run(() => service.EnsureDisplayImageAsync(hash, bytes)));
         var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
         ApplyAppearance(); UpdateCaptureStatus();
@@ -595,7 +596,7 @@ public sealed partial class MainWindow : Window
     }
     private void DismissIfInactive()
     {
-        if (!quitting && AppWindow.IsVisible && settingsPage?.HasModalOperation != true && !host.IsForegroundInApp) HidePanel();
+        if (!quitting && AppWindow.IsVisible && !pickingTransferFolder && settingsPage?.HasModalOperation != true && !host.IsForegroundInApp) HidePanel();
     }
     private async void RowFavorite_Click(object sender, RoutedEventArgs e)
     {

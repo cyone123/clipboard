@@ -6,6 +6,7 @@ public partial class App : Application
 {
     internal static bool IsSmokeTest => Environment.GetCommandLineArgs().Contains("--smoke-test");
     internal static bool IsSettingsMemoryTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--settings-memory-test");
+    internal static bool IsFileTransferTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--file-transfer-test");
     private Mutex? instance;
     private MainWindow? window;
     public App()
@@ -28,6 +29,14 @@ public partial class App : Application
             window = new MainWindow();
             if (IsSmokeTest)
             {
+                if (IsFileTransferTest)
+                {
+                    await window.FileTransferCheckAsync();
+                    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"),
+                        "{\"passed\":true,\"checks\":[\"transfer and settings buttons have equal size\",\"unread dot follows pending invitations\",\"incoming invitation opens in transfer dialog\",\"back returns to transfer list\",\"accept authorizes upload\"]}");
+                    window.Quit();
+                    return;
+                }
                 if (IsSettingsMemoryTest)
                 {
                     await window.SettingsMemoryCheckAsync();

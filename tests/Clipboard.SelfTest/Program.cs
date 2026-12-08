@@ -15,6 +15,7 @@ var directory = Path.Combine(Path.GetTempPath(), "ClipSelfTest", Guid.NewGuid().
 var repository = new HistoryRepository(directory);
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine("PASS " + message); }
 await HistoryFilterChecks.CheckRetentionAsync(Check);
+await WindowsFileTransferChecks.Run(Check);
 var a = repository.UpsertText("A", "test");
 repository.UpsertText("B", "test");
 var repeated = repository.UpsertText("A", "test");

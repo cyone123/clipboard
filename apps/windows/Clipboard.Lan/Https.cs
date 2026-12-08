@@ -18,7 +18,8 @@ public sealed class LanHttpsHost : IAsyncDisposable
     public Uri Address => new(app.Urls.Single());
     private LanHttpsHost(WebApplication app) => this.app = app;
     public static async Task<LanHttpsHost> Start(DeviceIdentity identity,
-        Func<string, string, CancellationToken, Task<string>> dispatch, int port = Protocol.Port, bool loopback = false)
+        Func<string, string, CancellationToken, Task<string>> dispatch, int port = Protocol.Port, bool loopback = false,
+        FileTransfers? files = null, Func<string, SignedRequest, TrustedPeer>? authenticate = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ApplicationName = typeof(LanHttpsHost).Assembly.FullName });
         builder.Logging.ClearProviders(); // Never log request bodies, URLs, identities or clipboard content.
@@ -31,6 +32,17 @@ public sealed class LanHttpsHost : IAsyncDisposable
             { ServerCertificate = identity.Certificate, SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 }));
         });
         var app = builder.Build();
+        if (files is not null && authenticate is not null)
+            app.MapMethods("/file-transfer/v1/{action}", ["POST", "GET", "PUT"], async (HttpContext context, string action) =>
+            {
+                if (!LocalAddress(context.Connection.RemoteIpAddress)) { context.Response.StatusCode = 403; return; }
+                try { await files.Handle(context, action, identity.Hello.DeviceId, authenticate); }
+                catch (UnauthorizedAccessException) { RejectFileRequest(context, 403); }
+                catch (OperationCanceledException) { context.Abort(); }
+                catch (BadHttpRequestException error) { RejectFileRequest(context, error.StatusCode); }
+                catch (Exception error) when (error is InvalidDataException or System.Text.Json.JsonException or ArgumentException or FormatException or IOException or CryptographicException)
+                { RejectFileRequest(context, 400); }
+            });
         app.MapGet("/v1/blob/{hash}", async (HttpContext context, string hash) =>
         {
             if (!LocalAddress(context.Connection.RemoteIpAddress)) { context.Response.StatusCode = 403; return; }
@@ -71,6 +83,12 @@ public sealed class LanHttpsHost : IAsyncDisposable
         });
         await app.StartAsync(); return new(app);
     }
+    private static void RejectFileRequest(HttpContext context, int status)
+    {
+        if (context.Response.HasStarted) context.Abort();
+        else context.Response.StatusCode = status;
+    }
+
     public static bool LocalAddress(IPAddress? address)
     {
         if (address is null) return false;
@@ -116,18 +134,34 @@ public sealed class LanHttpsClient : IDisposable
         };
         http = new(handler) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(40) };
     }
-    public async Task<string> Call(string action, string body, CancellationToken token = default)
+    public Task<string> Call(string action, string body, CancellationToken token = default)
     {
-        using var realtimeTimeout = action == "realtime" ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
-        if (realtimeTimeout is not null) { realtimeTimeout.CancelAfter(3000); token = realtimeTimeout.Token; }
         Protocol.Require(action.Length is > 0 and < 40 && action.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
-        using var response = await http.PostAsync("v1/" + action, new StringContent(body, System.Text.Encoding.UTF8, "application/json"), token);
+        return Post("v1/" + action, body, token, action == "realtime");
+    }
+    internal async Task<string> Post(string path, string body, CancellationToken token, bool realtime = false)
+    {
+        using var realtimeTimeout = realtime ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+        if (realtimeTimeout is not null) { realtimeTimeout.CancelAfter(3000); token = realtimeTimeout.Token; }
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+        using var response = await http.SendAsync(request, token);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength > Protocol.BodyLimit * 2) throw new InvalidDataException();
         using var stream = await response.Content.ReadAsStreamAsync(token);
         using var output = new MemoryStream(); var buffer = new byte[16384];
         while (true) { var n = await stream.ReadAsync(buffer, token); if (n == 0) break; if (output.Length + n > Protocol.BodyLimit * 2) throw new InvalidDataException(); output.Write(buffer, 0, n); }
         return new System.Text.UTF8Encoding(false, true).GetString(output.ToArray());
+    }
+    internal async Task DownloadFile(SignedRequest proof, FileInvite file, Stream destination, Action<long> progress, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "file-transfer/v1/download");
+        request.Headers.Add("X-Clip-Proof", Convert.ToBase64String(Protocol.Utf8(Protocol.Encode(proof))));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
+        response.EnsureSuccessStatusCode();
+        Protocol.Require(response.Content.Headers.ContentLength == file.Size);
+        using var stream = await response.Content.ReadAsStreamAsync(cancellation.Token);
+        await FileTransfers.Copy(stream, destination, file.Size, cancellation, progress);
     }
     public async Task<byte[]?> Range(PayloadRequest range, SignedRequest proof, CancellationToken token)
     {

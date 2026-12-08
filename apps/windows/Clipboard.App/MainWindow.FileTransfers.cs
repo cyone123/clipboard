@@ -1,0 +1,301 @@
+
+using Clip.Lan;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Storage.Pickers;
+
+namespace Clip;
+
+public sealed partial class MainWindow
+{
+    private readonly HashSet<string> notifiedFiles = [];
+    private string? trayInvite;
+    private bool pickingTransferFolder;
+
+    private void UpdateTransfers()
+    {
+        if (quitting || lan is null) return;
+        var ids = lan.Files.Rows.Where(x => x.Recipient == lan.Files.LocalId && x.State == "pending")
+            .Select(x => x.File.Id).ToArray();
+        TransferIndicator.Visibility = ids.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetName(TransferButton, ids.Length == 0 ? "传输" : "传输，有待接受的文件");
+        foreach (var id in ids)
+        {
+            if (!notifiedFiles.Add(id)) continue;
+            trayInvite = id;
+            if (!App.IsSmokeTest) host.NotifyFileInvite();
+        }
+        notifiedFiles.IntersectWith(ids);
+    }
+
+    private async void SendFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: HistorySummary summary } || dialogOpen) return;
+        if (summary.FileCount > 1) { ShowStatus("首版仅支持发送单个文件。"); return; }
+        var item = await LoadItemAsync(summary.Id);
+        if (item?.Text is not { Length: > 0 } path) { ShowStatus("该文件记录已不存在。"); return; }
+        if (path.Contains('\n')) { ShowStatus("首版仅支持发送单个文件。"); return; }
+        await SendFile(path);
+    }
+
+    private async Task SendFile(string path, string? preferred = null)
+    {
+        if (dialogOpen || quitting) return;
+        if (lan is null || !lan.Enabled) { ShowStatus("请先在设置中开启 LAN 并配对设备。"); OpenSettings(); return; }
+        var files = lan.Files;
+        var peers = files.Peers;
+        if (peers.Count == 0) { ShowStatus("请先在设置中配对设备。"); OpenSettings(); return; }
+        dialogOpen = true;
+        FileStream? source = null;
+        try
+        {
+            source = await Task.Run(() => files.OpenSource(path));
+            var choices = new ComboBox { Header = "选择接收设备", HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var peer in peers)
+                choices.Items.Add(new ComboBoxItem { Content = files.PeerLabel(peer), Tag = peer, IsEnabled = !files.Legacy(peer) });
+            choices.SelectedItem = choices.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.IsEnabled && ((TrustedPeer)i.Tag).Hello.DeviceId == preferred)
+                ?? choices.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.IsEnabled);
+            var dialog = TransferDialog("发送到设备", "取消");
+            dialog.Content = new StackPanel { Spacing = 12, Children = { TransferText(Path.GetFileName(path)), TransferText(FileSize(source.Length)), choices } };
+            dialog.PrimaryButtonText = "发送";
+            dialog.IsPrimaryButtonEnabled = choices.SelectedItem is not null;
+            choices.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choices.SelectedItem is ComboBoxItem { IsEnabled: true };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || choices.SelectedItem is not ComboBoxItem { Tag: TrustedPeer target }) return;
+            files.Offer(path, source, target);
+            source = null;
+            ShowStatus("文件邀请已创建，可在「传输」查看。");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            ShowStatus(Directory.Exists(path) ? "首版仅支持发送单个文件。" :
+                source is null ? "无法读取源文件，文件可能已移动、被占用或超过 1 GiB。" : "无法创建文件邀请，请检查 LAN 连接。");
+        }
+        finally { source?.Dispose(); dialogOpen = false; }
+    }
+
+    private void Transfer_Click(object sender, RoutedEventArgs e) => OpenTransferPanel();
+    internal void OpenTransferPanel(bool fromNotice = false)
+    {
+        if (quitting || dialogOpen) return;
+        if (!AppWindow.IsVisible || !host.IsPanelForeground) ShowPanel();
+        _ = ShowTransfers(fromNotice ? trayInvite : null);
+    }
+
+    private async Task ShowTransfers(string? selected)
+    {
+        if (dialogOpen || lan is null) return;
+        var files = lan.Files;
+        dialogOpen = true;
+        string? retry = null;
+        string? peer = null;
+        var dialog = TransferDialog("传输", "关闭");
+        var list = new StackPanel { Spacing = 6 };
+        var empty = TransferText("");
+        var overview = new StackPanel { Spacing = 8, Children = { empty, new ScrollViewer { MaxHeight = 340, Content = list } } };
+        TransferListRow[] displayed = [];
+        Func<Task>? primary = null;
+        Func<Task>? secondary = null;
+        TextBlock? error = null;
+        var busy = false;
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(600);
+        timer.Tick += (_, _) => Refresh();
+
+        void Refresh()
+        {
+            if (!ReferenceEquals(dialog.Content, overview)) return;
+            var rows = files.Rows;
+            var names = files.Peers.ToDictionary(x => x.Hello.DeviceId, x => x.Hello.Name);
+            var entries = rows.Select(row =>
+            {
+                var other = row.Sender == files.LocalId ? row.Recipient : row.Sender;
+                var name = files.Saved(row.File.Id) is { } path ? Path.GetFileName(path) : row.File.Name;
+                return new TransferListRow(row.File.Id, $"{name}\n{names.GetValueOrDefault(other, "设备")} · {TransferState(row, files)}");
+            }).ToArray();
+            empty.Visibility = rows.Length == 0 || !lan.Enabled ? Visibility.Visible : Visibility.Collapsed;
+            empty.Text = lan.Enabled ? "暂无文件传输。" : "请在设置中开启 LAN 以收发文件。";
+            if (entries.SequenceEqual(displayed)) return;
+            displayed = entries;
+            list.Children.Clear();
+            foreach (var entry in entries)
+            {
+                var button = new Button
+                {
+                    Content = TransferText(entry.Label),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left
+                };
+                button.Click += (_, _) => ShowDetails(entry.Id);
+                list.Children.Add(button);
+            }
+        }
+
+        void ShowList()
+        {
+            primary = secondary = null;
+            error = null;
+            dialog.Title = TransferText("传输");
+            dialog.CloseButtonText = "关闭";
+            dialog.PrimaryButtonText = dialog.SecondaryButtonText = "";
+            dialog.Content = overview;
+            Refresh();
+        }
+
+        void ShowDetails(string id)
+        {
+            var row = files.Rows.FirstOrDefault(x => x.File.Id == id);
+            if (row is null) { ShowList(); return; }
+            var incoming = row.Recipient == files.LocalId;
+            var other = incoming ? row.Sender : row.Recipient;
+            var details = new StackPanel { Spacing = 10 };
+            details.Children.Add(TransferText($"{(incoming ? "来自" : "发给")} {files.Name(other)} · {FileSize(row.File.Size)}"));
+            details.Children.Add(TransferText(TransferState(row, files)));
+            dialog.Title = TransferText(row.File.Name);
+            dialog.CloseButtonText = "返回";
+            dialog.Content = details;
+            error = TransferText("");
+
+            if (incoming && row.State == "pending" && lan.Enabled)
+            {
+                var folder = files.DefaultDirectory;
+                var folderText = TransferText(folder);
+                var change = new Button { Content = "更改…" };
+                change.Click += async (_, _) =>
+                {
+                    SetBusy(true);
+                    change.IsEnabled = false;
+                    pickingTransferFolder = true;
+                    try { if (await PickTransferFolder(host.Hwnd) is { } path) folderText.Text = folder = path; }
+                    catch (Exception) { if (error is not null) error.Text = "无法打开目录选择器。"; }
+                    finally { pickingTransferFolder = false; change.IsEnabled = true; SetBusy(false); }
+                };
+                details.Children.Add(TransferText("本次保存到"));
+                details.Children.Add(folderText);
+                details.Children.Add(change);
+                dialog.PrimaryButtonText = "接受";
+                dialog.SecondaryButtonText = "拒绝";
+                primary = async () =>
+                {
+                    if (folder == files.InitialDirectory) Directory.CreateDirectory(folder);
+                    var operation = files.Decide(row, "accept", folder);
+                    if (operation.IsCompleted) await operation;
+                    else _ = ObserveTransfer(operation);
+                };
+                secondary = () => files.Decide(row, "reject");
+            }
+            else if (files.Saved(row.File.Id) is { } saved)
+            {
+                dialog.PrimaryButtonText = "打开文件";
+                details.Children.Add(TransferText(saved));
+                primary = async () =>
+                {
+                    var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(saved);
+                    await Windows.System.Launcher.LaunchFileAsync(file);
+                };
+            }
+            else if (!FileTransfers.Terminal(row.State) && lan.Enabled)
+            {
+                dialog.PrimaryButtonText = "取消传输";
+                primary = () => files.Decide(row, "cancel");
+            }
+            else if (!incoming && row.State != "saved" && files.Source(row.File.Id) is { } path)
+            {
+                dialog.PrimaryButtonText = "重试";
+                primary = () => { retry = path; peer = other; return Task.CompletedTask; };
+            }
+            details.Children.Add(error);
+        }
+
+        void SetBusy(bool value)
+        {
+            busy = value;
+            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = !value;
+        }
+
+        async Task RunAction(Func<Task>? action, ContentDialogButtonClickEventArgs args)
+        {
+            if (action is null || busy) { args.Cancel = true; return; }
+            var deferral = args.GetDeferral();
+            SetBusy(true);
+            try
+            {
+                await action();
+                if (retry is not null) return;
+                args.Cancel = true;
+                ShowList();
+            }
+            catch (Exception ex)
+            {
+                args.Cancel = true;
+                Diagnostics.Log("transfer action", ex);
+                if (error is not null) error.Text = "无法完成操作。请检查邀请状态、连接和保存目录。";
+            }
+            finally { SetBusy(false); deferral.Complete(); }
+        }
+
+        dialog.PrimaryButtonClick += async (_, args) => await RunAction(primary, args);
+        dialog.SecondaryButtonClick += async (_, args) => await RunAction(secondary, args);
+        dialog.CloseButtonClick += (_, args) =>
+        {
+            if (busy) args.Cancel = true;
+            else if (!ReferenceEquals(dialog.Content, overview)) { args.Cancel = true; ShowList(); }
+        };
+        try
+        {
+            ShowList();
+            if (selected is not null) ShowDetails(selected);
+            timer.Start();
+            await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("transfer panel", ex);
+            ShowStatus("无法操作文件传输，请稍后重试。");
+        }
+        finally { timer.Stop(); dialogOpen = false; }
+        if (retry is not null) DispatcherQueue.TryEnqueue(async () => await SendFile(retry, peer));
+    }
+
+    private sealed record TransferListRow(string Id, string Label);
+
+    private async Task ObserveTransfer(Task operation)
+    {
+        try { await operation; }
+        catch (Exception) { ShowStatus("文件传输已中断，可由发送方重试。"); }
+    }
+
+    internal static async Task<string?> PickTransferFolder(nint window)
+    {
+        var picker = new FolderPicker();
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, window);
+        return (await picker.PickSingleFolderAsync())?.Path;
+    }
+
+    private ContentDialog TransferDialog(string title, string close) => new()
+    {
+        XamlRoot = Root.XamlRoot, Title = TransferText(title), CloseButtonText = close
+    };
+
+    private static TextBlock TransferText(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+    private static string FileSize(long? bytes) => bytes switch
+    {
+        null => "大小未知",
+        < 1024 => $"{bytes:N0} B",
+        < 1048576 => $"{bytes / 1024d:0.#} KiB",
+        _ => $"{bytes / 1048576d:0.##} MiB"
+    };
+
+    private static string TransferState(FileTransferInfo row, LanFileTransferManager files) => row.State switch
+    {
+        "pending" => row.Recipient == files.LocalId ? "待接受" : files.WaitingForPeer(row) ? "等待设备连接" : "等待对方接受",
+        "accepted" => "已接受，等待传输",
+        "transferring" or "delivered" => $"传输中 · {FileSize(row.Bytes)}{(row.File.Size is { } size ? $" / {FileSize(size)}" : "")}",
+        "saved" => row.Recipient == files.LocalId ? "已保存" : "对方已保存",
+        "rejected" => "已拒绝",
+        "cancelled" => "已取消",
+        "expired" => "邀请已过期",
+        _ => "传输失败"
+    };
+}

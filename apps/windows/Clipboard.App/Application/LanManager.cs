@@ -9,10 +9,12 @@ internal sealed class LanManager : IAsyncDisposable
     private readonly bool isolated;
     internal DeviceIdentity Identity { get; }
     internal SyncEndpoint Endpoint { get; }
+    internal LanFileTransferManager Files { get; }
     private LanHttpsHost? host;
     private WindowsDnsSd discovery = new();
     private CancellationTokenSource? lifetime;
     private Task? worker;
+    private Task? fileWorker;
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     internal bool Enabled => lifetime is not null;
@@ -43,6 +45,7 @@ internal sealed class LanManager : IAsyncDisposable
         dataDirectory=directory??HistoryRepository.DataDirectory; this.isolated=isolated;
         Identity = DeviceIdentity.LoadWindows(dataDirectory);
         Endpoint = new(Identity, service.Repository, Path.Combine(dataDirectory, "lan-incoming"), service.InstallLanAsync);
+        Files = new(Identity, service.Repository, () => discovery.Results, Endpoint.RecentlyConnected);
         Endpoint.Changed += () => { try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); };
         discovery.Changed += Notify;
         service.ExternalCaptured += content => { if (Enabled && !service.Paused && service.Repository.ActiveLanAsset(content) is { } asset) Endpoint.Realtime.Local(Identity.Hello.DeviceId, asset); };
@@ -76,12 +79,13 @@ internal sealed class LanManager : IAsyncDisposable
                 var response = await Endpoint.Dispatch(action, body, token);
                 if (action == "exchange") await service.MutateAsync(_ => { });
                 return response;
-            }, isolated?0:selected,isolated);
+            }, isolated?0:selected,isolated, Files.Server, Endpoint.Authenticate);
             if(isolated) Identity.SetListenPort(host.Address.Port);
             discovery.Changed -= Notify; discovery.Dispose(); discovery = new(); discovery.Changed += Notify;
             try { if(!isolated) { discovery.Start(Identity.Hello.DeviceId, selected); discovery.Browse(); } }
             catch { Problem = "设备发现暂不可用，可手动填写地址连接"; }
             lifetime = new(); service.Repository.SetSetting("lan.running", "true");
+            Files.Server.Start(); fileWorker = Files.Run(lifetime.Token);
             worker = Run(lifetime.Token); Status = "LAN 已开启 · 等待可信设备"; Notify();
         }
         catch { if (host is not null) await host.DisposeAsync(); host = null; Problem = Status = "LAN 启动失败：检查端口占用或网络权限"; Notify(); throw; }
@@ -176,8 +180,10 @@ internal sealed class LanManager : IAsyncDisposable
     private async Task DisableCore(bool persist = true)
     {
         var old = lifetime; lifetime = null; old?.Cancel(); Endpoint.CancelPairing();
+        Files.Server.Stop();
         realtimePeers.Clear(); retries.Clear(); successfulConnections.Clear(); Endpoint.ForgetConnections(); Endpoint.Realtime.Clear();
-        if (worker is not null) await worker; worker = null; old?.Dispose();
+        if (worker is not null) await worker; worker = null;
+        if (fileWorker is not null) await fileWorker; fileWorker = null; old?.Dispose();
         if (host is not null) await host.DisposeAsync(); host = null;
         successfulConnections.Clear(); Endpoint.ForgetConnections();
         discovery.Dispose();

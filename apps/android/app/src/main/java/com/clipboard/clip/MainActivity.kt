@@ -23,13 +23,16 @@ class MainActivity : ComponentActivity() {
     private var pendingCapture = false
     private var lanSettings by androidx.compose.runtime.mutableStateOf(false)
     private var enhancementSettings by androidx.compose.runtime.mutableStateOf(false)
+    private var fileInvite by androidx.compose.runtime.mutableStateOf<String?>(null)
+    private var sharedFile by androidx.compose.runtime.mutableStateOf<Uri?>(null)
     private val model by viewModels<ClipViewModel> { object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = ClipViewModel(app.service) as T
     } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ClipScreen(model, ::capture, enhancementSettings, consumed = { enhancementSettings = false }, openLan = lanSettings, lanConsumed = { lanSettings = false }) }
+        setContent { ClipScreen(model, ::capture, enhancementSettings, consumed = { enhancementSettings = false }, openLan = lanSettings, lanConsumed = { lanSettings = false },
+            fileInvite = fileInvite, sharedFile = sharedFile, fileConsumed = { fileInvite = null; sharedFile = null }) }
         if (savedInstanceState == null) receive(intent)
     }
     override fun onResume() { super.onResume(); app.webdav.visible(true); app.enhancement.visible(true); app.lan.visible(true) }
@@ -43,6 +46,13 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) { capture(pendingCapture); pendingCapture = false }
     }
     private fun receive(intent: Intent) {
+        intent.getStringExtra("fileTransfer")?.takeIf(com.clipboard.clip.lan.LanProtocol::id)?.let { fileInvite = it; intent.removeExtra("fileTransfer") }
+        if (intent.action == ShareFileActivity.OPEN_TRANSFER) {
+            intent.data?.takeIf { it.scheme == "content" }?.let { sharedFile = it }
+            if (intent.getBooleanExtra("multipleFiles", false)) app.service.notices.tryEmit("首版仅支持发送单个文件。")
+            if (intent.getBooleanExtra("unreadableFile", false)) app.service.notices.tryEmit("没有可读取的文件，请从来源应用重新分享。")
+            return
+        }
         if (intent.getBooleanExtra("lanSettings", false)) { lanSettings = true; intent.removeExtra("lanSettings") }
         if (intent.getBooleanExtra("enhancementSettings", false)) { enhancementSettings = true; intent.removeExtra("enhancementSettings") }
         if (intent.getBooleanExtra("capture", false)) {

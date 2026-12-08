@@ -110,12 +110,7 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
             }
         }
         var signed = Protocol.Decode<SignedRequest>(body);
-        var peer = store.Peers().SingleOrDefault(p => p.Hello.DeviceId == signed.DeviceId) ?? throw new UnauthorizedAccessException();
-        lock (gate)
-        {
-            if (!challenges.Remove(signed.Nonce, out var challenge) || challenge.Device != signed.DeviceId || challenge.Deadline <= Environment.TickCount64 ||
-                !DeviceIdentity.Verify(peer.Hello.PublicKey, Protocol.RequestProof(identity.Hello.DeviceId, action, signed.Nonce, signed.Body), signed.Signature)) throw new UnauthorizedAccessException();
-        }
+        Authenticate(action, signed);
         contacts[signed.DeviceId] = Environment.TickCount64;
         if (action == "exchange")
         {
@@ -162,6 +157,17 @@ public sealed class SyncEndpoint(DeviceIdentity identity, ISyncReplica store, st
             return Protocol.Encode(new UploadResult(complete ? asset.ByteSize : staging.Offset(asset), complete));
         }
         throw new InvalidDataException();
+    }
+
+    public TrustedPeer Authenticate(string action, SignedRequest signed)
+    {
+        var peer = store.Peers().SingleOrDefault(p => p.Hello.DeviceId == signed.DeviceId) ?? throw new UnauthorizedAccessException();
+        lock (gate)
+        {
+            if (!challenges.Remove(signed.Nonce, out var challenge) || challenge.Device != signed.DeviceId || challenge.Deadline <= Environment.TickCount64 ||
+                !DeviceIdentity.Verify(peer.Hello.PublicKey, Protocol.RequestProof(identity.Hello.DeviceId, action, signed.Nonce, signed.Body), signed.Signature)) throw new UnauthorizedAccessException();
+        }
+        return peer;
     }
 }
 

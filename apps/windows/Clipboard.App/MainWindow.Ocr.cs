@@ -14,6 +14,8 @@ public sealed partial class MainWindow
         var command = menu.Items.OfType<MenuFlyoutItem>().First(item => item.Name == "ImageOcrMenuItem");
         command.Visibility = ocr.Availability != OcrAvailability.Disabled && command.Tag is HistorySummary { Kind: "image" }
             ? Visibility.Visible : Visibility.Collapsed;
+        var send = menu.Items.OfType<MenuFlyoutItem>().First(item => item.Name == "SendFileMenuItem");
+        send.Visibility = send.Tag is HistorySummary { Kind: "files" } ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void ImageOcr_Click(object sender, RoutedEventArgs e)

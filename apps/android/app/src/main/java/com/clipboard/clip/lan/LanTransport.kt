@@ -2,6 +2,8 @@ package com.clipboard.clip.lan
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -48,6 +50,20 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
             val bytes = body.bytes(); require(bytes.size <= count); bytes
         }
     }
+    internal fun <T> file(action: String, proof: JSONObject, payload: RequestBody? = null, read: (Response) -> T): T {
+        check(!closer.isClosed)
+        val request = Request.Builder().url("$base/file-transfer/v1/$action")
+        if (action == "download" || action == "upload") {
+            request.header("X-Clip-Proof", java.util.Base64.getEncoder().encodeToString(proof.toString().toByteArray()))
+            if (payload == null) request.get() else request.put(payload)
+        } else request.post(proof.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        val call = client.newCall(request.build())
+        if (action == "download" || action == "upload") call.timeout().clearTimeout()
+        return call.execute().use { response ->
+            if (!response.isSuccessful) throw LanHttpException(response.code)
+            read(response)
+        }
+    }
     override fun close() = closer.close()
 }
 class LanHttpException(val status: Int) : java.io.IOException("LAN request rejected")
@@ -64,6 +80,10 @@ class LanConnection(private val identity: LanSigner, private val peer: JSONObjec
         val nonce = org.json.JSONTokener(transport.call("challenge", JSONObject.quote(identity.deviceId))).nextValue() as String
         val body = JSONObject().put("hash", hash).put("offset", offset).put("count", count).toString()
         return transport.range(hash, offset, count, signed(identity, hello.getString("deviceId"), "payload", nonce, body))
+    }
+    internal fun <T> file(action: String, body: String, payload: RequestBody? = null, read: (Response) -> T): T {
+        val nonce = org.json.JSONTokener(transport.call("challenge", JSONObject.quote(identity.deviceId))).nextValue() as String
+        return transport.file(action, signed(identity, hello.getString("deviceId"), "file-v1-$action", nonce, body), payload, read)
     }
     override fun close() = transport.close()
     companion object {

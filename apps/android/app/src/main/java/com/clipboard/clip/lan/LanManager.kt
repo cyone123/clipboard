@@ -23,6 +23,7 @@ class LanManager(private val app: ClipApplication) {
     val discovery = LanDiscovery(app)
     private val connectionDiscovery = LanDiscovery(app)
     val notifications = LanNotifications(app)
+    val files by lazy { LanFileTransfers(app, ::identity) }
     val status = MutableStateFlow("LAN 已关闭")
     val problem = MutableStateFlow<String?>(null)
     val enabled = MutableStateFlow(false)
@@ -120,7 +121,7 @@ class LanManager(private val app: ClipApplication) {
     }
     suspend fun disableDirect() {
         val previous=job
-        enabled.value = false; stopWorker(); cancelPair(); app.stopService(Intent(app, LanSyncService::class.java)); discovery.close()
+        enabled.value = false; stopWorker(); files.stop(disabled = true); cancelPair(); app.stopService(Intent(app, LanSyncService::class.java)); discovery.close()
         previous?.join()
         app.service.lanOperation { app.service.repository.setting("lan.running", "false") }; status.value = "LAN 已暂停，恢复后补齐历史"
     }
@@ -130,6 +131,7 @@ class LanManager(private val app: ClipApplication) {
         if (connectivity.activeNetwork == null) { status.value = "等待可用的局域网"; return }
         val epoch = generation.incrementAndGet()
         connectionDiscovery.start()
+        files.start()
         job = scope.launch {
             val cursors = ConcurrentHashMap<String, JSONObject>(); val limit = Semaphore(4)
             while (isActive && epoch == generation.get()) {
@@ -253,13 +255,14 @@ class LanManager(private val app: ClipApplication) {
         return java.io.RandomAccessFile(file, "r").use { input -> input.seek(offset); ByteArray(minOf(count.toLong(), file.length() - offset).toInt()).also { input.readFully(it) } }
     }
     @Synchronized private fun stopWorker() {
+        if (job != null) files.stop()
         generation.incrementAndGet(); job?.cancel(); job = null; active.values.forEach { it.close() }; active.clear(); realtime.clear(); livePeers.clear(); pendingLive = null; appliedLiveId = null
         connectionDiscovery.close()
     }
     fun pair(address: String) { problem.value = null; pairing.start(address) }
     fun confirmPair() = pairing.confirm()
     fun cancelPair() = pairing.cancel()
-    fun revoke(id: String) = scope.launch { stopWorker(); app.service.lanOperation { store.removePeer(id) }; peers.value = store.peers(); if (enabled.value && (visible || hostAlive)) start() }
+    fun revoke(id: String) = scope.launch { stopWorker(); files.revoke(id); app.service.lanOperation { store.removePeer(id) }; peers.value = store.peers(); if (enabled.value && (visible || hostAlive)) start() }
     fun diagnostics(): String = JSONObject().put("protocolVersion", 1).put("enabled", enabled.value).put("backgroundWanted", background.value)
         .put("trustedPeers", peers.value.size).put("updateLocalClipboard", receiveRealtime.value).put("deviceValidation", "pending").toString()
 }

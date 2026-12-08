@@ -11,6 +11,9 @@ import org.robolectric.annotation.Config
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.util.Base64
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
 
 @RunWith(RobolectricTestRunner::class) @Config(sdk = [34])
 class LanInteropTest {
@@ -36,6 +39,36 @@ class LanInteropTest {
                 val chunk = JSONObject(connection.call("payload", JSONObject().put("hash", change.getString("payloadHash")).put("offset", 0).put("count", 262144).toString()))
                 val bytes = Base64.getDecoder().decode(chunk.getString("data"))
                 assertEquals("跨语言 A\r\n", LanProtocol.strictText(bytes)); assertEquals(change.getString("payloadHash"), LanProtocol.hash(bytes))
+                fun control(action: String, body: String) =
+                    connection.file(action, body) { JSONObject(requireNotNull(it.body).string()) }
+                assertEquals(1, control("capabilities", "{}").getInt("version"))
+                val first = control("list", "{}").getJSONArray("transfers").getJSONObject(0)
+                val file = first.getJSONObject("file")
+                val fileId = JSONObject.quote(file.getString("id"))
+                assertEquals("accepted", control("accept", fileId).getString("state"))
+                val downloaded = connection.file("download", file.toString()) { requireNotNull(it.body).string() }
+                assertEquals("Windows → Android 跨语言", downloaded)
+                assertEquals("saved", control("saved", fileId).getString("state"))
+
+                val upload = JSONObject().put("id", "8".repeat(32)).put("name", "android.bin").put("size", JSONObject.NULL)
+                val invite = control("offer", upload.toString())
+                assertEquals(invite.getJSONObject("file").toString(), control("offer", upload.toString()).getJSONObject("file").toString())
+                var snapshot = control("list", "{}")
+                fun androidRow() = snapshot.getJSONArray("transfers").getJSONObject(1)
+                if (androidRow().getString("state") == "pending") {
+                    snapshot = control("list", JSONObject().put("revision", snapshot.getString("revision")).toString())
+                }
+                assertEquals("accepted", androidRow().getString("state"))
+                val sent = ByteArray(700000) { (it % 251).toByte() }
+                val payload = object : RequestBody() {
+                    override fun contentType() = "application/octet-stream".toMediaType()
+                    override fun writeTo(sink: BufferedSink) { sink.write(sent) }
+                }
+                assertEquals(204, connection.file("upload", upload.toString(), payload) { it.code })
+                assertArrayEquals(sent, java.io.File(fixture + ".upload").readBytes())
+                snapshot = control("list", "{}")
+                assertEquals("saved", androidRow().getString("state"))
+                assertEquals(sent.size.toLong(), androidRow().getLong("bytes"))
             }
         }
         val wrongKey = Base64.getEncoder().encodeToString(key.public.encoded)

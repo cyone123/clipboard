@@ -25,4 +25,5 @@ try {
     $env:JAVA_HOME = $oldJava; $env:ANDROID_HOME = $oldSdk; $env:GRADLE_USER_HOME = $oldGradle
     if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id }
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
+    if (Test-Path -LiteralPath ($fixture + '.upload')) { Remove-Item -LiteralPath ($fixture + '.upload') }
 }

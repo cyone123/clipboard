@@ -116,6 +116,7 @@ internal sealed class Native : IDisposable
         if (message == taskbarCreated) { var data = TrayData(); Shell_NotifyIcon(0, ref data); }
         if (message == TrayMessage)
         {
+            if ((int)lparam == 0x405) window.OpenTransferPanel(fromNotice: true);
             if ((int)lparam == 0x202) { RememberTarget(); window.Toggle(); }
             if ((int)lparam == 0x205)
             {
@@ -127,12 +128,14 @@ internal sealed class Native : IDisposable
                 AppendMenu(menu, 0, 6, "粘贴队列下一项");
                 AppendMenu(menu, 0, 7, "回退队列一项");
                 AppendMenu(menu, 0, 2, "设置");
+                AppendMenu(menu, 0, 8, "传输");
                 AppendMenu(menu, 0, 3, "退出 Clip");
                 GetCursorPos(out var point); SetForegroundWindow(Hwnd);
                 var choice = TrackPopupMenu(menu, 0x100, point.X, point.Y, 0, Hwnd, 0);
                 DestroyMenu(menu);
                 if (choice == 1) { window.ShowPanel(); }
                 if (choice == 2) { window.ShowPanel(); window.Settings_Click(this, new RoutedEventArgs()); }
+                if (choice == 8) window.OpenTransferPanel();
                 if (choice == 3) window.Quit();
                 if (choice == 4) window.ToggleCapture();
                 if (choice == 5) window.ToggleQueueCollection();
@@ -175,6 +178,15 @@ internal sealed class Native : IDisposable
     internal static bool SelectionModifierDown => (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x10) & 0x8000) != 0;
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     internal void UpdateTray() { var data = TrayData(); Shell_NotifyIcon(1, ref data); }
+    internal void NotifyFileInvite()
+    {
+        var data = TrayData();
+        data.Flags = 0x10;
+        data.Info = "收到一个文件邀请";
+        data.Title = "Clip";
+        data.InfoFlags = 1;
+        Shell_NotifyIcon(1, ref data);
+    }
     public void Dispose() { var data = TrayData(); Shell_NotifyIcon(2, ref data); RemoveClipboardFormatListener(Hwnd); foreach (var id in boundKeys.Keys) UnregisterHotKey(Hwnd, id); boundKeys.Clear(); SetWindowLongPtr(Hwnd, -4, previous); if (trayIcon != 0) DestroyIcon(trayIcon); }
 
     private delegate nint WndProc(nint hwnd, uint msg, nuint wparam, nint lparam);

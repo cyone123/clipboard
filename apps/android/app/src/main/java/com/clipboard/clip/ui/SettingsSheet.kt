@@ -41,6 +41,7 @@ fun SettingsSheet(service: ClipService, dismiss: () -> Unit, clear: () -> Unit) 
             SettingSwitch("跟随壁纸配色", "关闭后使用蓝紫色主题", config.dynamicColor) { service.updateConfig(config.copy(dynamicColor = it)) }
             EnhancementStatusCard { enhancement = true }
             LanStatusCard { lan = true }
+            FileTransferDirectorySettings((context.applicationContext as com.clipboard.clip.ClipApplication).lan.files.storage)
             HorizontalDivider()
             Text("历史与存储", style = MaterialTheme.typography.titleLarge)
             Text("${usage.items} 条历史 · ${usage.favorites} 条收藏\n图片 ${formatBytes(usage.imageBytes)}\n收藏引用 ${formatBytes(usage.favoriteBytes)} · 队列引用 ${formatBytes(usage.queueBytes)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

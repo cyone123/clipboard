@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.ML.OnnxRuntime;
 using RapidOcrNet;
 using SkiaSharp;
 
@@ -11,6 +12,12 @@ internal enum OcrAvailability { Disabled, Preparing, Ready, Failed }
 // share a worker gate so that disabling recognition can safely retire its sessions.
 internal sealed class ImageOcrService(OcrModelStore models, ImageStore images) : IAsyncDisposable
 {
+    private static readonly RapidOcrOptions RecognitionOptions = RapidOcrOptions.Default with
+    {
+        ImgResize = 2560,
+        RecMaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 4, 1, 3)
+    };
+
     private sealed class Session
     {
         private readonly CancellationTokenSource cancellation = new();
@@ -105,42 +112,56 @@ internal sealed class ImageOcrService(OcrModelStore models, ImageStore images) :
                 var maxSide = Math.Clamp((int)(Math.Max(item.Width, item.Height) * scale), 1, 4096);
                 using var image = await images.LoadPreviewAsync(item, maxSide, maxSide).ConfigureAwait(false);
                 current.Token.ThrowIfCancellationRequested();
-                if (current.Engine is null)
-                {
-                    var engine = new RapidOcr();
-                    try
-                    {
-                        engine.InitModels(models.DetectionPath, models.OrientationPath, models.RecognitionPath, models.DictionaryPath, numThread: 2);
-                        current.Engine = engine;
-                    }
-                    catch { engine.Dispose(); throw; }
-                }
-
                 var info = new SKImageInfo(image.PixelWidth, image.PixelHeight, SKColorType.Bgra8888, SKAlphaType.Opaque);
                 var pixels = new byte[info.BytesSize];
                 image.CopyToBuffer(pixels.AsBuffer());
-                // The decoder supplies premultiplied BGRA. Composite transparency onto white.
-                for (var alpha = 3; alpha < pixels.Length; alpha += 4)
-                {
-                    var background = 255 - pixels[alpha];
-                    pixels[alpha - 3] += (byte)background;
-                    pixels[alpha - 2] += (byte)background;
-                    pixels[alpha - 1] += (byte)background;
-                    pixels[alpha] = 255;
-                }
-                var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-                try
-                {
-                    using var bitmap = new SKBitmap();
-                    if (!bitmap.InstallPixels(info, pin.AddrOfPinnedObject(), info.RowBytes))
-                        throw new InvalidDataException("Could not prepare image for OCR");
-                    var result = current.Engine.Detect(bitmap, RapidOcrOptions.Default with { ImgResize = 2560 }, current.Token);
-                    return string.Join(Environment.NewLine, result.TextBlocks.Select(block => block.Text)).Trim();
-                }
-                finally { pin.Free(); }
+                return RecognizePixels(current, info, pixels);
             }
             finally { worker.Release(); }
         }, current.Token);
+    }
+
+    private string RecognizePixels(Session current, SKImageInfo info, byte[] pixels)
+    {
+        var colors = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());
+        // Windows supplies premultiplied BGRA. Only transparent pixels need compositing.
+        foreach (ref var color in colors)
+        {
+            var background = 255 - (color >> 24);
+            if (background != 0) color = (color | 0xff000000) + background * 0x00010101;
+        }
+
+        var bounds = OcrImageLayout.FindContentBounds(colors, info.Width, info.Height);
+        if (bounds.IsEmpty) return string.Empty;
+        current.Token.ThrowIfCancellationRequested();
+        var engine = current.Engine ??= InitializeEngine();
+        var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+        try
+        {
+            using var bitmap = new SKBitmap();
+            if (!bitmap.InstallPixels(info, pin.AddrOfPinnedObject(), info.RowBytes))
+                throw new InvalidDataException("Could not prepare image for OCR");
+
+            using var cropped = new SKBitmap();
+            var source = (bounds.Width != info.Width || bounds.Height != info.Height) && bitmap.ExtractSubset(cropped, bounds)
+                ? cropped : bitmap;
+            var result = engine.Detect(source, RecognitionOptions, current.Token);
+            return OcrImageLayout.Format(result.TextBlocks);
+        }
+        finally { pin.Free(); }
+    }
+
+    private RapidOcr InitializeEngine()
+    {
+        var engine = new RapidOcr();
+        try
+        {
+            using var options = RapidOcr.GetDefaultSessionOptions(Math.Clamp(Environment.ProcessorCount / 2, 1, 4));
+            options.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+            engine.InitModels(models.DetectionPath, models.OrientationPath, models.RecognitionPath, models.DictionaryPath, options);
+            return engine;
+        }
+        catch { engine.Dispose(); throw; }
     }
 
     private void RetireSession()

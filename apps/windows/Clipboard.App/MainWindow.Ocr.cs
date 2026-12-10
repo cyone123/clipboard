@@ -28,41 +28,41 @@ public sealed partial class MainWindow
             var item = await LoadItemAsync(summary.Id);
             if (item is null) return;
             var text = await Task.Run(() => service.Repository.GetImageOcrText(item.Id));
-            if (quitting || ocr.Availability == OcrAvailability.Disabled) return;
-            if (text is null)
+            while (!quitting && ocr.Availability != OcrAvailability.Disabled)
             {
-                if (ocr.Availability != OcrAvailability.Ready)
+                if (text is null)
                 {
-                    ShowStatus(ocr.Availability == OcrAvailability.Failed
-                        ? "OCR 模型准备失败，请在设置中重试。"
-                        : "正在准备 OCR 模型，请稍后重试。");
-                    return;
+                    if (ocr.Availability != OcrAvailability.Ready)
+                    {
+                        ShowStatus(ocr.Availability == OcrAvailability.Failed
+                            ? "OCR 模型准备失败，请在设置中重试。"
+                            : "正在准备 OCR 模型，请稍后重试。");
+                        return;
+                    }
+                    ShowStatus("正在识别图片文字…");
+                    text = await ocr.RecognizeAsync(item);
+                    if (quitting || ocr.Availability == OcrAvailability.Disabled) return;
+                    if (!await Task.Run(() => service.Repository.SaveImageOcrText(item, text)))
+                    {
+                        ShowStatus("该图片记录已删除或清理。");
+                        return;
+                    }
+                    if (!string.IsNullOrEmpty(SearchBox.Text)) await RefreshAsync(preserveRows: true);
                 }
-                ShowStatus("正在识别图片文字…");
-                text = await ocr.RecognizeAsync(item);
-                if (quitting || ocr.Availability == OcrAvailability.Disabled) return;
-                if (!await Task.Run(() => service.Repository.SaveImageOcrText(item, text)))
+                if (quitting || ocr.Availability == OcrAvailability.Disabled || !AppWindow.IsVisible) return;
+
+                var action = await ShowImageOcrTextAsync(text);
+                if (action == ContentDialogResult.Secondary)
                 {
-                    ShowStatus("该图片记录已删除或清理。");
-                    return;
+                    text = null;
+                    continue;
                 }
-            }
-            if (quitting || ocr.Availability == OcrAvailability.Disabled) return;
-            if (text.Length == 0) { ShowStatus("未识别到文字。"); return; }
-            if (!AppWindow.IsVisible) return;
-            Notice.IsOpen = false;
-            var dialog = new ContentDialog
-            {
-                XamlRoot = Root.XamlRoot,
-                Title = "图片文字",
-                Content = CreateTextPreview(text),
-                PrimaryButtonText = "复制文字",
-                CloseButtonText = "关闭"
-            };
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            {
-                clipboard.WriteText(text);
-                ShowStatus("已复制识别出的文字。");
+                if (action == ContentDialogResult.Primary)
+                {
+                    clipboard.WriteText(text);
+                    ShowStatus("已复制识别出的文字。");
+                }
+                return;
             }
         }
         catch (OperationCanceledException) { Notice.IsOpen = false; }
@@ -76,5 +76,20 @@ public sealed partial class MainWindow
             ShowStatus("图片文字识别或复制失败，请重试。");
         }
         finally { dialogOpen = false; }
+    }
+
+    private async Task<ContentDialogResult> ShowImageOcrTextAsync(string text)
+    {
+        Notice.IsOpen = false;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = "图片文字",
+            Content = text.Length == 0 ? new TextBlock { Text = "未识别到文字。" } : CreateTextPreview(text),
+            PrimaryButtonText = text.Length == 0 ? "" : "复制文字",
+            SecondaryButtonText = ocr.Availability == OcrAvailability.Ready ? "重新识别" : "",
+            CloseButtonText = "关闭"
+        };
+        return await dialog.ShowAsync();
     }
 }

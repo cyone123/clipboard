@@ -50,9 +50,9 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
             val bytes = body.bytes(); require(bytes.size <= count); bytes
         }
     }
-    internal fun <T> file(action: String, proof: JSONObject, payload: RequestBody? = null, read: (Response) -> T): T {
+    internal fun <T> file(action: String, proof: JSONObject, payload: RequestBody? = null, version: Int = 1, read: (Response) -> T): T {
         check(!closer.isClosed)
-        val request = Request.Builder().url("$base/file-transfer/v1/$action")
+        val request = Request.Builder().url("$base/file-transfer/v$version/$action")
         if (action == "download" || action == "upload") {
             request.header("X-Clip-Proof", java.util.Base64.getEncoder().encodeToString(proof.toString().toByteArray()))
             if (payload == null) request.get() else request.put(payload)
@@ -81,9 +81,9 @@ class LanConnection(private val identity: LanSigner, private val peer: JSONObjec
         val body = JSONObject().put("hash", hash).put("offset", offset).put("count", count).toString()
         return transport.range(hash, offset, count, signed(identity, hello.getString("deviceId"), "payload", nonce, body))
     }
-    internal fun <T> file(action: String, body: String, payload: RequestBody? = null, read: (Response) -> T): T {
+    internal fun <T> file(action: String, body: String, payload: RequestBody? = null, version: Int = 1, read: (Response) -> T): T {
         val nonce = org.json.JSONTokener(transport.call("challenge", JSONObject.quote(identity.deviceId))).nextValue() as String
-        return transport.file(action, signed(identity, hello.getString("deviceId"), "file-v1-$action", nonce, body), payload, read)
+        return transport.file(action, signed(identity, hello.getString("deviceId"), "file-v$version-$action", nonce, body), payload, version, read)
     }
     override fun close() = transport.close()
     companion object {

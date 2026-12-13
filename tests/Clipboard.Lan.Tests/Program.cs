@@ -34,14 +34,30 @@ if (args.Length == 2 && args[0] == "--interop-server")
         if (seeded.TryAdd(peer, 0))
             files.Offer(id.Hello.DeviceId, peer, new(Protocol.Id(), "windows.txt", download.Length), new MemoryStream(download));
     };
-    await using var host = await LanHttpsHost.Start(id, endpoint.Dispatch, 0, true, files, endpoint.Authenticate);
-    File.WriteAllText(args[1], Protocol.Encode(new { address = host.Address.ToString(), hello = id.Hello }));
+    var batches = new BatchTransfers(); batches.Start();
+    var batchSeeded = new System.Collections.Concurrent.ConcurrentDictionary<string,byte>();
+    var batchBytes = Protocol.Utf8("Windows → Android v2 跨语言");
+    BatchItem[] batchItems = [new(Protocol.Id(),"directory","资料",null),new(Protocol.Id(),"directory","资料/空",null),new(Protocol.Id(),"file","资料/zero",0),new(Protocol.Id(),"file","资料/中文.txt",batchBytes.Length)];
+    batches.Contact += peer => {
+        if (batchSeeded.TryAdd(peer,0)) batches.Offer(id.Hello.DeviceId,peer,BatchContract.Summary(Protocol.Id(),batchItems),batchItems,item=>new MemoryStream(item.Path.EndsWith("zero")?[]:batchBytes));
+    };
+    var batchTarget = args[1]+".v2"; Directory.CreateDirectory(batchTarget);
+    await using var host = await LanHttpsHost.Start(id, endpoint.Dispatch, 0, true, files, endpoint.Authenticate,batches);
+    File.WriteAllText(args[1], Protocol.Encode(new { address = host.Address.ToString(), hello = id.Hello, batchTarget }));
     Console.WriteLine("Isolated interop server ready");
     var until = DateTime.UtcNow.AddMinutes(5);
     while (DateTime.UtcNow < until)
     {
         foreach (var row in files.LocalSnapshot().Where(row => row.Sender != id.Hello.DeviceId && row.State == "pending"))
             files.AcceptUpload(row.File.Id, new InteropFileDestination(args[1] + ".upload"));
+        foreach(var batch in batches.Snapshot().Where(x=>x.Sender!=id.Hello.DeviceId && x.State=="pending"))
+        {
+            var items=batches.Items(batch.Task.Id); var folder=new BatchFolder(batchTarget,items);
+            batches.Accept(batch.Task.Id,folder.Prepare);
+            foreach(var item in items.Where(x=>x.Kind=="directory").OrderBy(x=>x.Path.Count(c=>c=='/')))
+                batches.LocalResult(batch.Task.Id,new(item.Id,"saved",SavedPath:folder.CreateDirectory(item)));
+        }
+        batches.Sweep();
         files.Sweep();
         await Task.Delay(100);
     }

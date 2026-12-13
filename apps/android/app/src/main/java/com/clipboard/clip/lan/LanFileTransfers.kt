@@ -58,6 +58,7 @@ data class FileTransferRow(
 class LanFileTransfers(private val app: ClipApplication, private val identity: () -> LanSigner) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     val storage = FileTransferStorage(app)
+    val batches = LanBatchTransfers(app, identity, storage, ::notifyInvite)
     val rows = MutableStateFlow<List<FileTransferRow>>(emptyList())
     val availability = MutableStateFlow<Map<String, String>>(emptyMap())
     private val sources = ConcurrentHashMap<String, SharedFile>()
@@ -106,6 +107,7 @@ class LanFileTransfers(private val app: ClipApplication, private val identity: (
     internal fun start() = synchronized(lifecycle) {
         if (worker?.isActive == true) return@synchronized
         running = true
+        batches.start()
         val generation = ++epoch
         worker = scope.launch {
             recovered.await()
@@ -131,6 +133,7 @@ class LanFileTransfers(private val app: ClipApplication, private val identity: (
 
     internal fun stop(disabled: Boolean = false) = synchronized(lifecycle) {
         running = false
+        batches.stop()
         epoch++
         worker?.cancel()
         worker = null
@@ -145,6 +148,7 @@ class LanFileTransfers(private val app: ClipApplication, private val identity: (
     }
 
     internal fun revoke(id: String) {
+        batches.revoke(id)
         rows.value.filter { !it.terminal && (it.sender == id || it.recipient == id) }
             .forEach { update(it.copy(state = "cancelled")) }
     }

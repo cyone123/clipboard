@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun FileTransferPage(app: ClipApplication, inviteId: String?, share: Uri?, consumed: () -> Unit, pair: () -> Unit) {
+fun FileTransferPage(app: ClipApplication, inviteId: String?, share: List<Uri>, consumed: () -> Unit, pair: () -> Unit) {
     val manager = app.lan.files
     val enabled by app.lan.enabled.collectAsStateWithLifecycle()
     val peers by app.lan.peers.collectAsStateWithLifecycle()
@@ -50,8 +50,8 @@ fun FileTransferPage(app: ClipApplication, inviteId: String?, share: Uri?, consu
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::choose) }
     LaunchedEffect(inviteId, share) {
         if (inviteId != null) selectedId = inviteId
-        if (share != null) choose(share)
-        if (inviteId != null || share != null) consumed()
+
+        if (inviteId != null || share.isNotEmpty()) consumed()
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -69,7 +69,7 @@ fun FileTransferPage(app: ClipApplication, inviteId: String?, share: Uri?, consu
                         .putExtra(Settings.EXTRA_CHANNEL_ID, LanFileTransfers.CHANNEL))
                 }) { Text("通知设置") }
             }
-            Button(onClick = { preferred = null; picker.launch(arrayOf("*/*")) }, enabled = enabled && peers.isNotEmpty()) { Text("选择文件") }
+            BatchTransferSection(app, inviteId, share)
         }
         error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
         if (rows.isEmpty()) item { Text("暂无文件传输。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -121,7 +121,9 @@ fun FileTransferPage(app: ClipApplication, inviteId: String?, share: Uri?, consu
 
     selectedId?.let { id ->
         val row = rows.firstOrNull { it.id == id }
-        if (row == null) {
+        if (row == null && manager.batches.rows.value.any { it.id == id }) {
+            // Batch details are displayed by BatchTransferSection.
+        } else if (row == null) {
             AlertDialog(onDismissRequest = { selectedId = null }, title = { Text("文件邀请") },
                 text = { Text("正在查找邀请。若邀请已过期，可请对方重新发送。") },
                 confirmButton = { TextButton(onClick = { selectedId = null }) { Text("关闭") } })
@@ -232,7 +234,7 @@ private fun transferState(row: FileTransferRow, incoming: Boolean): String = whe
     else -> "传输失败"
 }
 
-private fun fileSize(bytes: Long?) = when {
+internal fun fileSize(bytes: Long?) = when {
     bytes == null -> "大小未知"
     bytes < 1024 -> "$bytes B"
     else -> formatBytes(bytes)

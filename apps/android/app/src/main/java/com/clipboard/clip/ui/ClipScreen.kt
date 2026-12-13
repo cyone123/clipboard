@@ -32,7 +32,7 @@ import java.util.*
 
 @Composable
 fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit, openEnhancement: Boolean = false, consumed: () -> Unit = {}, openLan: Boolean = false, lanConsumed: () -> Unit = {},
-    fileInvite: String? = null, sharedFile: android.net.Uri? = null, fileConsumed: () -> Unit = {}) {
+    fileInvite: String? = null, sharedFile: List<android.net.Uri> = emptyList(), fileConsumed: () -> Unit = {}) {
     val config by model.service.config.collectAsStateWithLifecycle()
     ClipTheme(config.dynamicColor) { ClipContent(model, config, capture, openEnhancement, consumed, openLan, lanConsumed, fileInvite, sharedFile, fileConsumed) }
 }
@@ -40,7 +40,7 @@ fun ClipScreen(model: ClipViewModel, capture: (Boolean) -> Unit, openEnhancement
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boolean) -> Unit, openEnhancement: Boolean, consumed: () -> Unit, openLan: Boolean, lanConsumed: () -> Unit,
-    fileInvite: String?, sharedFile: android.net.Uri?, fileConsumed: () -> Unit) {
+    fileInvite: String?, sharedFile: List<android.net.Uri>, fileConsumed: () -> Unit) {
     val service = model.service
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val history by model.history.collectAsStateWithLifecycle()
@@ -62,7 +62,7 @@ private fun ClipContent(model: ClipViewModel, config: AppConfig, capture: (Boole
     val transfers by app.lan.files.rows.collectAsStateWithLifecycle()
     val waiting = transfers.count { it.recipient == app.lan.files.localId && it.state == "pending" }
     LaunchedEffect(fileInvite, sharedFile) {
-        if (fileInvite != null || sharedFile != null) {
+        if (fileInvite != null || sharedFile.isNotEmpty()) {
             tab = 3
             selection = emptySet()
             lan = false

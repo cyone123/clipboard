@@ -48,7 +48,7 @@
 | --- | --- | --- | --- |
 | 1 | v2 协议、共享样例、双端契约测试 | 已实现；集成安全验收随阶段 2～4 | 2026-12-13，见下方记录 |
 | 2 | Windows 批量收发闭环 | 已实现；实体 UI 待验收 | 2026-12-14，见下方记录 |
-| 3 | Android 批量入口、目录存储与双向互传 | 待开发 | — |
+| 3 | Android 批量入口、目录存储与双向互传 | 已实现；真机待验收 | 2026-12-14，见下方记录 |
 | 4 | 双端任务详情、取消、部分失败与重试 | 待开发 | — |
 | 5 | 互操作、性能、异常和真机验收报告 | 待开发 | — |
 
@@ -154,3 +154,5 @@ dotnet run --project tests/Clipboard.Lan.Tests
 阶段 1 环境修复：为既有 guava-parent 33.2.1-jre / 33.4.8-jre 的父 POM 补充缺失 SHA-256，先与 Maven Central 发布的 SHA-1 比对；没有升级依赖或禁用校验。自动化日志在本地 `artifacts/v2-stage1-*.log`（不纳入版本控制）。
 
 | 2026-12-14 / 阶段 2 提交 | Windows 扫描、混选入口、收发与目录映射 | Windows 11 本机、两个独立身份、实际 Kestrel HTTPS | LAN 185 项通过；Windows x64 build 零警告零错误；SelfTest 通过；树结构与逐文件 SHA-256 一致 | 两台实体 Windows、托盘点击交互未执行；完整失败恢复归阶段 4 |
+
+| 2026-12-14 / 阶段 3 提交 | Android 多选、SAF 树、多文件分享与双向流 | Robolectric API 34 文档提供方；OkHttp ↔ .NET 实际 HTTPS | Build-Android -Verify 通过，130 tests、3 skipped；BatchStorageTest 实际执行；Test-Lan-Interop 新增 v2 双向文件哈希、未知长度、空目录、零字节通过 | 默认下载仅支持无目录任务，有目录时接受前引导选择 SAF；实体 Android 通知、锁屏、真实文档提供方待验收 |

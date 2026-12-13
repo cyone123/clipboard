@@ -11,17 +11,17 @@ import androidx.core.content.IntentCompat
 class ShareFileActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val multiple = intent.action == Intent.ACTION_SEND_MULTIPLE || (intent.clipData?.itemCount ?: 0) > 1
-        val uri = if (intent.action == Intent.ACTION_SEND && !multiple)
-            (IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri)?.takeIf { it.scheme == "content" }
-        else null
+        val uris = mutableListOf<Uri>()
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) uris.addAll(IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty())
+        else IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
+        intent.clipData?.let { data -> for (i in 0 until data.itemCount) data.getItemAt(i).uri?.let { uris.add(it) } }
+        val files = uris.filter { it.scheme == "content" }.distinct()
         val open = Intent(this, MainActivity::class.java).setAction(OPEN_TRANSFER)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra("multipleFiles", multiple).putExtra("unreadableFile", uri == null && !multiple)
-        if (uri != null) {
-            open.data = uri
-            open.clipData = ClipData.newRawUri("file", uri)
+            .putExtra("unreadableFile", files.isEmpty())
+        if (files.isNotEmpty()) {
+            open.data = files.first()
+            open.clipData = ClipData.newRawUri("files", files.first()).apply { files.drop(1).forEach { addItem(ClipData.Item(it)) } }
             open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try { startActivity(open) }

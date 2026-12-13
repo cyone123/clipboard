@@ -12,6 +12,7 @@ internal sealed class LanFileTransferManager
     private readonly Func<WindowsDnsSd.Found[]> discover;
     private readonly Func<string, bool> syncConnected;
     internal FileTransfers Server { get; } = new();
+    internal LanBatchManager Batch { get; }
     private readonly ConcurrentDictionary<string, FileTransferInfo> incoming = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> active = new();
     private readonly ConcurrentDictionary<string, string> sources = new();
@@ -30,6 +31,7 @@ internal sealed class LanFileTransferManager
     {
         this.identity = identity;
         this.repository = repository;
+        Batch = new(identity,repository); Batch.Changed += () => Changed?.Invoke();
         this.discover = discover ?? (() => []);
         this.syncConnected = syncConnected ?? (_ => false);
         var restored = ReadJournal<JournalRow[]>("history") ?? [];

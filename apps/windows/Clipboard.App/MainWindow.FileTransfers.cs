@@ -17,7 +17,7 @@ public sealed partial class MainWindow
     {
         if (quitting || lan is null) return;
         var ids = lan.Files.Rows.Where(x => x.Recipient == lan.Files.LocalId && x.State == "pending")
-            .Select(x => x.File.Id).ToArray();
+            .Select(x => x.File.Id).Concat(lan.Files.Batch.Rows.Where(x=>x.Recipient==lan.Files.LocalId&&x.State=="pending").Select(x=>x.Task.Id)).ToArray();
         TransferIndicator.Visibility = ids.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetName(TransferButton, ids.Length == 0 ? "传输" : "传输，有待接受的文件");
         foreach (var id in ids)
@@ -32,10 +32,10 @@ public sealed partial class MainWindow
     private async void SendFile_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuFlyoutItem { Tag: HistorySummary summary } || dialogOpen) return;
-        if (summary.FileCount > 1) { ShowStatus("首版仅支持发送单个文件。"); return; }
+
         var item = await LoadItemAsync(summary.Id);
         if (item?.Text is not { Length: > 0 } path) { ShowStatus("该文件记录已不存在。"); return; }
-        if (path.Contains('\n')) { ShowStatus("首版仅支持发送单个文件。"); return; }
+        if (path.Contains('\n') || Directory.Exists(path) || new FileInfo(path).Length > FileTransfers.Limit) { await SendBatch(path.Split('\n',StringSplitOptions.RemoveEmptyEntries)); return; }
         await SendFile(path);
     }
 
@@ -87,12 +87,16 @@ public sealed partial class MainWindow
         if (dialogOpen || lan is null) return;
         var files = lan.Files;
         dialogOpen = true;
+        bool composeBatch = false;
         string? retry = null;
         string? peer = null;
         var dialog = TransferDialog("传输", "关闭");
         var list = new StackPanel { Spacing = 6 };
         var empty = TransferText("");
         var overview = new StackPanel { Spacing = 8, Children = { empty, new ScrollViewer { MaxHeight = 340, Content = list } } };
+        var addBatch = new Button { Content = "添加文件或文件夹…" };
+        addBatch.Click += (_,_) => { composeBatch = true; dialog.Hide(); };
+        overview.Children.Insert(0,addBatch);
         TransferListRow[] displayed = [];
         Func<Task>? primary = null;
         Func<Task>? secondary = null;
@@ -112,8 +116,8 @@ public sealed partial class MainWindow
                 var other = row.Sender == files.LocalId ? row.Recipient : row.Sender;
                 var name = files.Saved(row.File.Id) is { } path ? Path.GetFileName(path) : row.File.Name;
                 return new TransferListRow(row.File.Id, $"{name}\n{names.GetValueOrDefault(other, "设备")} · {TransferState(row, files)}");
-            }).ToArray();
-            empty.Visibility = rows.Length == 0 || !lan.Enabled ? Visibility.Visible : Visibility.Collapsed;
+            }).Concat(files.Batch.Rows.Select(row=>new TransferListRow(row.Task.Id,$"{string.Join("、",row.Task.Roots.Take(3))}\n{row.Task.Files} 文件 · {row.Task.Directories} 目录 · {BatchState(row.State)}"))).ToArray();
+            empty.Visibility = (rows.Length == 0 && files.Batch.Rows.Length == 0) || !lan.Enabled ? Visibility.Visible : Visibility.Collapsed;
             empty.Text = lan.Enabled ? "暂无文件传输。" : "请在设置中开启 LAN 以收发文件。";
             if (entries.SequenceEqual(displayed)) return;
             displayed = entries;
@@ -142,8 +146,40 @@ public sealed partial class MainWindow
             Refresh();
         }
 
-        void ShowDetails(string id)
+        async void ShowDetails(string id)
         {
+            if (files.Batch.Rows.FirstOrDefault(x=>x.Task.Id==id) is { } batch)
+            {
+                SetBusy(true);
+                try
+                {
+                    await files.Batch.Load(batch);
+                    var content = new StackPanel { Spacing=8 };
+                    content.Children.Add(TransferText($"{batch.Task.Files} 文件 · {batch.Task.Directories} 目录 · {FileSize(batch.Task.KnownBytes)}{(batch.Task.UnknownFiles>0 ? " + 未知大小" : "")} · {BatchState(batch.State)}"));
+                    foreach(var item in files.Batch.Items(id))
+                    {
+                        var result=files.Batch.Details(id).FirstOrDefault(x=>x.Id==item.Id);
+                        content.Children.Add(TransferText($"{item.Path} · {result?.State} {result?.Error} {result?.SavedPath}"));
+                    }
+                    dialog.Title=TransferText("批量传输明细"); dialog.CloseButtonText="返回";
+                    dialog.Content=new ScrollViewer{MaxHeight=400,Content=content};
+                    primary=secondary=null; dialog.PrimaryButtonText=dialog.SecondaryButtonText="";
+                    error=TransferText(""); content.Children.Add(error);
+                    if(batch.Recipient==files.LocalId && batch.State=="pending")
+                    {
+                        var folder=files.DefaultDirectory; var label=TransferText(folder); content.Children.Add(label);
+                        var change=new Button{Content="更改本次目录…"}; content.Children.Add(change);
+                        change.Click+=async (_,_)=> { if(await PickTransferFolder(host.Hwnd) is {} chosen) label.Text=folder=chosen; };
+                        dialog.PrimaryButtonText="接受"; dialog.SecondaryButtonText="拒绝";
+                        primary=()=> { if(folder==files.InitialDirectory) Directory.CreateDirectory(folder); _ = new BatchFolder(folder,files.Batch.Items(id)); _=ObserveTransfer(files.Batch.Decide(batch,"accept",folder)); return Task.CompletedTask; };
+                        secondary=()=>files.Batch.Decide(batch,"reject");
+                    }
+                    else if(!BatchContract.Terminal(batch.State)) { dialog.PrimaryButtonText="取消传输"; primary=()=>files.Batch.Decide(batch,"cancel"); }
+                }
+                catch(Exception ex) { ShowStatus(ex.Message); ShowList(); }
+                finally { SetBusy(false); }
+                return;
+            }
             var row = files.Rows.FirstOrDefault(x => x.File.Id == id);
             if (row is null) { ShowList(); return; }
             var incoming = row.Recipient == files.LocalId;
@@ -254,6 +290,7 @@ public sealed partial class MainWindow
             ShowStatus("无法操作文件传输，请稍后重试。");
         }
         finally { timer.Stop(); dialogOpen = false; }
+        if(composeBatch) { await SendBatch([]); return; }
         if (retry is not null) DispatcherQueue.TryEnqueue(async () => await SendFile(retry, peer));
     }
 

@@ -47,7 +47,7 @@
 | 阶段 | 主要交付物 | 状态 | 验证记录 |
 | --- | --- | --- | --- |
 | 1 | v2 协议、共享样例、双端契约测试 | 已实现；集成安全验收随阶段 2～4 | 2026-12-13，见下方记录 |
-| 2 | Windows 批量收发闭环 | 待开发 | — |
+| 2 | Windows 批量收发闭环 | 已实现；实体 UI 待验收 | 2026-12-14，见下方记录 |
 | 3 | Android 批量入口、目录存储与双向互传 | 待开发 | — |
 | 4 | 双端任务详情、取消、部分失败与重试 | 待开发 | — |
 | 5 | 互操作、性能、异常和真机验收报告 | 待开发 | — |
@@ -152,3 +152,5 @@ dotnet run --project tests/Clipboard.Lan.Tests
 | 2026-12-13 / 阶段 1 提交 | 清单编码、分页、非法样例、角色与状态校验 | Windows 本机 .NET 8；Android Robolectric API 34 | LAN 检查 170 项通过；Build-Android -Verify 通过，新增 BatchContractTest 实际执行；协议基础未宣告 v2 | 真机、新旧端实际互连及完整 HTTPS 状态迁移随业务阶段验证 |
 
 阶段 1 环境修复：为既有 guava-parent 33.2.1-jre / 33.4.8-jre 的父 POM 补充缺失 SHA-256，先与 Maven Central 发布的 SHA-1 比对；没有升级依赖或禁用校验。自动化日志在本地 `artifacts/v2-stage1-*.log`（不纳入版本控制）。
+
+| 2026-12-14 / 阶段 2 提交 | Windows 扫描、混选入口、收发与目录映射 | Windows 11 本机、两个独立身份、实际 Kestrel HTTPS | LAN 185 项通过；Windows x64 build 零警告零错误；SelfTest 通过；树结构与逐文件 SHA-256 一致 | 两台实体 Windows、托盘点击交互未执行；完整失败恢复归阶段 4 |

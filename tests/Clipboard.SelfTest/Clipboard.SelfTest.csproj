@@ -14,6 +14,7 @@
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.Lan.cs" Link="HistoryRepository.Lan.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.WebDav.cs" Link="HistoryRepository.WebDav.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/LanManager.cs" Link="LanManager.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Application/LanBatchManager.cs" Link="LanBatchManager.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/LanFileTransferManager.cs" Link="LanFileTransferManager.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/WebDavManager.cs" Link="WebDavManager.cs"/>
     <Compile Include="../Clipboard.Lan.Tests/DavTestServer.cs" Link="DavTestServer.cs"/>

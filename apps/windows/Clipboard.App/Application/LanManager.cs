@@ -79,13 +79,13 @@ internal sealed class LanManager : IAsyncDisposable
                 var response = await Endpoint.Dispatch(action, body, token);
                 if (action == "exchange") await service.MutateAsync(_ => { });
                 return response;
-            }, isolated?0:selected,isolated, Files.Server, Endpoint.Authenticate);
+            }, isolated?0:selected,isolated, Files.Server, Endpoint.Authenticate, Files.Batch.Server);
             if(isolated) Identity.SetListenPort(host.Address.Port);
             discovery.Changed -= Notify; discovery.Dispose(); discovery = new(); discovery.Changed += Notify;
             try { if(!isolated) { discovery.Start(Identity.Hello.DeviceId, selected); discovery.Browse(); } }
             catch { Problem = "设备发现暂不可用，可手动填写地址连接"; }
             lifetime = new(); service.Repository.SetSetting("lan.running", "true");
-            Files.Server.Start(); fileWorker = Files.Run(lifetime.Token);
+            Files.Server.Start(); Files.Batch.Server.Start(); fileWorker = Task.WhenAll(Files.Run(lifetime.Token),Files.Batch.Run(lifetime.Token));
             worker = Run(lifetime.Token); Status = "LAN 已开启 · 等待可信设备"; Notify();
         }
         catch { if (host is not null) await host.DisposeAsync(); host = null; Problem = Status = "LAN 启动失败：检查端口占用或网络权限"; Notify(); throw; }
@@ -180,7 +180,7 @@ internal sealed class LanManager : IAsyncDisposable
     private async Task DisableCore(bool persist = true)
     {
         var old = lifetime; lifetime = null; old?.Cancel(); Endpoint.CancelPairing();
-        Files.Server.Stop();
+        Files.Server.Stop(); Files.Batch.Server.Stop();
         realtimePeers.Clear(); retries.Clear(); successfulConnections.Clear(); Endpoint.ForgetConnections(); Endpoint.Realtime.Clear();
         if (worker is not null) await worker; worker = null;
         if (fileWorker is not null) await fileWorker; fileWorker = null; old?.Dispose();

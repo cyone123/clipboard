@@ -19,7 +19,7 @@ public sealed class LanHttpsHost : IAsyncDisposable
     private LanHttpsHost(WebApplication app) => this.app = app;
     public static async Task<LanHttpsHost> Start(DeviceIdentity identity,
         Func<string, string, CancellationToken, Task<string>> dispatch, int port = Protocol.Port, bool loopback = false,
-        FileTransfers? files = null, Func<string, SignedRequest, TrustedPeer>? authenticate = null)
+        FileTransfers? files = null, Func<string, SignedRequest, TrustedPeer>? authenticate = null, BatchTransfers? batches = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ApplicationName = typeof(LanHttpsHost).Assembly.FullName });
         builder.Logging.ClearProviders(); // Never log request bodies, URLs, identities or clipboard content.
@@ -41,6 +41,17 @@ public sealed class LanHttpsHost : IAsyncDisposable
                 catch (OperationCanceledException) { context.Abort(); }
                 catch (BadHttpRequestException error) { RejectFileRequest(context, error.StatusCode); }
                 catch (Exception error) when (error is InvalidDataException or System.Text.Json.JsonException or ArgumentException or FormatException or IOException or CryptographicException)
+                { RejectFileRequest(context, 400); }
+            });
+        if (batches is not null && authenticate is not null)
+            app.MapMethods("/file-transfer/v2/{action}", ["POST", "GET", "PUT"], async (HttpContext context, string action) =>
+            {
+                if (!LocalAddress(context.Connection.RemoteIpAddress)) { context.Response.StatusCode = 403; return; }
+                try { await batches.Handle(context, action, identity.Hello.DeviceId, authenticate); }
+                catch (UnauthorizedAccessException) { RejectFileRequest(context, 403); }
+                catch (OperationCanceledException) { context.Abort(); }
+                catch (BadHttpRequestException e) { RejectFileRequest(context, e.StatusCode); }
+                catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException or ArgumentException or FormatException or IOException or CryptographicException)
                 { RejectFileRequest(context, 400); }
             });
         app.MapGet("/v1/blob/{hash}", async (HttpContext context, string hash) =>
@@ -162,6 +173,17 @@ public sealed class LanHttpsClient : IDisposable
         Protocol.Require(response.Content.Headers.ContentLength == file.Size);
         using var stream = await response.Content.ReadAsStreamAsync(cancellation.Token);
         await FileTransfers.Copy(stream, destination, file.Size, cancellation, progress);
+    }
+    internal async Task<(long Bytes,string Hash)> DownloadBatch(SignedRequest proof, long? size, Stream destination, Action<long> progress, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "file-transfer/v2/download");
+        request.Headers.Add("X-Clip-Proof",Convert.ToBase64String(Protocol.Utf8(Protocol.Encode(proof))));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var response = await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,cancellation.Token);
+        response.EnsureSuccessStatusCode();
+        Protocol.Require(size is null || response.Content.Headers.ContentLength == size);
+        using var stream = await response.Content.ReadAsStreamAsync(cancellation.Token);
+        return await BatchTransfers.Copy(stream,destination,size,cancellation,progress);
     }
     public async Task<byte[]?> Range(PayloadRequest range, SignedRequest proof, CancellationToken token)
     {

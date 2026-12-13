@@ -89,6 +89,7 @@ await using (var host = await LanHttpsHost.Start(a, (action, body, token) => Tas
 StoreChecks.Run(Check);
 await EndpointChecks.Run(Check);
 BatchContractChecks.Run(Check);
+await BatchTransferChecks.Run(Check);
 await FileTransferChecks.Run(Check, args.Contains("--file-transfer-limit"));
 await BlobChecks.Run(Check);
 RealtimeChecks.Run(Check);
@@ -100,4 +101,3 @@ await DavBlobChecks.Run(Check);
 await DavGateChecks.Run(Check);
 await DavScaleChecks.Run(Check);
 Console.WriteLine($"LAN total checks passed: {passed}");
-

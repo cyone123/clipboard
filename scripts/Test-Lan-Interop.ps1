@@ -26,4 +26,9 @@ try {
     if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id }
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
     if (Test-Path -LiteralPath ($fixture + '.upload')) { Remove-Item -LiteralPath ($fixture + '.upload') }
+    $batchOutput = [IO.Path]::GetFullPath($fixture + '.v2')
+    $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    if (-not $batchOutput.StartsWith($temporaryRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetFileName($batchOutput) -notlike 'clip-lan-interop-*.json.v2') { throw 'Unexpected interop output path' }
+    if (Test-Path -LiteralPath $batchOutput) { Remove-Item -LiteralPath $batchOutput -Recurse -Force }
 }

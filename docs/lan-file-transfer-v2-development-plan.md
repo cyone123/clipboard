@@ -1,6 +1,6 @@
 # LAN 多文件与文件夹传输开发计划（v2）
 
-计划日期为 2026-12-13，当前状态为阶段 1 已实现，阶段 2～4 开发中。本文承接[单文件传输计划](lan-file-transfer-development-plan.md)。现有行为以[文件传输 v1](../protocol/file-transfer-v1.md) 为准，v2 的接口、状态和限制在阶段 1 写入 `protocol/file-transfer-v2.md`。
+计划日期为 2026-12-13，当前状态为阶段 1～4 已实现，自动化验证记录见下文；阶段 5 及实体设备验收待执行。本文承接[单文件传输计划](lan-file-transfer-development-plan.md)。现有行为以[文件传输 v1](../protocol/file-transfer-v1.md) 为准，v2 的接口、状态和限制在阶段 1 写入 `protocol/file-transfer-v2.md`。
 
 ## 1. 目标与范围
 
@@ -49,7 +49,7 @@
 | 1 | v2 协议、共享样例、双端契约测试 | 已实现；集成安全验收随阶段 2～4 | 2026-12-13，见下方记录 |
 | 2 | Windows 批量收发闭环 | 已实现；实体 UI 待验收 | 2026-12-14，见下方记录 |
 | 3 | Android 批量入口、目录存储与双向互传 | 已实现；真机待验收 | 2026-12-14，见下方记录 |
-| 4 | 双端任务详情、取消、部分失败与重试 | 待开发 | — |
+| 4 | 双端任务详情、取消、部分失败与重试 | 已实现；实体异常与 UI 待验收 | 2026-12-14，见下方记录 |
 | 5 | 互操作、性能、异常和真机验收报告 | 待开发 | — |
 
 ### 阶段 1 · 协议与状态机
@@ -149,10 +149,25 @@ dotnet run --project tests/Clipboard.Lan.Tests
 
 | 日期 / 版本 | 阶段与用例 | 环境与方向 | 结果与证据 | 未完成项 |
 | --- | --- | --- | --- | --- |
-| 2026-12-13 / 阶段 1 提交 | 清单编码、分页、非法样例、角色与状态校验 | Windows 本机 .NET 8；Android Robolectric API 34 | LAN 检查 170 项通过；Build-Android -Verify 通过，新增 BatchContractTest 实际执行；协议基础未宣告 v2 | 真机、新旧端实际互连及完整 HTTPS 状态迁移随业务阶段验证 |
+| 2026-12-13 / `12f4f76` | 阶段 1：契约与共享样例 | .NET 8 / Robolectric API 34 | LAN 170 项通过；Android 129 tests、3 skipped；构建、lint 通过；新增 BatchContractTest 实际执行 | 其余状态与 HTTPS 检查在后续阶段补充；新旧实体客户端未互连 |
+| 2026-12-14 / `3c9215d` | 阶段 2：Windows 扫描、混选、收发与目录映射 | Windows 11 本机，两独立身份，经实际 Kestrel HTTPS | LAN 185 项、SelfTest 通过；x64 构建零警告零错误；目录树和文件 SHA-256 一致 | 两台实体 Windows 与托盘点击未执行 |
+| 2026-12-14 / `ff47545` | 阶段 3：Android 多选、SAF 树、多文件分享与双向流 | Robolectric API 34 文档提供方 / OkHttp ↔ .NET 实际 HTTPS | Android 130 tests、3 skipped；构建、lint 通过；BatchStorageTest 实际执行；v2 双向流、未知长度、空目录、零字节通过 | Android 真机通知、锁屏、真实文档提供方待验收 |
+| 2026-12-14 / 阶段 4 提交（父版本 `ff47545`） | 详情、每任务两个文件并发、取消、持久记录、补回执、失败项重试 | Windows 两独立身份 / Robolectric 文档提供方 / 双向实际 HTTPS | LAN 201 项、SelfTest 通过；两侧 100 文件故障用例均隔离 2 项失败并保存 98 个，修复后仅重试 2 个，复用目录，最终 100 文件内容一致；回执重放、取消与终态竞争、链接、名称转换冲突、重启记录与临时文件清理通过；Android 构建、测试、lint、LAN 互操作与 WebDAV 回归通过 | 实体 UI、断网重连、撤销配对、关闭 LAN、真实空间不足、进程强杀仍需阶段 5 跨端验收；当前未将这些项勾选为已通过 |
 
-阶段 1 环境修复：为既有 guava-parent 33.2.1-jre / 33.4.8-jre 的父 POM 补充缺失 SHA-256，先与 Maven Central 发布的 SHA-1 比对；没有升级依赖或禁用校验。自动化日志在本地 `artifacts/v2-stage1-*.log`（不纳入版本控制）。
+阶段 1 环境修复：为既有 guava-parent 33.2.1-jre / 33.4.8-jre 的父 POM 补充缺失 SHA-256，先与 Maven Central 发布的 SHA-1 比对；没有升级依赖或禁用校验。
 
-| 2026-12-14 / 阶段 2 提交 | Windows 扫描、混选入口、收发与目录映射 | Windows 11 本机、两个独立身份、实际 Kestrel HTTPS | LAN 185 项通过；Windows x64 build 零警告零错误；SelfTest 通过；树结构与逐文件 SHA-256 一致 | 两台实体 Windows、托盘点击交互未执行；完整失败恢复归阶段 4 |
+### 自动化证据入口
 
-| 2026-12-14 / 阶段 3 提交 | Android 多选、SAF 树、多文件分享与双向流 | Robolectric API 34 文档提供方；OkHttp ↔ .NET 实际 HTTPS | Build-Android -Verify 通过，130 tests、3 skipped；BatchStorageTest 实际执行；Test-Lan-Interop 新增 v2 双向文件哈希、未知长度、空目录、零字节通过 | 默认下载仅支持无目录任务，有目录时接受前引导选择 SAF；实体 Android 通知、锁屏、真实文档提供方待验收 |
+- `tests/Clipboard.Lan.Tests/BatchContractChecks.cs` 与 Android `BatchContractTest` 消费同一共享样例，包括分页摘要、非法路径、重复项、超限、数字类型和必填字段。
+- `BatchTransferChecks` 通过实际 HTTPS 核对清单、流授权、目录树、逐文件哈希、同名来源、平台名称转换及符号链接；`BatchRecoveryChecks` 检查过期、空目录、双流上限、取消释放、丢回执后禁止重取正文、重启后补回执、终态竞争。
+- `tests/Clipboard.SelfTest/WindowsBatchChecks.cs` 使用两个应用层管理器、真实 SQLite 本地日志和 HTTPS，完成 100 文件中 2 项失效、仅失败项重试、目录复用、字节一致与重启检查。
+- Android `BatchStorageTest` 使用模拟 DocumentsProvider，验证未知大小、空目录、重名、临时目标与不可写目录。`LanInteropTest` 在 `Test-Lan-Interop.ps1` 启动的隔离 .NET 服务端上运行，含 Android 业务管理器的接收、100 文件部分失败、仅失败项重试、目录复用、保存位置持久化与补回执。普通单测执行时该网络用例按环境门控跳过，互操作脚本执行时必须确认其 `skipped=0`。
+- 本地日志位于 `artifacts/v2-stage4-final-*.log`、`artifacts/v2-stage4-webdav.log`；Android 完整测试统计另存 `artifacts/v2-stage4-tests-summary.json`。这些是可重新生成的本地证据，不纳入 Git。
+
+### 实现参数与恢复范围
+
+- 每任务最多 10,000 项（含目录）、32 层、8 MiB 规范清单；每页 128 项，实际清单页 JSON 上限 256 KiB。编码超预算时发送前提示减少选择范围。每任务同时最多打开两个文件流，64 KiB 缓冲；界面合并进度，未知大小只显示已传字节与项数。
+- Android 默认 MediaStore 下载位置仅接收无目录的任务；含目录时在接受前引导选择 SAF。自定义目录预检创建、写入、重命名与删除能力，不支持时保留待接受状态并允许更换；不扁平化或丢弃空目录。
+- 本地持久保存清单、来源映射、保存位置、目录映射和待发送回执，不写入剪贴板同步日志或 Blob。在线明细不发送绝对路径/URI。重启后非终态标为中断，清理已记录的临时目标，不自动续传；已持久记录的保存结果只补回执。重试是关联原任务的新邀请，接收方再次确认，相同设备及位置复用经验证的目录映射。
+- 来源打开前复核可用元数据；来源变化由重试预览重新确认，授权失效提示重新选择。清单不提供文件内容快照。取消保留已发布内容；网络断开后已发布内容仍在，任务结果与回执在恢复连接后核对。
+- 目前的自动化不代表实体设备、真实文档提供方、Doze、吞吐/峰值内存及超过 1 GiB 数据集已验收。阶段 5 保持待开发，所有未完整执行的阶段验收复选框保持待验收。

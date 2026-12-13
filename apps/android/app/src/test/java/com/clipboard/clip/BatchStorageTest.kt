@@ -60,6 +60,7 @@ class BatchStorageTest {
 class TreeProvider:DocumentsProvider() {
     lateinit var root:File
     var denyCreate=false
+    val unreadable=mutableSetOf<String>()
     override fun onCreate():Boolean { root=File(requireNotNull(context).cacheDir,"tree-${batchId()}").apply { mkdirs() }; return true }
     private val columns=arrayOf(Docs.Document.COLUMN_DOCUMENT_ID,Docs.Document.COLUMN_DISPLAY_NAME,Docs.Document.COLUMN_MIME_TYPE,Docs.Document.COLUMN_FLAGS,Docs.Document.COLUMN_SIZE,Docs.Document.COLUMN_LAST_MODIFIED)
     private fun file(id:String)=File(root,id)
@@ -68,7 +69,7 @@ class TreeProvider:DocumentsProvider() {
     private fun cursor(files:List<File>,projection:Array<out String>?):Cursor {
         val fields=projection?:columns
         return MatrixCursor(fields).apply {
-            files.forEach { f -> addRow(fields.map { c -> when(c) {
+            files.forEach { f -> addRow(fields.map<String,Any?> { c -> when(c) {
                 Docs.Document.COLUMN_DOCUMENT_ID->f.relativeTo(root).invariantSeparatorsPath
                 Docs.Document.COLUMN_DISPLAY_NAME->f.name
                 Docs.Document.COLUMN_MIME_TYPE->if(f.isDirectory) Docs.Document.MIME_TYPE_DIR else "application/octet-stream"
@@ -81,7 +82,7 @@ class TreeProvider:DocumentsProvider() {
     }
     override fun queryDocument(documentId:String,projection:Array<out String>?):Cursor=cursor(listOf(file(documentId)),projection)
     override fun queryChildDocuments(parentDocumentId:String,projection:Array<out String>?,sortOrder:String?):Cursor=cursor(file(parentDocumentId).listFiles().orEmpty().sortedBy { it.name },projection)
-    override fun openDocument(documentId:String,mode:String,signal:CancellationSignal?):ParcelFileDescriptor=ParcelFileDescriptor.open(file(documentId),ParcelFileDescriptor.parseMode(mode))
+    override fun openDocument(documentId:String,mode:String,signal:CancellationSignal?):ParcelFileDescriptor { if(documentId in unreadable) throw java.io.FileNotFoundException("Simulated revoked read");return ParcelFileDescriptor.open(file(documentId),ParcelFileDescriptor.parseMode(mode)) }
     override fun createDocument(parentDocumentId:String,mimeType:String,displayName:String):String {
         check(!denyCreate); val target=File(file(parentDocumentId),displayName)
         check(if(mimeType==Docs.Document.MIME_TYPE_DIR) target.mkdir() else target.createNewFile()); return target.relativeTo(root).invariantSeparatorsPath

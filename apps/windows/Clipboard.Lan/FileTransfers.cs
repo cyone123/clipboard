@@ -27,6 +27,7 @@ public sealed class FileTransfers(Func<long>? time = null)
     private readonly Func<long> clock = time ?? (() => Environment.TickCount64);
     public event Action? Changed;
     public event Action<string>? Contact;
+    public event Action<string,bool>? ClientVersions;
 
     private sealed class Entry(FileTransferInfo info, long now)
     {
@@ -230,6 +231,7 @@ public sealed class FileTransfers(Func<long>? time = null)
             : await reader.ReadToEndAsync(context.RequestAborted));
         var peer = authenticate("file-v1-" + action, signed).Hello;
         Contact?.Invoke(peer.DeviceId);
+        if(peer.ListenPort==0) ClientVersions?.Invoke(peer.DeviceId,request.Headers["X-Clip-File-Versions"]=="1,2");
         context.Response.Headers.CacheControl = "no-store";
         if (binary)
         {

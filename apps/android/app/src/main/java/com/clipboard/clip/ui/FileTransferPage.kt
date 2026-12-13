@@ -29,6 +29,7 @@ fun FileTransferPage(app: ClipApplication, inviteId: String?, share: List<Uri>, 
     val enabled by app.lan.enabled.collectAsStateWithLifecycle()
     val peers by app.lan.peers.collectAsStateWithLifecycle()
     val rows by manager.rows.collectAsStateWithLifecycle()
+    val batchRows by manager.batches.rows.collectAsStateWithLifecycle()
     val availability by manager.availability.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -69,7 +70,7 @@ fun FileTransferPage(app: ClipApplication, inviteId: String?, share: List<Uri>, 
                         .putExtra(Settings.EXTRA_CHANNEL_ID, LanFileTransfers.CHANNEL))
                 }) { Text("通知设置") }
             }
-            BatchTransferSection(app, inviteId, share)
+            BatchTransferSection(app, selectedId, share)
         }
         error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
         if (rows.isEmpty()) item { Text("暂无文件传输。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -121,7 +122,7 @@ fun FileTransferPage(app: ClipApplication, inviteId: String?, share: List<Uri>, 
 
     selectedId?.let { id ->
         val row = rows.firstOrNull { it.id == id }
-        if (row == null && manager.batches.rows.value.any { it.id == id }) {
+        if (row == null && batchRows.any { it.id == id }) {
             // Batch details are displayed by BatchTransferSection.
         } else if (row == null) {
             AlertDialog(onDismissRequest = { selectedId = null }, title = { Text("文件邀请") },

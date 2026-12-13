@@ -1,9 +1,10 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace Clip.Lan;
 
-public sealed record BatchItem(string Id, string Kind, string Path, long? Size);
+public sealed record BatchItem([property:JsonRequired] string Id, [property:JsonRequired] string Kind, [property:JsonRequired] string Path, [property:JsonRequired] long? Size);
 public sealed record BatchSummary(string Id, string Digest, int Count, int Files, int Directories, long KnownBytes, int UnknownFiles, string[] Roots, string? RetryOf = null);
 public sealed record BatchPage(string Id, string Digest, int Index, BatchItem[] Items);
 public sealed record BatchKey(string Id, string Digest, string? Entry = null);

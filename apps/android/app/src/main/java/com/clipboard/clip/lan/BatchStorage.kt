@@ -59,7 +59,10 @@ class BatchStorage(private val context: Context, private val storage: FileTransf
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { errors.add("$path: ${e.message ?: "无法读取，请重新选择。"}") }
         }
-        selection.distinct().sortedBy { if (Docs.isTreeUri(it)) 0 else 1 }.forEach { selected ->
+        fun document(uri:Uri)=if(Docs.isTreeUri(uri)) Docs.buildDocumentUriUsingTree(uri,Docs.getTreeDocumentId(uri)) else uri
+        val unique=selection.distinct()
+        val rootsOnly=unique.filter { child -> unique.none { parent -> parent!=child && parent.authority==child.authority && Docs.isTreeUri(parent) && runCatching { Docs.isChildDocument(resolver,document(parent),document(child)) }.getOrDefault(false) } }
+        rootsOnly.sortedBy { if (Docs.isTreeUri(it)) 0 else 1 }.forEach { selected ->
             try {
                 runCatching { resolver.takePersistableUriPermission(selected, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 val uri = if (Docs.isTreeUri(selected)) Docs.buildDocumentUriUsingTree(selected, Docs.getTreeDocumentId(selected)) else selected
@@ -70,7 +73,8 @@ class BatchStorage(private val context: Context, private val storage: FileTransf
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { errors.add("$selected: ${e.message}") }
         }
-        if (errors.isEmpty()) BatchContract.validate(items)
+        if (errors.isEmpty()) try { BatchContract.validate(items) }
+        catch(e:IllegalArgumentException) { errors.add("目录层级、名称或清单大小不符合传输要求，请减少选择范围或调整来源名称。") }
         return BatchScan(items, sources, errors)
     }
     fun open(source: BatchSource): InputStream {
@@ -94,7 +98,8 @@ class BatchStorage(private val context: Context, private val storage: FileTransf
             check(Docs.deleteDocument(resolver, renamed))
         } finally { Docs.deleteDocument(resolver, probe) }
     }
-    inner class Folder(val tree: Uri?, val items: List<BatchItem>, val mapping: MutableMap<String, String> = mutableMapOf()) {
+    inner class Folder(val tree: Uri?, val items: List<BatchItem>, initialMapping: Map<String, String> = emptyMap()) {
+        val mapping = java.util.concurrent.ConcurrentHashMap(initialMapping)
         private val names = mutableMapOf<String, MutableSet<String>>()
         private fun children(parent: Uri): MutableSet<String> {
             val children = Docs.buildChildDocumentsUriUsingTree(parent, Docs.getDocumentId(parent)); val result = mutableSetOf<String>()
@@ -111,20 +116,26 @@ class BatchStorage(private val context: Context, private val storage: FileTransf
             while (!existing.add(name.lowercase(java.util.Locale.ROOT))) name = "$base (${i++})"
             return name
         }
-        fun directory(item: BatchItem): Uri {
-            mapping[item.path]?.let { return Uri.parse(it) }
+        @Synchronized fun directory(item: BatchItem): Uri {
+            mapping[item.path]?.let {
+                val uri=Uri.parse(it)
+                val root=Docs.buildDocumentUriUsingTree(requireNotNull(tree),Docs.getTreeDocumentId(tree))
+                require(uri.authority==root.authority && Docs.isChildDocument(resolver,root,uri) && resolver.getType(uri)==Docs.Document.MIME_TYPE_DIR) { "原保存目录已改变，请重新选择保存位置。" }
+                metadata(uri);return uri
+            }
             val parent = parent(item); val name = allocate(item, parent)
             return (Docs.createDocument(resolver, parent, Docs.Document.MIME_TYPE_DIR, name) ?: error("无法创建目录，请检查空间与权限。"))
                 .also { mapping[item.path] = it.toString() }
         }
-        fun prepare(item: BatchItem): Destination {
+        @Synchronized fun prepare(item: BatchItem): Destination {
             if (tree == null) {
-                val file = FileTransferRow(item.id, item.path, item.size, "", "", 0, "accepted")
+                val file = FileTransferRow(batchId(), item.path, item.size, "", "", 0, "accepted")
                 return Destination(storage.prepare(file, null), null, null, null, null)
             }
             val parent = parent(item); val name = allocate(item, parent)
-            val uri = Docs.createDocument(resolver, parent, "application/octet-stream", ".clip-${item.id}.part") ?: error("无法创建临时文件。")
-            val key = "v2.pending.${item.id}"
+            val temporaryId=batchId()
+            val uri = Docs.createDocument(resolver, parent, "application/octet-stream", ".clip-${temporaryId}.part") ?: error("无法创建临时文件。")
+            val key = "v2.pending.$temporaryId"
             check(storage.settings.edit().putString(key, uri.toString()).commit())
             try {
                 val stream = resolver.openOutputStream(uri, "w") ?: error("目录不可写。")

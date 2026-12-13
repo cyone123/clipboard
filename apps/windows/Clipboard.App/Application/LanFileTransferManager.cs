@@ -32,6 +32,7 @@ internal sealed class LanFileTransferManager
         this.identity = identity;
         this.repository = repository;
         Batch = new(identity,repository); Batch.Changed += () => Changed?.Invoke();
+        Server.ClientVersions += Batch.ObserveVersion;
         this.discover = discover ?? (() => []);
         this.syncConnected = syncConnected ?? (_ => false);
         var restored = ReadJournal<JournalRow[]>("history") ?? [];

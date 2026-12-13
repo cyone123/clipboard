@@ -25,6 +25,12 @@ public sealed class BatchConnection(DeviceIdentity identity, TrustedPeer peer) :
         for (var i=0;i<(status.Task.Count+127)/128;i++) results.AddRange((await Call<BatchDetails>("details",new BatchRequest(status.Task.Id,status.Task.Digest,Index:i),token)).Results);
         return results.ToArray();
     }
+    public async Task<BatchResult> Result(BatchStatus status, BatchItem[] items, string entry, CancellationToken token)
+    {
+        var index=Array.FindIndex(items,item=>item.Id==entry); Protocol.Require(index>=0);
+        var page=await Call<BatchDetails>("details",new BatchRequest(status.Task.Id,status.Task.Digest,Index:index/128),token);
+        return page.Results.Single(result=>result.Id==entry);
+    }
     public async Task<(long Bytes,string Hash)> Download(BatchRequest key, long? size, Stream target, Action<long> progress, CancellationToken token) =>
         await transport.DownloadBatch(await Proof("download",key,token),size,target,progress,token);
     public void Dispose() => transport.Dispose();

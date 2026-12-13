@@ -8099,5 +8099,53 @@
         "size": 129
       }
     ]
+  },
+  {
+    "name": "fractional-size",
+    "valid": false,
+    "items": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "file",
+        "path": "a",
+        "size": 1.5
+      }
+    ]
+  },
+  {
+    "name": "string-size",
+    "valid": false,
+    "items": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "file",
+        "path": "a",
+        "size": "1"
+      }
+    ]
+  },
+  {
+    "name": "unknown-field",
+    "valid": false,
+    "items": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "file",
+        "path": "a",
+        "size": 0,
+        "uri": "content://local"
+      }
+    ]
+  },
+  {
+    "name": "missing-size",
+    "valid": false,
+    "items": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "file",
+        "path": "a"
+      }
+    ]
   }
 ]

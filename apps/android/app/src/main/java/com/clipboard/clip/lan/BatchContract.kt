@@ -8,7 +8,14 @@ import java.util.Base64
 
 data class BatchItem(val id: String, val kind: String, val path: String, val size: Long?) {
     fun json() = JSONObject().put("id", id).put("kind", kind).put("path", path).put("size", size ?: JSONObject.NULL)
-    companion object { fun read(x: JSONObject) = BatchItem(x.getString("id"), x.getString("kind"), x.getString("path"), if (x.isNull("size")) null else x.getLong("size")) }
+    companion object {
+        fun read(x:JSONObject):BatchItem {
+            require(x.keys().asSequence().toSet()==setOf("id","kind","path","size"))
+            require(listOf("id","kind","path").all { x.get(it) is String })
+            require(x.isNull("size") || x.get("size") is Int || x.get("size") is Long)
+            return BatchItem(x.getString("id"),x.getString("kind"),x.getString("path"),if(x.isNull("size")) null else x.getLong("size"))
+        }
+    }
 }
 
 object BatchContract {
@@ -27,6 +34,7 @@ object BatchContract {
         var total = 0L
         items.forEach {
             require(validId(it.id) && ids.add(it.id) && it.kind in listOf("file", "directory"))
+            Charsets.UTF_8.newEncoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).encode(java.nio.CharBuffer.wrap(it.path))
             require(it.path.length in 1..4096 && Normalizer.isNormalized(it.path, Normalizer.Form.NFC))
             val parts = it.path.split('/')
             require(parts.size <= 32 && parts.all { p -> p.length in 1..255 && p !in listOf(".", "..") && p.none { c -> c.isISOControl() || c == '\\' || c == ':' } })
@@ -49,6 +57,7 @@ object BatchContract {
     fun assemble(summary: JSONObject, pages: List<JSONObject>): List<BatchItem> {
         val count = summary.getInt("count"); require(count in 1..MAX_ENTRIES && pages.size == (count + PAGE_SIZE - 1) / PAGE_SIZE)
         val items = pages.flatMapIndexed { index, page ->
+            require(page.keys().asSequence().toSet()==setOf("id","digest","index","items"))
             require(page.getString("id") == summary.getString("id") && page.getString("digest") == summary.getString("digest") && page.getInt("index") == index)
             val entries = page.getJSONArray("items"); require(entries.length() == minOf(PAGE_SIZE, count - index * PAGE_SIZE))
             (0 until entries.length()).map { BatchItem.read(entries.getJSONObject(it)) }

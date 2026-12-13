@@ -7,9 +7,9 @@ internal static class BatchContractChecks
     {
         foreach (var fixture in JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures/file-transfer.v2.json"))).RootElement.EnumerateArray())
         {
-            var items = Protocol.Decode<BatchItem[]>(fixture.GetProperty("items").GetRawText());
-            bool valid;
-            try { BatchContract.Validate(items); valid = true; } catch (InvalidDataException) { valid = false; }
+            BatchItem[] items=[]; bool valid;
+            try { items=Protocol.Decode<BatchItem[]>(fixture.GetProperty("items").GetRawText()); BatchContract.Validate(items); valid=true; }
+            catch(Exception e) when(e is InvalidDataException or System.Text.Json.JsonException or ArgumentException) { valid=false; }
             check(valid == fixture.GetProperty("valid").GetBoolean(), "v2 " + fixture.GetProperty("name").GetString());
             if (!valid) continue;
             var summary = BatchContract.Summary(Protocol.Id(), items);

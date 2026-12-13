@@ -35,8 +35,13 @@ public sealed partial class MainWindow
 
         var item = await LoadItemAsync(summary.Id);
         if (item?.Text is not { Length: > 0 } path) { ShowStatus("该文件记录已不存在。"); return; }
-        if (path.Contains('\n') || Directory.Exists(path) || new FileInfo(path).Length > FileTransfers.Limit) { await SendBatch(path.Split('\n',StringSplitOptions.RemoveEmptyEntries)); return; }
-        await SendFile(path);
+        try
+        {
+            if (path.Contains('\n') || Directory.Exists(path) || new FileInfo(path).Length > FileTransfers.Limit)
+                await SendBatch(path.Split('\n',StringSplitOptions.RemoveEmptyEntries));
+            else await SendFile(path);
+        }
+        catch(Exception error) when(error is IOException or UnauthorizedAccessException) { ShowStatus("来源已删除或无法读取，请重新选择。"); }
     }
 
     private async Task SendFile(string path, string? preferred = null)
@@ -88,6 +93,8 @@ public sealed partial class MainWindow
         var files = lan.Files;
         dialogOpen = true;
         bool composeBatch = false;
+        BatchStatus? batchRetry = null;
+        Action? refreshBatch = null;
         string? retry = null;
         string? peer = null;
         var dialog = TransferDialog("传输", "关闭");
@@ -108,6 +115,7 @@ public sealed partial class MainWindow
 
         void Refresh()
         {
+            refreshBatch?.Invoke();
             if (!ReferenceEquals(dialog.Content, overview)) return;
             var rows = files.Rows;
             var names = files.Peers.ToDictionary(x => x.Hello.DeviceId, x => x.Hello.Name);
@@ -137,6 +145,7 @@ public sealed partial class MainWindow
 
         void ShowList()
         {
+            refreshBatch = null;
             primary = secondary = null;
             error = null;
             dialog.Title = TransferText("传输");
@@ -155,12 +164,20 @@ public sealed partial class MainWindow
                 {
                     await files.Batch.Load(batch);
                     var content = new StackPanel { Spacing=8 };
-                    content.Children.Add(TransferText($"{batch.Task.Files} 文件 · {batch.Task.Directories} 目录 · {FileSize(batch.Task.KnownBytes)}{(batch.Task.UnknownFiles>0 ? " + 未知大小" : "")} · {BatchState(batch.State)}"));
-                    foreach(var item in files.Batch.Items(id))
+                    var summaryText=TransferText(""); content.Children.Add(summaryText);
+                    var itemList=new ListView{MaxHeight=230}; content.Children.Add(itemList);
+                    void UpdateBatchDetails()
                     {
-                        var result=files.Batch.Details(id).FirstOrDefault(x=>x.Id==item.Id);
-                        content.Children.Add(TransferText($"{item.Path} · {result?.State} {result?.Error} {result?.SavedPath}"));
+                        var current=files.Batch.Rows.FirstOrDefault(x=>x.Task.Id==id)??batch;
+                        var results=files.Batch.Details(id);var byId=results.ToDictionary(x=>x.Id);var itemsById=files.Batch.Items(id).ToDictionary(x=>x.Id); var currentFiles=results.Where(x=>x.State=="transferring").Select(x=>itemsById[x.Id].Path).ToArray();
+                        summaryText.Text=$"{batch.Task.Files} 文件 · {batch.Task.Directories} 目录 · {BatchState(current.State)}\n已保存 {results.Count(x=>x.State=="saved")} / {batch.Task.Count} 项 · {FileSize(results.Sum(x=>x.Bytes))}{(batch.Task.UnknownFiles>0?" + 未知总量":$" / {FileSize(batch.Task.KnownBytes)}")} · {FileSize((long)files.Batch.Speed(id))}/s\n{string.Join("、",currentFiles)}";
+                        itemList.ItemsSource=files.Batch.Items(id).Select(item=>
+                        {
+                            var result=byId.GetValueOrDefault(item.Id);
+                            return $"{item.Path} · {BatchEntryState(result?.State)} {result?.Error} {result?.SavedPath}";
+                        }).ToArray();
                     }
+                    refreshBatch=UpdateBatchDetails; UpdateBatchDetails();
                     dialog.Title=TransferText("批量传输明细"); dialog.CloseButtonText="返回";
                     dialog.Content=new ScrollViewer{MaxHeight=400,Content=content};
                     primary=secondary=null; dialog.PrimaryButtonText=dialog.SecondaryButtonText="";
@@ -175,6 +192,7 @@ public sealed partial class MainWindow
                         secondary=()=>files.Batch.Decide(batch,"reject");
                     }
                     else if(!BatchContract.Terminal(batch.State)) { dialog.PrimaryButtonText="取消传输"; primary=()=>files.Batch.Decide(batch,"cancel"); }
+                    else if(batch.Sender==files.LocalId && batch.State!="saved") { dialog.PrimaryButtonText="重试失败项";primary=()=> { batchRetry=batch;dialog.Hide();return Task.CompletedTask; }; }
                 }
                 catch(Exception ex) { ShowStatus(ex.Message); ShowList(); }
                 finally { SetBusy(false); }
@@ -290,6 +308,7 @@ public sealed partial class MainWindow
             ShowStatus("无法操作文件传输，请稍后重试。");
         }
         finally { timer.Stop(); dialogOpen = false; }
+        if(batchRetry is not null) { await RetryBatch(batchRetry); return; }
         if(composeBatch) { await SendBatch([]); return; }
         if (retry is not null) DispatcherQueue.TryEnqueue(async () => await SendFile(retry, peer));
     }

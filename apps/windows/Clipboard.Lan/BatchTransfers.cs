@@ -9,13 +9,15 @@ public sealed record BatchRequest(string Id, string Digest, string? Entry = null
     [System.Text.Json.Serialization.JsonIgnore]
     public BatchKey Key => new(Id, Digest, Entry);
 }
+public sealed record BatchJournal(BatchInfo Info, BatchItem[] Items);
 public sealed record BatchList(bool Receive = true, bool Send = true);
 public sealed record BatchStatus(BatchSummary Task, string Sender, string Recipient, long ExpiresAt, string State);
 public sealed record BatchDetails(BatchStatus Status, BatchResult[] Results);
 
 // The host owns all task transitions. File bytes never enter a clipboard store.
-public sealed class BatchTransfers
+public sealed class BatchTransfers(Func<long>? time = null)
 {
+    private readonly Func<long> clock = time ?? (() => Environment.TickCount64);
     private sealed class TaskEntry(BatchSummary summary, string sender, string recipient)
     {
         public BatchSummary Summary = summary;
@@ -40,8 +42,8 @@ public sealed class BatchTransfers
     public void Start() { lock (gate) enabled = true; }
     public void Stop() { lock (gate) { enabled = false; foreach (var t in tasks.Values) Stop(t, "cancelled"); } }
     public BatchStatus[] Snapshot() { lock (gate) { Sweep(); return tasks.Values.Where(t => t.State != "staging").Select(t => t.Status).ToArray(); } }
-    public BatchItem[] Items(string id) { lock (gate) return Find(id).Items; }
-    public BatchResult[] Results(string id) { lock (gate) return Find(id).Results.Values.ToArray(); }
+    public BatchItem[] Items(string id) { lock (gate) return tasks[id].Items; }
+    public BatchResult[] Results(string id) { lock (gate) return tasks[id].Results.Values.ToArray(); }
     public void RevokeExcept(ISet<string> peers, string local)
     {
         lock (gate) foreach (var t in tasks.Values.Where(t => !peers.Contains(t.Sender == local ? t.Recipient : t.Sender))) Stop(t, "cancelled");
@@ -50,7 +52,7 @@ public sealed class BatchTransfers
     {
         lock (gate) foreach (var t in tasks.Values)
         {
-            var now = Environment.TickCount64;
+            var now = clock();
             if (t.State is "staging" or "pending" && now >= t.Expires) Stop(t, "expired");
             if (t.State == "accepted" && t.Active.Count == 0 && now - t.Activity >= (t.Results.Values.Any(r => r.State == "delivered") ? 86400000 : 60000)) Stop(t, "failed");
         }
@@ -59,6 +61,19 @@ public sealed class BatchTransfers
     {
         Sweep(); Protocol.Require(enabled && Protocol.ValidId(id));
         return tasks.GetValueOrDefault(id) ?? throw new UnauthorizedAccessException();
+    }
+    public BatchJournal[] Export() { lock (gate) return tasks.Values.Where(t=>t.State!="staging").Select(t=>new BatchJournal(t.Info,t.Items)).ToArray(); }
+    public void WithJournal(Action<BatchJournal[]> write) { lock(gate) write(Export()); }
+    public void Restore(IEnumerable<BatchJournal> journal)
+    {
+        lock(gate) foreach(var row in journal)
+        {
+            BatchContract.Validate(row.Items);
+            var task=new TaskEntry(row.Info.Task,row.Info.Sender,row.Info.Recipient) { Items=row.Items, State=BatchContract.Terminal(row.Info.State)?row.Info.State:"interrupted", ExpiresAt=row.Info.ExpiresAt };
+            foreach(var (page,index) in row.Items.Chunk(128).Select((p,i)=>(p,i))) task.Pages[index]=new(row.Info.Task.Id,row.Info.Task.Digest,index,page);
+            foreach(var result in row.Info.Results) task.Results[result.Id]=result.State is "pending" or "transferring" ? result with{State="failed",Error="进程中断，请重试失败项。"} : result;
+            tasks[row.Info.Task.Id]=task;
+        }
     }
     private void Signal() => Changed?.Invoke();
     private TaskEntry Create(BatchSummary summary, string sender, string recipient)
@@ -72,7 +87,7 @@ public sealed class BatchTransfers
         Sweep();
         Protocol.Require(tasks.Values.Count(t => !BatchContract.Terminal(t.State)) < 64);
         if (tasks.Count >= 256) tasks.Remove(tasks.First(x => BatchContract.Terminal(x.Value.State)).Key);
-        var task = new TaskEntry(summary, sender, recipient); tasks.Add(summary.Id, task); return task;
+        var task = new TaskEntry(summary, sender, recipient) { Expires=clock()+600000,Activity=clock() }; tasks.Add(summary.Id, task); return task;
     }
     private void Commit(TaskEntry task)
     {
@@ -86,6 +101,8 @@ public sealed class BatchTransfers
     {
         lock (gate)
         {
+            foreach(var (page,index) in items.Chunk(128).Select((p,i)=>(p,i)))
+                if(Protocol.Utf8(Protocol.Encode(new BatchPage(summary.Id,summary.Digest,index,page))).Length>262144) throw new IOException("清单单页过大，请减少选择数量或目录层级。");
             var task = Create(summary, local, peer);
             Protocol.Require(task.State == "staging");
             foreach (var (page, i) in items.Chunk(BatchContract.PageSize).Select((p, i) => (p, i))) task.Pages[i] = new(summary.Id, summary.Digest, i, page);
@@ -99,7 +116,7 @@ public sealed class BatchTransfers
             var task = Find(id);
             Protocol.Require(task.State is "pending" or "accepted");
             if (task.State == "accepted") return;
-            task.Destination = destination; task.State = "accepted"; task.Activity = Environment.TickCount64; Signal();
+            task.Destination = destination; task.State = "accepted"; task.Activity = clock(); Signal();
         }
     }
     public void LocalResult(string id, BatchResult result)
@@ -111,8 +128,10 @@ public sealed class BatchTransfers
         Protocol.Require(task.Results.ContainsKey(result.Id));
         var previous = task.Results[result.Id];
         if (previous.State == "saved") { Protocol.Require(result.State == "saved" && previous.Bytes == result.Bytes && previous.Hash == result.Hash); return; }
-        Protocol.Require(task.State == "accepted");
-        task.Results[result.Id] = result; task.Activity = Environment.TickCount64; Signal();
+        Protocol.Require(task.State == "accepted" || task.State == "interrupted" && previous.State == "delivered" && result.State == "saved");
+        task.Results[result.Id] = result;
+        if(task.Results.Values.All(x=>x.State is "saved" or "failed")) task.State=BatchContract.Aggregate(task.Results.Values);
+        task.Activity = clock(); Signal();
     }
     public void Decision(string id, string action)
     {
@@ -141,9 +160,10 @@ public sealed class BatchTransfers
         var binary = action is "upload" or "download";
         Protocol.Require(context.Request.Method == (action == "upload" ? "PUT" : action == "download" ? "GET" : "POST"));
         var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
-        if (feature is not null) feature.MaxRequestBodySize = action == "upload" ? null : 524288;
+        if (feature is not null) feature.MaxRequestBodySize = action == "upload" ? null : 1048576;
         using var reader = new StreamReader(context.Request.Body, new System.Text.UTF8Encoding(false,true));
         var signed = Protocol.Decode<SignedRequest>(binary ? System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(context.Request.Headers["X-Clip-Proof"].ToString())) : await reader.ReadToEndAsync(context.RequestAborted));
+        Protocol.Require(Protocol.Utf8(signed.Body).Length <= (action=="manifest-put" ? 262144 : 524288));
         var peer = authenticate("file-v2-" + action, signed).Hello;
 
         context.Response.Headers.CacheControl = "no-store";
@@ -177,13 +197,13 @@ public sealed class BatchTransfers
             {
                 var request = Protocol.Decode<BatchRequest>(signed.Body); var task = Find(request.Id);
                 // Idempotent receipts may be replayed after task completion.
-                var auth = action == "saved" && task.Results.GetValueOrDefault(request.Entry ?? "")?.State == "saved" ? "read" : action;
+                var auth = action == "saved" && task.Results.GetValueOrDefault(request.Entry ?? "")?.State is "saved" or "delivered" ? "read" : action;
                 BatchContract.Authorize(task.Info, request.Key, peer.DeviceId, auth);
                 if (action == "commit") { if (task.Sender != peer.DeviceId) throw new UnauthorizedAccessException(); Commit(task); response = task.Status; }
                 else if (action is "manifest" or "details")
                 {
                     Protocol.Require(task.State != "staging" && request.Index >= 0 && request.Index < task.Pages.Count);
-                    response = action == "manifest" ? task.Pages[request.Index] : new BatchDetails(task.Status, task.Items.Skip(request.Index*128).Take(128).Select(x => task.Results[x.Id]).ToArray());
+                    response = action == "manifest" ? task.Pages[request.Index] : new BatchDetails(task.Status, task.Items.Skip(request.Index*128).Take(128).Select(x => task.Results[x.Id] with {SavedPath=null}).ToArray());
                 }
                 else
                 {
@@ -209,7 +229,14 @@ public sealed class BatchTransfers
         TaskEntry task; BatchItem item; CancellationTokenSource cancellation;
         lock (gate)
         {
-            task = Find(request.Id); BatchContract.Authorize(task.Info, request.Key, peer, action);
+            task = Find(request.Id);
+            if(action=="upload" && task.Results.GetValueOrDefault(request.Entry??"")?.State=="saved")
+            {
+                BatchContract.Authorize(task.Info,request.Key,peer,"read");
+                if(peer!=task.Sender) throw new UnauthorizedAccessException();
+                context.Response.StatusCode=204; return;
+            }
+            BatchContract.Authorize(task.Info, request.Key, peer, action);
             item = task.Items.Single(x => x.Id == request.Entry);
             Protocol.Require(item.Kind == "file");
             if (action == "upload" && task.Results[item.Id].State == "saved") { context.Response.StatusCode = 204; return; }
@@ -248,7 +275,7 @@ public sealed class BatchTransfers
     }
     private void Progress(TaskEntry task, BatchItem item, long bytes)
     {
-        lock (gate) { task.Activity = Environment.TickCount64; task.Results[item.Id] = task.Results[item.Id] with { Bytes = bytes }; }
+        lock (gate) { task.Activity = clock(); task.Results[item.Id] = task.Results[item.Id] with { Bytes = bytes }; }
     }
     public static async Task<(long Bytes, string Hash)> Copy(Stream source, Stream target, long? size, CancellationTokenSource cancellation, Action<long> progress)
     {

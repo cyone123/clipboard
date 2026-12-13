@@ -52,12 +52,14 @@ class LanTransport(address: String, pin: String?, pairing: Boolean = false) : Au
     }
     internal fun <T> file(action: String, proof: JSONObject, payload: RequestBody? = null, version: Int = 1, read: (Response) -> T): T {
         check(!closer.isClosed)
-        val request = Request.Builder().url("$base/file-transfer/v$version/$action")
+        val request = Request.Builder().url("$base/file-transfer/v$version/$action").header("X-Clip-File-Versions","1,2")
         if (action == "download" || action == "upload") {
             request.header("X-Clip-Proof", java.util.Base64.getEncoder().encodeToString(proof.toString().toByteArray()))
             if (payload == null) request.get() else request.put(payload)
         } else request.post(proof.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-        val call = client.newCall(request.build())
+        val fileClient = if(version==2 && (action=="download"||action=="upload")) client.newBuilder()
+            .readTimeout(60,java.util.concurrent.TimeUnit.SECONDS).writeTimeout(60,java.util.concurrent.TimeUnit.SECONDS).build() else client
+        val call = fileClient.newCall(request.build())
         if (action == "download" || action == "upload") call.timeout().clearTimeout()
         return call.execute().use { response ->
             if (!response.isSuccessful) throw LanHttpException(response.code)

@@ -57,6 +57,20 @@ internal static class BatchTransferChecks
             using var notPaired=new DeviceIdentity(Protocol.Id(),"unpaired",ECDsa.Create(ECCurve.NamedCurves.nistP256));
             using var unpaired=new BatchConnection(notPaired,new(sender.Hello,host.Address.ToString()));
             try {await unpaired.Call<BatchStatus[]>("list",new BatchList());check(false,"unpaired");}catch(HttpRequestException e)when(e.StatusCode==HttpStatusCode.Forbidden){check(true,"v2 unpaired HTTPS denied");}
+            var collisionItems=new[]{"CON","same?","same*","CASE","case"}.Select(name=>new BatchItem(Protocol.Id(),"file",name,0)).ToArray();
+            var collisionFolder=new BatchFolder(target,collisionItems);
+            check(collisionFolder.Mapping.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count()==5&&Path.GetFileName(collisionFolder.Mapping["CON"])=="_CON","v2 platform reserved names and conversion/case collisions get distinct destinations");
+            var other=Directory.CreateDirectory(Path.Combine(root,"other","资料")).FullName;File.WriteAllText(Path.Combine(other,"a"),"other source");
+            var duplicateRoots=BatchFileSystem.Scan([Path.Combine(source,"资料"),other],default);
+            check(duplicateRoots.Errors.Length==0&&duplicateRoots.Items.Count(x=>!x.Path.Contains('/'))==2,"v2 different source roots with the same name are both retained");
+            try {
+                var link=Path.Combine(root,"link");Directory.CreateSymbolicLink(link,source);
+                var linked=BatchFileSystem.Scan([link],default);
+                check(linked.Errors.Length==1&&linked.Items.Length==0,"v2 scanner never follows directory links");
+                var refused=false;try{_ = new BatchFolder(link,collisionItems);}catch(IOException){refused=true;}
+                check(refused,"v2 destination refuses an existing directory link");
+                Directory.Delete(link);
+            }catch(UnauthorizedAccessException){Console.WriteLine("SKIP v2 link creation requires Windows symlink privilege; source and destination checks remain implemented");}
             batches.Stop();
         }
         finally { Directory.Delete(root,true); }

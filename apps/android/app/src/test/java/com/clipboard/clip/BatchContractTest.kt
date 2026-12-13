@@ -15,9 +15,10 @@ class BatchContractTest {
         val fixtures = JSONArray(java.io.File(System.getProperty("clip.protocolDir"), "fixtures/file-transfer.v2.json").readText())
         for (i in 0 until fixtures.length()) {
             val f = fixtures.getJSONObject(i); val list = f.getJSONArray("items")
-            val items = (0 until list.length()).map { BatchItem.read(list.getJSONObject(it)) }
-            assertEquals(f.getString("name"), f.getBoolean("valid"), runCatching { BatchContract.validate(items) }.isSuccess)
+            val parsed=runCatching { (0 until list.length()).map { BatchItem.read(list.getJSONObject(it)) }.also { BatchContract.validate(it) } }
+            assertEquals(f.getString("name"), f.getBoolean("valid"), parsed.isSuccess)
             if (!f.getBoolean("valid")) continue
+            val items=parsed.getOrThrow()
             assertEquals(f.getString("digest"), BatchContract.digest(items))
             val summary = BatchContract.summary("a".repeat(32), items)
             val pages = items.chunked(128).mapIndexed { index, page -> JSONObject().put("id", summary.getString("id")).put("digest", summary.getString("digest")).put("index", index).put("items", JSONArray(page.map { it.json() })) }

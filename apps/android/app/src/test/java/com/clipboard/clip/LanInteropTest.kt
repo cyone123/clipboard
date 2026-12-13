@@ -11,6 +11,7 @@ import org.robolectric.annotation.Config
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.util.Base64
+import kotlinx.coroutines.flow.first
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
 import okio.BufferedSink
@@ -108,6 +109,55 @@ class LanInteropTest {
                 }
                 assertEquals("saved",batch("finish",uploadKey()).getString("state"))
                 assertTrue(java.io.File(server.getString("batchTarget"),"Android资料/空").isDirectory)
+                val app=org.robolectric.RuntimeEnvironment.getApplication() as ClipApplication
+                kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10000) { app.service.ready.first { it } } }
+                app.lan
+                Thread.sleep(100)
+                app.lan.peers.value=listOf(peer);app.lan.enabled.value=true
+                val provider=org.robolectric.Robolectric.buildContentProvider(TreeProvider::class.java).create(android.content.pm.ProviderInfo().apply {
+                    authority="clip.batch.test";exported=true;grantUriPermissions=true;readPermission="android.permission.MANAGE_DOCUMENTS";writePermission="android.permission.MANAGE_DOCUMENTS"
+                }).get()
+                org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("clip.batch.test",provider)
+                val root=provider.root;java.io.File(root,"receive").mkdirs();java.io.File(root,"batch100").mkdirs()
+                val manager=LanBatchTransfers(app,{identity},FileTransferStorage(app),{})
+                manager.start()
+                fun waitFor(condition:()->Boolean) { repeat(600) { if(condition()) return;Thread.sleep(50) };error("v2 Android manager timeout: ${manager.rows.value.map { it.state }}") }
+                try {
+                    waitFor { manager.capabilities.value[peer.peerId()]==true && manager.rows.value.any { it.recipient==identity.deviceId && it.state=="pending" } }
+                    val receive=manager.rows.value.first { it.recipient==identity.deviceId && it.state=="pending" }
+                    val destination=android.provider.DocumentsContract.buildTreeDocumentUri("clip.batch.test","receive")
+                    kotlinx.coroutines.runBlocking { manager.decide(receive,"accept",destination) }
+                    waitFor { manager.rows.value.first { it.id==receive.id }.terminal }
+                    assertEquals("saved",manager.rows.value.first { it.id==receive.id }.state)
+                    assertEquals("Windows → Android v2 跨语言",java.io.File(root,"receive/资料/中文.txt").readText())
+                    assertTrue(java.io.File(root,"receive/资料/空").isDirectory)
+                    for(number in 0 until 100) java.io.File(root,"batch100/$number.txt").writeText("file $number")
+                    val tree100=android.provider.DocumentsContract.buildTreeDocumentUri("clip.batch.test","batch100")
+                    val scan100=manager.storage.scan(listOf(tree100),{false}) { _,_,_ -> }
+                    provider.unreadable.addAll(listOf("batch100/10.txt","batch100/70.txt"))
+                    kotlinx.coroutines.runBlocking { manager.offer(scan100,peer) }
+                    waitFor { manager.rows.value.any { it.sender==identity.deviceId && it.summary.optString("roots").contains("batch100") && it.state=="partial" } }
+                    val partial=manager.rows.value.first { it.state=="partial" }
+                    assertEquals(2,partial.results.count { it.getString("state")=="failed" })
+                    assertEquals(98,java.io.File(server.getString("batchTarget"),"batch100").listFiles()!!.size)
+                    provider.unreadable.clear()
+                    val retryScan=manager.retryScan(partial);assertEquals(2,retryScan.items.count { it.kind=="file" })
+                    kotlinx.coroutines.runBlocking { manager.offer(retryScan,peer,partial.id) }
+                    waitFor { manager.rows.value.any { it.summary.optString("retryOf")==partial.id && it.state=="saved" } }
+                    assertEquals(100,java.io.File(server.getString("batchTarget"),"batch100").listFiles()!!.size)
+                    assertFalse(java.io.File(server.getString("batchTarget"),"batch100 (1)").exists())
+                    for(number in 0 until 100) assertEquals("file $number",java.io.File(server.getString("batchTarget"),"batch100/$number.txt").readText())
+                    val stored=app.getSharedPreferences("lan-file-transfer",android.content.Context.MODE_PRIVATE)
+                    val delivered=manager.rows.value.first { it.id==receive.id }
+                    val savedFile=delivered.results.first { entry->entry.optLong("bytes")>0 }
+                    val receiptKey="v2.receipt.${delivered.id}.${savedFile.getString("id")}"
+                    stored.edit().putString(receiptKey,JSONObject().put("peer",peer.peerId()).put("request",delivered.key(savedFile.getString("id")).put("bytes",savedFile.getLong("bytes")).put("hash",savedFile.getString("hash"))).toString()).commit()
+                    waitFor { !stored.contains(receiptKey) }
+                    assertEquals(2,java.io.File(root,"receive/资料").listFiles()!!.count { it.isFile })
+                    val restored=LanBatchTransfers(app,{identity},FileTransferStorage(app),{})
+                    assertTrue(restored.rows.value.any { it.id==receive.id && it.state=="saved" && it.results.all { entry->!entry.isNull("savedPath") } })
+                } finally { manager.stop();app.lan.enabled.value=false }
+
 
             }
         }

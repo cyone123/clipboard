@@ -7,11 +7,30 @@ namespace Clip;
 
 public sealed partial class MainWindow
 {
+    private static string BatchEntryState(string? state) => state switch
+    {
+        "transferring"=>"传输中", "delivered"=>"等待保存回执", "saved"=>"已保存", "failed"=>"失败", _=>"待传输"
+    };
     private static string BatchState(string state) => state switch
     {
         "staging"=>"正在提交清单", "pending"=>"等待接受", "accepted"=>"传输中", "saved"=>"全部已保存", "partial"=>"部分失败",
         "failed"=>"传输失败", "cancelled"=>"已取消", "expired"=>"已过期", "rejected"=>"已拒绝", "interrupted"=>"进程中断", _=>state
     };
+    private async Task RetryBatch(BatchStatus row)
+    {
+        if(dialogOpen||lan is null||!lan.Enabled) return;
+        dialogOpen=true;
+        try
+        {
+            var scan=await Task.Run(()=>lan.Files.Batch.RetryScan(row));
+            var peer=lan.Files.Peers.Single(p=>p.Hello.DeviceId==row.Recipient);
+            var dialog=TransferDialog("确认重试失败项","取消");dialog.PrimaryButtonText="重新发送邀请";
+            dialog.Content=new ScrollViewer{MaxHeight=350,Content=TransferText($"发送给 {peer.Hello.Name}\n以下来源按当前位置重新检查，请确认当前内容：\n"+string.Join("\n",scan.Items.Select(i=>$"{i.Path} · {FileSize(i.Size)}")))};
+            if(await dialog.ShowAsync()==ContentDialogResult.Primary) lan.Files.Batch.Offer(scan,peer,row.Task.Id);
+        }
+        catch(Exception error) { ShowStatus(error.Message); }
+        finally { dialogOpen=false; }
+    }
     private async Task SendBatch(string[] initial)
     {
         if(dialogOpen||lan is null||!lan.Enabled) { ShowStatus("请先开启 LAN 并配对设备。"); return; }

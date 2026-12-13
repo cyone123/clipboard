@@ -36,7 +36,9 @@ public static class BatchFileSystem
             var unique = name; for (var i=1;!names.Add(unique);i++) unique = name + $" ({i})";
             Visit(root,unique);
         }
-        if (errors.Count == 0) BatchContract.Validate(items.ToArray());
+        if (errors.Count == 0)
+            try { BatchContract.Validate(items.ToArray()); }
+            catch(InvalidDataException) { errors.Add("目录层级、名称或清单大小不符合传输要求，请减少选择范围或调整来源名称。"); }
         return new(items.ToArray(),sources,errors.ToArray());
         void Visit(string path, string relative)
         {
@@ -75,6 +77,7 @@ public sealed class BatchFolder
 {
     public string DirectoryPath { get; }
     public Dictionary<string,string> Mapping { get; }
+    private readonly string temporaryNamespace=Protocol.Id();
     private readonly Action<string,string?> partial;
     private readonly Action<string,string> saved;
     public BatchFolder(string directory, BatchItem[] items, Action<string,string>? saved = null, Action<string,string?>? partial = null, Dictionary<string,string>? reuse = null)
@@ -114,7 +117,8 @@ public sealed class BatchFolder
     public IFileDestination Prepare(BatchItem item)
     {
         var path=Mapping[item.Path]; EnsureParents(path);
-        return new Destination(path,item.Id,p=>saved(item.Id,p),p=>partial(item.Id,p));
+        var temporaryId=Protocol.Hash(Protocol.Fields(temporaryNamespace,item.Id))[..32];
+        return new Destination(path,temporaryId,p=>saved(item.Id,p),p=>partial(temporaryId,p));
     }
     private sealed class Destination : IFileDestination
     {

@@ -21,6 +21,30 @@ import java.io.File
 
 @RunWith(RobolectricTestRunner::class) @Config(sdk=[34])
 class BatchStorageTest {
+    @Test fun publicationFailureAndRestartCleanOnlyUnfinishedDocuments() {
+        val context=ApplicationProvider.getApplicationContext<Context>()
+        val provider=Robolectric.buildContentProvider(TreeProvider::class.java).create(android.content.pm.ProviderInfo().apply {
+            authority="clip.batch.test";exported=true;grantUriPermissions=true
+            readPermission="android.permission.MANAGE_DOCUMENTS";writePermission="android.permission.MANAGE_DOCUMENTS"
+        }).get()
+        ShadowContentResolver.registerProviderInternal("clip.batch.test",provider)
+        File(provider.root,"target").mkdirs()
+        val storage=BatchStorage(context,FileTransferStorage(context));val tree=Docs.buildTreeDocumentUri("clip.batch.test","target")
+        val items=listOf(BatchItem("1".repeat(32),"file","saved.txt",3),BatchItem("2".repeat(32),"file","failed.txt",3),BatchItem("3".repeat(32),"file","interrupted.txt",3))
+        storage.preflight(tree,items);val folder=storage.Folder(tree,items)
+        folder.prepare(items[0]).use { it.stream.write(byteArrayOf(1,2,3));it.save(items[0]) }
+        provider.denyRename=true
+        assertTrue(runCatching { folder.prepare(items[1]).use { it.stream.write(byteArrayOf(4,5,6));it.save(items[1]) } }.isFailure)
+        provider.denyRename=false
+        val interrupted=folder.prepare(items[2]);interrupted.stream.write(byteArrayOf(7,8,9));interrupted.stream.close()
+        assertTrue(provider.root.walkTopDown().any { it.name.endsWith(".part") })
+        BatchStorage(context,FileTransferStorage(context)).recover()
+        assertArrayEquals(byteArrayOf(1,2,3),File(provider.root,"target/saved.txt").readBytes())
+        assertFalse(File(provider.root,"target/failed.txt").exists());assertFalse(File(provider.root,"target/interrupted.txt").exists())
+        assertTrue(provider.root.walkTopDown().none { it.name.endsWith(".part") })
+        assertTrue(context.getSharedPreferences("lan-file-transfer",0).all.keys.none { it.startsWith("v2.pending.") })
+        interrupted.close();provider.root.deleteRecursively()
+    }
     @Test fun providerTreeKeepsEmptyDirectoriesAndUnknownSizeFiles() {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val provider=Robolectric.buildContentProvider(TreeProvider::class.java).create(android.content.pm.ProviderInfo().apply {
@@ -60,8 +84,11 @@ class BatchStorageTest {
 class TreeProvider:DocumentsProvider() {
     lateinit var root:File
     var denyCreate=false
+    var denyRename=false
     val unreadable=mutableSetOf<String>()
-    override fun onCreate():Boolean { root=File(requireNotNull(context).cacheDir,"tree-${batchId()}").apply { mkdirs() }; return true }
+    val unknownSizes=mutableSetOf<String>()
+    companion object { var validationRoot:File?=null }
+    override fun onCreate():Boolean { root=validationRoot?:File(requireNotNull(context).cacheDir,"tree-${batchId()}").apply { mkdirs() }; return true }
     private val columns=arrayOf(Docs.Document.COLUMN_DOCUMENT_ID,Docs.Document.COLUMN_DISPLAY_NAME,Docs.Document.COLUMN_MIME_TYPE,Docs.Document.COLUMN_FLAGS,Docs.Document.COLUMN_SIZE,Docs.Document.COLUMN_LAST_MODIFIED)
     private fun file(id:String)=File(root,id)
     override fun isChildDocument(parentDocumentId:String,documentId:String)=documentId.startsWith(parentDocumentId+"/")
@@ -74,7 +101,7 @@ class TreeProvider:DocumentsProvider() {
                 Docs.Document.COLUMN_DISPLAY_NAME->f.name
                 Docs.Document.COLUMN_MIME_TYPE->if(f.isDirectory) Docs.Document.MIME_TYPE_DIR else "application/octet-stream"
                 Docs.Document.COLUMN_FLAGS->Docs.Document.FLAG_DIR_SUPPORTS_CREATE or Docs.Document.FLAG_SUPPORTS_WRITE or Docs.Document.FLAG_SUPPORTS_RENAME or Docs.Document.FLAG_SUPPORTS_DELETE
-                Docs.Document.COLUMN_SIZE->if(f.name=="unknown.bin") null else f.length()
+                Docs.Document.COLUMN_SIZE->if(f.name=="unknown.bin" || f.relativeTo(root).invariantSeparatorsPath in unknownSizes) null else f.length()
                 Docs.Document.COLUMN_LAST_MODIFIED->f.lastModified()
                 else->null
             } }.toTypedArray()) }
@@ -87,7 +114,7 @@ class TreeProvider:DocumentsProvider() {
         check(!denyCreate); val target=File(file(parentDocumentId),displayName)
         check(if(mimeType==Docs.Document.MIME_TYPE_DIR) target.mkdir() else target.createNewFile()); return target.relativeTo(root).invariantSeparatorsPath
     }
-    override fun renameDocument(documentId:String,displayName:String):String { val source=file(documentId);val target=File(source.parentFile,displayName);check(source.renameTo(target));return target.relativeTo(root).invariantSeparatorsPath }
+    override fun renameDocument(documentId:String,displayName:String):String { check(!denyRename) { "Simulated provider publication failure" };val source=file(documentId);val target=File(source.parentFile,displayName);check(source.renameTo(target));return target.relativeTo(root).invariantSeparatorsPath }
     override fun deleteDocument(documentId:String) { check(file(documentId).delete()) }
 }
 

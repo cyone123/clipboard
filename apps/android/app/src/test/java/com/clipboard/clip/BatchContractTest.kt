@@ -11,6 +11,14 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [34])
 class BatchContractTest {
+    @Test fun fullEntryBudgetAnd64BitTotals() {
+        val items=(0 until 10000).map { BatchItem(it.toString(16).padStart(32,'0'),"file","item-$it",if(it==0) (1L shl 30)+1 else 0) }
+        val summary=BatchContract.summary("b".repeat(32),items)
+        val pages=items.chunked(128).mapIndexed { index,page->JSONObject().put("id",summary.getString("id")).put("digest",summary.getString("digest")).put("index",index).put("items",JSONArray(page.map { it.json() })) }
+        assertEquals(79,pages.size);assertEquals(items,BatchContract.assemble(summary,pages));assertEquals((1L shl 30)+1,summary.getLong("knownBytes"))
+        assertTrue(runCatching { BatchContract.validate(items+BatchItem("e".repeat(32),"file","overflow",0)) }.isFailure)
+        assertTrue(runCatching { BatchContract.assemble(summary,pages.dropLast(1)) }.isFailure)
+    }
     @Test fun sharedManifests() {
         val fixtures = JSONArray(java.io.File(System.getProperty("clip.protocolDir"), "fixtures/file-transfer.v2.json").readText())
         for (i in 0 until fixtures.length()) {

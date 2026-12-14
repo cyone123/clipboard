@@ -23,7 +23,7 @@ data class AndroidBatch(val status: JSONObject, val items: List<BatchItem> = emp
     fun key(entry: String? = null) = JSONObject().put("id", id).put("digest", summary.getString("digest")).put("entry", entry ?: JSONObject.NULL)
 }
 
-class LanBatchTransfers(private val app: ClipApplication, private val identity: () -> LanSigner, fileStorage: FileTransferStorage, private val notify: (String) -> Unit) {
+class LanBatchTransfers(private val app: ClipApplication, private val identity: () -> LanSigner, fileStorage: FileTransferStorage, private val notify: (String) -> Unit, private val fileConcurrency: Int = 2) {
     private val settings = fileStorage.settings
     private val lifecycle = Any()
     val storage = BatchStorage(app, fileStorage)
@@ -102,7 +102,7 @@ class LanBatchTransfers(private val app: ClipApplication, private val identity: 
         return storage.Folder(tree,row.items,map).also { saveFolder(row,it) }
     }
     private suspend fun parallel(items:List<BatchItem>,action:(BatchItem)->Unit) {
-        items.chunked(2).forEach { group -> coroutineScope { group.map { item -> async(Dispatchers.IO) { action(item) } }.awaitAll() } }
+        items.chunked(fileConcurrency).forEach { group -> coroutineScope { group.map { item -> async(Dispatchers.IO) { action(item) } }.awaitAll() } }
     }
     private fun register(id:String,client:LanConnection):Boolean = synchronized(lifecycle) {
         if(!running || operations.containsKey(id)) false else { operations[id]=ConcurrentHashMap.newKeySet<LanConnection>().apply { add(client) }; true }

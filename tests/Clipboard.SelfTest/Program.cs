@@ -1,5 +1,11 @@
 using Clip;
 
+if(args.Length==2 && args[0]=="--batch-crash-child") { await BatchCrashChecks.Child(args[1]);return; }
+if(args.Length==2 && args[0]=="--batch-datasets") { BatchValidation.Create(args[1]);return; }
+if(args.Length==3 && args[0]=="--batch-validation") { await BatchValidation.Windows(args[1],args[2]);return; }
+if(args.Length==3 && args[0]=="--batch-validation-server") { await BatchValidation.Server(args[1],args[2]);return; }
+
+
 LanHistoryChecks.Run((value, message) => { if (!value) throw new Exception(message); Console.WriteLine("PASS " + message); });
 await WebDavChecks.Run((value,message)=>{if(!value)throw new Exception(message);Console.WriteLine("PASS "+message);});
 HistoryFilterChecks.Run((value, message) => { if (!value) throw new Exception(message); Console.WriteLine("PASS " + message); });
@@ -17,6 +23,7 @@ void Check(bool condition, string message) { if (!condition) throw new Exception
 await HistoryFilterChecks.CheckRetentionAsync(Check);
 await WindowsFileTransferChecks.Run(Check);
 await WindowsBatchChecks.Run(Check);
+await BatchCrashChecks.Run(Check);
 var a = repository.UpsertText("A", "test");
 repository.UpsertText("B", "test");
 var repeated = repository.UpsertText("A", "test");

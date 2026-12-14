@@ -20,6 +20,13 @@ try {
     if (-not $AllTests) { $tasks += @('--tests', 'com.clipboard.clip.LanInteropTest') }
     & (Join-Path $repo 'apps/android/gradlew.bat') -p (Join-Path $repo 'apps/android') @tasks --max-workers=4 --console=plain
     if ($LASTEXITCODE -ne 0) { throw 'Cross-language LAN interop failed' }
+    $report = Join-Path $repo 'apps/android/app/build/test-results/testDebugUnitTest/TEST-com.clipboard.clip.LanInteropTest.xml'
+    $result = [xml](Get-Content -LiteralPath $report -Raw)
+    if ([int]$result.testsuite.tests -lt 1 -or [int]$result.testsuite.failures -ne 0 -or
+        [int]$result.testsuite.errors -ne 0 -or [int]$result.testsuite.skipped -ne 0) { throw 'LAN interop was skipped or failed' }
+    $evidence = Join-Path $repo 'artifacts/Clip-Lan-Interop'
+    New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+    Copy-Item -LiteralPath $report -Destination (Join-Path $evidence 'LanInteropTest.xml') -Force
 } finally {
     $env:CLIP_INTEROP_FIXTURE = $oldFixture
     $env:JAVA_HOME = $oldJava; $env:ANDROID_HOME = $oldSdk; $env:GRADLE_USER_HOME = $oldGradle

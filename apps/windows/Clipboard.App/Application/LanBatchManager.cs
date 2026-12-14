@@ -7,6 +7,7 @@ namespace Clip;
 internal sealed class LanBatchManager
 {
     private readonly DeviceIdentity identity;
+    private readonly int fileConcurrency;
     private readonly HistoryRepository repository;
     private readonly ConcurrentDictionary<string,BatchStatus> incoming = new();
     private readonly ConcurrentDictionary<string,BatchItem[]> manifests = new();
@@ -28,9 +29,9 @@ internal sealed class LanBatchManager
     private CancellationToken lifetime;
     internal string LocalId => identity.Hello.DeviceId;
     internal BatchStatus[] Rows => Server.Snapshot().Concat(incoming.Values).DistinctBy(x=>x.Task.Id).OrderByDescending(x=>x.ExpiresAt).ToArray();
-    internal LanBatchManager(DeviceIdentity identity, HistoryRepository repository)
+    internal LanBatchManager(DeviceIdentity identity, HistoryRepository repository, int fileConcurrency=2)
     {
-        this.identity=identity; this.repository=repository;
+        this.identity=identity; this.repository=repository; this.fileConcurrency=fileConcurrency;
         var data=repository.GetSetting("file-transfer.v2-journal");
         if(data is not null)
         {
@@ -191,7 +192,7 @@ internal sealed class LanBatchManager
         {
             incoming[id]=await client.Call<BatchStatus>("accept",key,stop.Token); Notify();
             foreach(var item in Items(id).Where(x=>x.Kind=="directory").OrderBy(x=>x.Path.Count(c=>c=='/'))) await Receive(item,client);
-            await Parallel.ForEachAsync(Items(id).Where(x=>x.Kind=="file"),new ParallelOptions{MaxDegreeOfParallelism=2,CancellationToken=stop.Token},async (item,_)=>
+            await Parallel.ForEachAsync(Items(id).Where(x=>x.Kind=="file"),new ParallelOptions{MaxDegreeOfParallelism=fileConcurrency,CancellationToken=stop.Token},async (item,_)=>
             { using var streamClient=new BatchConnection(identity,peer); await Receive(item,streamClient); });
             try { incoming[id]=await client.Call<BatchStatus>("finish",key,stop.Token); }
             catch(HttpRequestException) { incoming[id]=row with{State=BatchContract.Aggregate(Details(id))}; }

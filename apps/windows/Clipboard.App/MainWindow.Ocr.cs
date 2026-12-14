@@ -90,6 +90,6 @@ public sealed partial class MainWindow
             SecondaryButtonText = ocr.Availability == OcrAvailability.Ready ? "重新识别" : "",
             CloseButtonText = "关闭"
         };
-        return await dialog.ShowAsync();
+        return await ShowDialogAsync(dialog);
     }
 }

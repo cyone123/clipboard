@@ -9,8 +9,7 @@ namespace Clip;
 
 public sealed partial class MainWindow
 {
-    private readonly HashSet<string> notifiedFiles = [];
-    private string? trayInvite;
+    private string? trayInvite => runtime.TrayInvite;
     private bool pickingTransferFolder;
 
     private void UpdateTransfers()
@@ -20,19 +19,13 @@ public sealed partial class MainWindow
             .Select(x => x.File.Id).Concat(lan.Files.Batch.Rows.Where(x=>x.Recipient==lan.Files.LocalId&&x.State=="pending").Select(x=>x.Task.Id)).ToArray();
         TransferIndicator.Visibility = ids.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetName(TransferButton, ids.Length == 0 ? "传输" : "传输，有待接受的文件");
-        foreach (var id in ids)
-        {
-            if (!notifiedFiles.Add(id)) continue;
-            trayInvite = id;
-            if (!App.IsSmokeTest) host.NotifyFileInvite();
-        }
-        notifiedFiles.IntersectWith(ids);
+
     }
 
     private async void SendFile_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuFlyoutItem { Tag: HistorySummary summary } || dialogOpen) return;
-
+        using var operation = TrackUiOperation();
         var item = await LoadItemAsync(summary.Id);
         if (item?.Text is not { Length: > 0 } path) { ShowStatus("该文件记录已不存在。"); return; }
         try
@@ -66,7 +59,7 @@ public sealed partial class MainWindow
             dialog.PrimaryButtonText = "发送";
             dialog.IsPrimaryButtonEnabled = choices.SelectedItem is not null;
             choices.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choices.SelectedItem is ComboBoxItem { IsEnabled: true };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary || choices.SelectedItem is not ComboBoxItem { Tag: TrustedPeer target }) return;
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary || choices.SelectedItem is not ComboBoxItem { Tag: TrustedPeer target }) return;
             files.Offer(path, source, target);
             source = null;
             ShowStatus("文件邀请已创建，可在「传输」查看。");
@@ -163,19 +156,41 @@ public sealed partial class MainWindow
                 try
                 {
                     await files.Batch.Load(batch);
-                    var content = new StackPanel { Spacing=8 };
-                    var summaryText=TransferText(""); content.Children.Add(summaryText);
-                    var itemList=new ListView{MaxHeight=230}; content.Children.Add(itemList);
+                    var content = new StackPanel { Spacing = 8, Width = 360 };
+                    var summaryText = TransferText("");
+                    // Reserve the summary space so changing file names and counters cannot resize the dialog.
+                    summaryText.Height = 80;
+                    summaryText.LineHeight = 20;
+                    summaryText.MaxLines = 4;
+                    summaryText.TextTrimming = TextTrimming.CharacterEllipsis;
+                    content.Children.Add(summaryText);
+                    var detailItems = files.Batch.Items(id);
+                    var itemsById = detailItems.ToDictionary(item => item.Id);
+                    var detailRows = detailItems.Select(item => new BatchTransferDetailRow(item)).ToArray();
+                    var itemList = new ListView
+                    {
+                        Height = 230,
+                        SelectionMode = ListViewSelectionMode.None,
+                        ItemTemplate = (DataTemplate)Root.Resources["BatchTransferDetailTemplate"],
+                        ItemContainerStyle = (Style)Root.Resources["BatchTransferDetailItemStyle"],
+                        ItemsSource = detailRows
+                    };
+                    content.Children.Add(itemList);
                     void UpdateBatchDetails()
                     {
-                        var current=files.Batch.Rows.FirstOrDefault(x=>x.Task.Id==id)??batch;
-                        var results=files.Batch.Details(id);var byId=results.ToDictionary(x=>x.Id);var itemsById=files.Batch.Items(id).ToDictionary(x=>x.Id); var currentFiles=results.Where(x=>x.State=="transferring").Select(x=>itemsById[x.Id].Path).ToArray();
-                        summaryText.Text=$"{batch.Task.Files} 文件 · {batch.Task.Directories} 目录 · {BatchState(current.State)}\n已保存 {results.Count(x=>x.State=="saved")} / {batch.Task.Count} 项 · {FileSize(results.Sum(x=>x.Bytes))}{(batch.Task.UnknownFiles>0?" + 未知总量":$" / {FileSize(batch.Task.KnownBytes)}")} · {FileSize((long)files.Batch.Speed(id))}/s\n{string.Join("、",currentFiles)}";
-                        itemList.ItemsSource=files.Batch.Items(id).Select(item=>
+                        var current = files.Batch.Rows.FirstOrDefault(row => row.Task.Id == id) ?? batch;
+                        var results = files.Batch.Details(id);
+                        var byId = results.ToDictionary(result => result.Id);
+                        var currentFiles = results.Where(result => result.State == "transferring")
+                            .Select(result => itemsById[result.Id].Path);
+                        var summary = $"{batch.Task.Files} 文件 · {batch.Task.Directories} 目录 · {BatchState(current.State)}\n已保存 {results.Count(result => result.State == "saved")} / {batch.Task.Count} 项 · {FileSize(results.Sum(result => result.Bytes))}{(batch.Task.UnknownFiles > 0 ? " + 未知总量" : $" / {FileSize(batch.Task.KnownBytes)}")} · {FileSize((long)files.Batch.Speed(id))}/s\n{string.Join("、", currentFiles)}";
+                        if (summaryText.Text != summary)
                         {
-                            var result=byId.GetValueOrDefault(item.Id);
-                            return $"{item.Path} · {BatchEntryState(result?.State)} {result?.Error} {result?.SavedPath}";
-                        }).ToArray();
+                            summaryText.Text = summary;
+                            ToolTipService.SetToolTip(summaryText, summary);
+                        }
+                        // The manifest is frozen: keep its rows and containers, updating only changed labels.
+                        foreach (var row in detailRows) row.Update(byId.GetValueOrDefault(row.Id));
                     }
                     refreshBatch=UpdateBatchDetails; UpdateBatchDetails();
                     dialog.Title=TransferText("批量传输明细"); dialog.CloseButtonText="返回";
@@ -270,6 +285,7 @@ public sealed partial class MainWindow
         async Task RunAction(Func<Task>? action, ContentDialogButtonClickEventArgs args)
         {
             if (action is null || busy) { args.Cancel = true; return; }
+            using var operation = TrackUiOperation();
             var deferral = args.GetDeferral();
             SetBusy(true);
             try
@@ -300,14 +316,14 @@ public sealed partial class MainWindow
             ShowList();
             if (selected is not null) ShowDetails(selected);
             timer.Start();
-            await dialog.ShowAsync();
+            await ShowDialogAsync(dialog);
         }
         catch (Exception ex)
         {
             Diagnostics.Log("transfer panel", ex);
             ShowStatus("无法操作文件传输，请稍后重试。");
         }
-        finally { timer.Stop(); dialogOpen = false; }
+        finally { timer.Stop(); refreshBatch = null; dialogOpen = false; }
         if(batchRetry is not null) { await RetryBatch(batchRetry); return; }
         if(composeBatch) { await SendBatch([]); return; }
         if (retry is not null) DispatcherQueue.TryEnqueue(async () => await SendFile(retry, peer));

@@ -8,7 +8,15 @@ public partial class App : Application
     internal static bool IsSettingsMemoryTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--settings-memory-test");
     internal static bool IsFileTransferTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--file-transfer-test");
     private Mutex? instance;
-    private MainWindow? window;
+    private DesktopRuntime? runtime;
+    internal static bool IsLifecycleTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--lifecycle-test");
+    private bool uiResourcesLoaded;
+    internal void EnsureUiResources()
+    {
+        if (uiResourcesLoaded) return;
+        Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+        uiResourcesLoaded = true;
+    }
     public App()
     {
         InitializeComponent();
@@ -26,14 +34,33 @@ public partial class App : Application
         {
             instance = new Mutex(true, IsSmokeTest ? $"Local\\Clip.Smoke.{Environment.ProcessId}" : "Local\\Clip.Desktop.P1", out var created);
             if (!created) { Native.SignalExisting(); Exit(); return; }
-            window = new MainWindow();
+            DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
+            var diagnosticClipboard = IsLifecycleTest ? new DesktopRuntime.DiagnosticClipboard() : null;
+            runtime = IsLifecycleTest
+                ? new DesktopRuntime(diagnosticClipboard, diagnosticClipboard, () => true, _ => Task.FromResult(diagnosticClipboard!.PasteSucceeds))
+                : new DesktopRuntime();
+            if (IsSmokeTest && Environment.GetCommandLineArgs().Contains("--lifecycle-memory-test"))
+            {
+                await UiLifetimeMemoryCheck.RunAsync(runtime.Service, () => { runtime.ShowPanel(); return runtime.Window!; },
+                    runtime.HidePanel, () => runtime.HiddenLifetime = TimeSpan.FromMilliseconds(300));
+                await runtime.QuitAsync();
+                return;
+            }
+            if (IsLifecycleTest)
+            {
+                await runtime.LifecycleCheckAsync(diagnosticClipboard!);
+                await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), "{\"passed\":true,\"checks\":[\"background and panel lifecycle\"]}");
+                await runtime.QuitAsync();
+                return;
+            }
             if (IsSmokeTest)
             {
+                var window = runtime.CreatePanel();
                 if (IsFileTransferTest)
                 {
                     await window.FileTransferCheckAsync();
                     await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"),
-                        "{\"passed\":true,\"checks\":[\"transfer and settings buttons have equal size\",\"unread dot follows pending invitations\",\"incoming invitation opens in transfer dialog\",\"back returns to transfer list\",\"accept authorizes upload\"]}");
+                        "{\"passed\":true,\"checks\":[\"transfer and settings buttons have equal size\",\"unread dot follows pending invitations\",\"incoming invitation opens in transfer dialog\",\"back returns to transfer list\",\"accept authorizes upload\",\"batch refresh preserves list and row identities\",\"batch progress preserves containers, scroll offset and layout\",\"batch row labels update in place\"]}");
                     window.Quit();
                     return;
                 }
@@ -49,7 +76,7 @@ public partial class App : Application
                 await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), "{\"passed\":true,\"checks\":[\"WinUI shell\",\"settings XAML\",\"settings lazy creation, reuse and stale-save isolation\",\"queue navigation and bindings\",\"queue collection controls\",\"automatic collection stop before paste\",\"queue collection preference binding and behavior\",\"automatic queue settings and recovery UI\",\"queue cursor and empty state\",\"history scroll after queue add\",\"queue image preview\",\"confirmation button layout\",\"theme resources\",\"native listener\",\"SQLite\"]}");
                 window.Quit();
             }
-            else window.ShowPanel();
+
         }
         catch (Exception ex)
         {

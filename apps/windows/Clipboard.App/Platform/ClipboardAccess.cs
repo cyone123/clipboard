@@ -53,7 +53,7 @@ internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Pat
         }
         finally { CloseClipboard(); }
     }
-    internal void WriteImage(byte[] png, byte[] dib, string? filePath = null)
+    public void WriteImage(byte[] png, byte[] dib, string? filePath = null)
     {
         if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
@@ -90,7 +90,7 @@ internal sealed class ClipboardAccess(nint hwnd, Func<(string? Name, string? Pat
         }
         return paths.ToArray();
     }
-    internal void WriteFiles(IReadOnlyList<string> paths)
+    public void WriteFiles(IReadOnlyList<string> paths)
     {
         var drop = DropFiles(paths);
         if (!OpenClipboard(hwnd)) throw new Win32Exception(Marshal.GetLastWin32Error());

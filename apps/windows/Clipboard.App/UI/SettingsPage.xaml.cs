@@ -25,6 +25,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
     internal bool IsActive => visit is not null;
     internal Task UsageRefresh { get; private set; } = Task.CompletedTask;
     internal WeakReference? LanControlReference => syncControl?.LanControlReference ?? (lanControl is null ? null : new(lanControl));
+    internal bool HasPendingOperation => saving || HasModalOperation || syncControl?.HasPendingOperation == true || lanControl?.HasPendingOperation == true;
     internal bool HasModalOperation => activeDialog is not null || pickerOperation is not null || pickingTransferDirectory;
 
     internal SettingsPage(HistoryService service, nint owner, Func<AppSettings, Task> save, Action close, Action modalEnded, LanManager? lan = null, WebDavManager? webdav = null, ImageOcrService? ocr = null)

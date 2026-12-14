@@ -8,7 +8,7 @@ public sealed partial class MainWindow
 {
     private readonly ObservableCollection<PasteQueueRow> queueRows = new();
     private bool queueVisible;
-    private bool queueOperation;
+    private bool queueOperation => runtime.QueueOperation || runtime.Pasting;
     private bool queueDragging;
     private long queueRevision;
     private long dragRevision;
@@ -78,11 +78,9 @@ public sealed partial class MainWindow
     }
     private async Task<bool> QueueActionAsync(Action<HistoryRepository> action)
     {
-        if (queueOperation || queueDragging || pasting || dialogOpen || quitting) return false;
-        queueOperation = true;
-        try { await service.ChangeQueueAsync(action); host.UpdateTray(); return true; }
-        catch (Exception ex) { Diagnostics.Log("queue-edit", ex); ShowPanel(); ShowStatus(ex is InvalidOperationException ? ex.Message : "队列更新失败，请重试。"); return false; }
-        finally { queueOperation = false; await RefreshAsync(preserveRows: true); }
+        var result = await runtime.ChangeQueueAsync(action);
+        await RefreshAsync(preserveRows: true);
+        return result;
     }
     private async void RowQueue_Click(object sender, RoutedEventArgs e)
     {
@@ -100,40 +98,26 @@ public sealed partial class MainWindow
     internal async void ToggleQueueCollection() => await ToggleQueueCollectionAsync();
     private async Task ToggleQueueCollectionAsync()
     {
-        if (queueOperation || pasting || queueDragging || dialogOpen || quitting) return;
-        queueOperation = true;
+        await runtime.ToggleQueueCollectionAsync();
+        await RefreshAsync();
+    }
+    internal void ShowQueue() { SetQueueVisible(true); _ = RefreshQueueAsync(); }
+    internal async Task<bool?> ConfirmQueueCollectionAsync()
+    {
+        dialogOpen = true;
         try
         {
-            var state = await Task.Run(service.Repository.GetQueueState);
-            if (state.Collecting) await service.SetQueueCollectingAsync(false);
-            else
+            var dialog = new ConfirmationDialog
             {
-                var reset = state.Count > 0 && service.Settings.QueueStartBehavior == "Replace";
-                if (state.Count > 0 && service.Settings.QueueStartBehavior == "Ask")
-                {
-                    ShowPanel(); dialogOpen = true;
-                    try
-                    {
-                        var dialog = new ConfirmationDialog
-                        {
-                            XamlRoot = Root.XamlRoot, Title = "开始队列收集",
-                            Content = "继续向当前队列添加内容，或清空当前队列后重新收集。",
-                            PrimaryButtonText = "继续收集", SecondaryButtonText = "新建队列", CloseButtonText = "取消",
-                            DefaultButton = ContentDialogButton.Primary, DestructiveButton = ContentDialogButton.Secondary
-                        };
-                        var choice = await dialog.ShowConfirmationAsync();
-                        if (choice == ContentDialogResult.None) return;
-                        reset = choice == ContentDialogResult.Secondary;
-                    }
-                    finally { dialogOpen = false; }
-                }
-                await service.SetQueueCollectingAsync(true, reset);
-                if (service.Paused) { ShowPanel(); ShowStatus("队列收集已开启，但捕获处于暂停状态。请在设置中恢复捕获。"); }
-            }
-            host.UpdateTray();
+                XamlRoot = Root.XamlRoot, Title = "开始队列收集",
+                Content = "继续向当前队列添加内容，或清空当前队列后重新收集。",
+                PrimaryButtonText = "继续收集", SecondaryButtonText = "新建队列", CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary, DestructiveButton = ContentDialogButton.Secondary
+            };
+            var choice = await ShowDialogAsync(dialog, confirmation: true);
+            return choice == ContentDialogResult.None ? null : choice == ContentDialogResult.Secondary;
         }
-        catch (Exception ex) { Diagnostics.Log("queue-collection", ex); ShowPanel(); ShowStatus("无法切换队列收集状态，请重试。"); }
-        finally { queueOperation = false; await RefreshAsync(); }
+        finally { dialogOpen = false; }
     }
     private async void ClearQueue_Click(object sender, RoutedEventArgs e)
     {
@@ -147,7 +131,7 @@ public sealed partial class MainWindow
                 PrimaryButtonText = "清空", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
                 DestructiveButton = ContentDialogButton.Primary
             };
-            if (await dialog.ShowConfirmationAsync() != ContentDialogResult.Primary) return;
+            if (await ShowDialogAsync(dialog, confirmation: true) != ContentDialogResult.Primary) return;
         }
         finally { dialogOpen = false; }
         await QueueActionAsync(r => r.ClearQueue());
@@ -184,40 +168,8 @@ public sealed partial class MainWindow
     internal async void PasteQueueNext() => await PasteQueueNextAsync();
     private async Task PasteQueueNextAsync()
     {
-        if (pasting || queueOperation || queueDragging || dialogOpen || quitting || settingsPage is not null) return;
-        pasting = true;
-        QueuePasteLease? lease = null;
-        var triggered = false;
-        try
-        {
-            lease = await service.BeginQueuePasteAsync();
-            host.UpdateTray();
-            if (lease is null)
-            {
-                ShowPanel(); SetQueueVisible(true);
-                var state = await Task.Run(service.Repository.GetQueueState);
-                ShowStatus(state.Count == 0 ? "队列为空，请复制内容或从历史记录添加。" : "队列已完成，可回退后重新粘贴。");
-                return;
-            }
-            var target = host.Target;
-            await WriteItemAsync(lease.Item);
-            HidePanel();
-            if (!host.RestoreTarget())
-            { ShowPanel(); ShowStatus("内容已复制；无法恢复目标窗口。游标未推进，请手动粘贴或重试。"); return; }
-            await Task.Delay(80);
-            triggered = await Native.RequestPasteAsync(target);
-            if (!triggered)
-            { ShowPanel(); ShowStatus("内容已复制；未能请求粘贴。游标未推进，请手动粘贴或重试。"); }
-            else Notice.IsOpen = false;
-        }
-        catch (Exception ex) { Diagnostics.Log("queue-paste", ex); ShowPanel(); ShowStatus("队列粘贴失败，游标未推进。请检查内容后重试。"); }
-        finally
-        {
-            try { if (lease is not null) await service.FinishQueuePasteAsync(lease, triggered); }
-            catch (Exception ex) { Diagnostics.Log("queue-cursor", ex); ShowPanel(); ShowStatus("队列进度保存失败。请重新启动应用并确认游标后重试。"); }
-            pasting = false;
-            await RefreshAsync();
-        }
+        await runtime.PasteQueueNextAsync();
+        await RefreshAsync();
     }
 
     private async Task CheckQueueLifecycleAsync()

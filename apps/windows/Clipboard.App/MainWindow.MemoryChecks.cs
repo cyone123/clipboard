@@ -5,6 +5,69 @@ namespace Clip;
 
 public sealed partial class MainWindow
 {
+    internal async Task WaitForPanelReadyAsync()
+    {
+        await RefreshAsync();
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            Root.UpdateLayout();
+            complete.SetResult();
+        });
+        await complete.Task;
+    }
+
+    internal async Task<WeakReference[]> ExerciseLifecycleUiAsync()
+    {
+        OpenSettings();
+        await settingsPage!.UsageRefresh;
+        var references = new List<WeakReference> { new(settingsPage) };
+        if (settingsPage.LanControlReference is { } control) references.Add(control);
+        CloseSettings(restoreFocus: false);
+        return references.ToArray();
+    }
+
+    internal async Task CheckDeferredDialogReleaseAsync()
+    {
+        var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "Lifecycle operation", CloseButtonText = "关闭"
+        };
+        dialogOpen = true;
+        var operation = ShowDialogAsync(dialog);
+        try
+        {
+            await Task.Delay(100);
+            HidePanel();
+            await Task.Delay(runtime.HiddenLifetime + TimeSpan.FromMilliseconds(500));
+            if (!ReferenceEquals(runtime.Window, this)) throw new InvalidOperationException("Pending dialog lost its window");
+        }
+        finally { dialog.Hide(); await operation; dialogOpen = false; }
+    }
+
+    internal async Task CheckDeferredSaveReleaseAsync()
+    {
+        using var gate = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var command = service.ChangeQueueAsync(_ => { entered.SetResult(); gate.Wait(); });
+        await entered.Task;
+        Task? save = null;
+        try
+        {
+            OpenSettings();
+            save = settingsPage!.SaveAppearanceForCheckAsync("Dark", effects: false);
+            HidePanel();
+            await Task.Delay(runtime.HiddenLifetime + TimeSpan.FromMilliseconds(500));
+            if (!ReferenceEquals(runtime.Window, this)) throw new InvalidOperationException("Pending save lost its window");
+        }
+        finally
+        {
+            gate.Set();
+            await command;
+            if (save is not null) await save;
+        }
+    }
+
     // Opt-in isolated diagnostic: --smoke-test --settings-memory-test. Never run
     // collections in the normal application; here they distinguish retained pages
     // from garbage that simply has not been collected yet.

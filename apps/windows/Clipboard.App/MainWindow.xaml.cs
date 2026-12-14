@@ -12,8 +12,9 @@ namespace Clip;
 
 public sealed partial class MainWindow : Window
 {
+    private readonly DesktopRuntime runtime;
     private readonly Native host;
-    private readonly ClipboardAccess clipboard;
+    private readonly IClipboardWriter clipboard;
     private readonly HistoryService service;
     private readonly LanManager? lan;
     private readonly WebDavManager? webdav;
@@ -33,66 +34,73 @@ public sealed partial class MainWindow : Window
     private bool quitting;
     private bool panelHidden;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer idleReleaseTimer;
-    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer historyCleanupTimer;
+    internal bool CommandsBlocked => dialogOpen || queueDragging || pasting || quitting;
+    internal bool SettingsOpen => settingsPage is not null;
+    internal bool HasPendingOperation => uiOperations > 0 || CommandsBlockedWithoutClosing || cachedSettingsPage?.HasPendingOperation == true;
+    private int uiOperations;
+    private sealed class UiOperation : IDisposable
+    {
+        private readonly MainWindow window;
+        internal UiOperation(MainWindow window) { this.window = window; window.uiOperations++; }
+        public void Dispose() { window.uiOperations--; _ = window.runtime.ReleasePanelIfDueAsync(); }
+    }
+    private IDisposable TrackUiOperation() => new UiOperation(this);
+    private bool CommandsBlockedWithoutClosing => dialogOpen || queueDragging || pasting || pickingTransferFolder;
+
     internal bool CapturePaused => service?.Paused ?? false;
 
-    public MainWindow()
+    internal MainWindow(DesktopRuntime runtime)
     {
+        this.runtime = runtime;
+        host = runtime.Host;
+        clipboard = runtime.Clipboard;
+        service = runtime.Service;
+        lan = runtime.Lan;
+        webdav = runtime.WebDav;
         InitializeComponent();
         idleReleaseTimer = DispatcherQueue.CreateTimer();
         idleReleaseTimer.Interval = TimeSpan.FromSeconds(15);
         idleReleaseTimer.IsRepeating = false;
-        idleReleaseTimer.Tick += (_, _) => ReleaseHiddenRows();
+        idleReleaseTimer.Tick += IdleRelease_Tick;
         Title = "Clip";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         AppWindow.Resize(new SizeInt32(480, 680));
         AppWindow.IsShownInSwitchers = false;
         if (AppWindow.Presenter is OverlappedPresenter presenter) { presenter.IsMinimizable = false; presenter.IsMaximizable = false; }
-        host = new Native(this);
+        host.AttachPanel(WinRT.Interop.WindowNative.GetWindowHandle(this));
         AppWindow.Resize(new SizeInt32((int)(480 * host.Scale), (int)(680 * host.Scale)));
-        host.RememberTarget();
-        clipboard = new ClipboardAccess(host.Hwnd, Native.ClipboardSource);
-        service = new HistoryService(clipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest);
         ocr = new ImageOcrService(new OcrModelStore(Path.Combine(HistoryRepository.DataDirectory, "ocr", "ppocr-v5-rapidocr-3.10.0"), OcrHttp), service.Images);
         ocr.SetEnabled(service.Settings.OcrEnabled);
-        historyCleanupTimer = DispatcherQueue.CreateTimer();
-        historyCleanupTimer.Interval = TimeSpan.FromMinutes(15);
-        historyCleanupTimer.Tick += async (_, _) =>
-        {
-            if (quitting || service.Settings.HistoryRetentionDays == 0) return;
-            try { await service.CleanExpiredHistoryAsync(); }
-            catch (Exception ex) { Diagnostics.Log("history-retention", ex); }
-        };
-        historyCleanupTimer.Start();
-        if (!App.IsSmokeTest || App.IsSettingsMemoryTest || App.IsFileTransferTest) try { lan = new LanManager(service, isolated: App.IsFileTransferTest); lan.WriteRequested = WriteLanClipboardAsync; webdav=new WebDavManager(service,lan); service.LanDiagnostic = ()=>"LAN: "+lan.DiagnosticsJson()+"\nWebDAV: "+webdav.Diagnostics(); }
-        catch { ShowStatus("LAN 身份初始化失败，本地功能可继续使用。"); }
-        if (lan is not null) lan.Files.Changed += () => DispatcherQueue.TryEnqueue(UpdateTransfers);
         thumbnails = new ThumbnailPresenter((hash, bytes) => Task.Run(() => service.EnsureDisplayImageAsync(hash, bytes)));
-        var configuredHotkeyAvailable = host.ConfigureHotkeys(service.Settings);
-        ApplyAppearance(); UpdateCaptureStatus();
-        host.ClipboardChanged += async () => await service.CaptureAsync();
-        service.Changed += () => DispatcherQueue.TryEnqueue(async () => { if (quitting) return; host.UpdateTray(); if (AppWindow.IsVisible) await RefreshAsync(preserveRows: true); });
-        service.Status += text => DispatcherQueue.TryEnqueue(() => ShowStatus(text));
-        host.AppearanceChanged += () => DispatcherQueue.TryEnqueue(ApplyAppearance);
+        ApplyAppearance();
+        runtime.Changed += RuntimeChanged;
+        runtime.TransfersChanged += UpdateTransfers;
+        runtime.StatusChanged += ShowStatus;
+        host.AppearanceChanged += AppearanceChanged;
+        UpdateTransfers();
         Root.Loaded += Root_Loaded;
         HistoryList.ItemsSource = rows;
         HistoryList.AddHandler(UIElement.TappedEvent, new TappedEventHandler(HistoryList_Tapped), handledEventsToo: true);
         QueueList.ItemsSource = queueRows;
         RestoreBounds();
-        AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
-        Activated += (_, e) =>
-        {
-            if (e.WindowActivationState != WindowActivationState.Deactivated) return;
-            // Let foreground activation settle; in-window dialogs/flyouts keep the panel open.
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                DismissIfInactive();
-            });
-        };
+        AppWindow.Closing += Panel_Closing;
+        Activated += Panel_Activated;
         ready = true;
         _ = RefreshAsync();
-        if (!configuredHotkeyAvailable) ShowStatus("部分快捷键冲突或重复，请在设置中更换。当前可用状态：" + host.HotkeyStatus);
+        if (runtime.Status is { } status) ShowStatus(status);
+    }
+    private void IdleRelease_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => ReleaseHiddenRows();
+    private void Panel_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (quitting) return;
+        args.Cancel = true;
+        HidePanel();
+    }
+    private void Panel_Activated(object sender, WindowActivatedEventArgs args)
+    {
+        if (!quitting && args.WindowActivationState == WindowActivationState.Deactivated)
+            DispatcherQueue.TryEnqueue(DismissIfInactive);
     }
     private HistorySummary? Selected => HistoryList.SelectedItems.Count == 1 ? (HistoryList.SelectedItems[0] as HistoryRow)?.Item : null;
     private HistorySummary[] SelectedItems => rows.Where(r => HistoryList.SelectedItems.Contains(r)).Select(r => r.Item).ToArray();
@@ -199,7 +207,9 @@ public sealed partial class MainWindow : Window
     private async void Recent_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
     internal void ShowPanel()
     {
+        if (quitting || runtime.Quitting) return;
         host.RememberTarget();
+        runtime.PanelShown();
         idleReleaseTimer.Stop();
         panelHidden = false;
         ClampBounds();
@@ -211,15 +221,16 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
     }
     internal void Toggle() { if (AppWindow.IsVisible && host.IsPanelForeground) HidePanel(); else ShowPanel(); }
-    private void HidePanel()
+    internal void HidePanel()
     {
         if (!AppWindow.IsVisible) return;
         SaveBounds(); AppWindow.Hide(); host.ReleaseTopmost();
         panelHidden = true;
-        CloseSettings(restoreFocus: false);
+        if (cachedSettingsPage?.HasPendingOperation != true) CloseSettings(restoreFocus: false);
         thumbnails.Reset(clearCache: false);
         ++searchVersion; // Discard both pending queries and search debounce callbacks.
         idleReleaseTimer.Start();
+        runtime.PanelHidden();
     }
     private void ReleaseHiddenRows()
     {
@@ -237,9 +248,15 @@ public sealed partial class MainWindow : Window
     private void Root_Loaded(object sender, RoutedEventArgs e)
     {
         Root.Loaded -= Root_Loaded;
-        Root.XamlRoot.Changed += (_, _) => RefreshRealizedThumbnails();
+        Root.XamlRoot.Changed += XamlRoot_Changed;
         RefreshRealizedThumbnails();
     }
+    private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args) => RefreshRealizedThumbnails();
+    private async void RuntimeChanged()
+    {
+        if (!quitting && AppWindow.IsVisible) await RefreshAsync(preserveRows: true);
+    }
+    private void AppearanceChanged() => DispatcherQueue.TryEnqueue(() => { if (!quitting) ApplyAppearance(); });
     private void Thumbnail_Unloaded(object sender, RoutedEventArgs e) => thumbnails?.Hide((Image)sender);
     private void Thumbnail_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs e)
     {
@@ -394,7 +411,7 @@ public sealed partial class MainWindow : Window
     private async Task PasteAsync(HistorySummary? item = null)
     {
         item ??= Selected;
-        if (item is null || pasting || dialogOpen) return;
+        if (item is null || pasting || runtime.Pasting || dialogOpen) return;
         pasting = true;
         try
         {
@@ -402,7 +419,7 @@ public sealed partial class MainWindow : Window
             HidePanel();
             if (!host.RestoreTarget()) { ShowPanel(); ShowStatus("内容已复制；无法恢复目标窗口，请手动 Ctrl+V 粘贴。"); return; }
             await Task.Delay(80);
-            if (!await Native.RequestPasteAsync(host.Target)) { ShowPanel(); ShowStatus("内容已复制；未能请求粘贴，请手动 Ctrl+V。"); }
+            if (!runtime.Quitting && !await Native.RequestPasteAsync(host.Target)) { ShowPanel(); ShowStatus("内容已复制；未能请求粘贴，请手动 Ctrl+V。"); }
             else { Notice.IsOpen = false; }
         }
         catch (Exception ex) { Diagnostics.Log("paste", ex); ShowStatus("写入剪贴板失败，请稍后重试。"); }
@@ -443,36 +460,14 @@ public sealed partial class MainWindow : Window
         await WriteItemAsync(item);
         return true;
     }
-    private async Task WriteItemAsync(HistoryItem item, Func<bool>? allowed = null)
-    {
-        if (item.Kind == "image")
-        {
-            var data = await Task.Run(() => service.PrepareClipboardImageAsync(item));
-            if (allowed?.Invoke() != false) clipboard.WriteImage(data.Png, data.Dib, data.FilePath);
-        }
-        else if (allowed?.Invoke() != false) clipboard.WriteText(item.Text ?? "");
-    }
-    private Task WriteLanClipboardAsync(Clip.Lan.Change asset, Func<bool> allowed)
-    {
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!DispatcherQueue.TryEnqueue(async () =>
-        {
-            try
-            {
-                if (!allowed()) { done.SetResult(); return; }
-                var item = await Task.Run(() => service.Repository.ActiveLanItem(asset.ContentId));
-                if (item is null) throw new InvalidOperationException("Realtime content unavailable");
-                await WriteItemAsync(item, allowed);
-                done.SetResult();
-            }
-            catch (Exception error) { done.SetException(error); }
-        })) done.SetException(new InvalidOperationException("UI dispatcher unavailable"));
-        return done.Task;
-    }
+    private Task WriteItemAsync(HistoryItem item, Func<bool>? allowed = null) => runtime.WriteItemAsync(item, allowed);
     private async void RowCopy_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not HistorySummary item) return;
-        try { if (await WriteAsync(item)) ShowStatus("已复制到系统剪贴板。"); } catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
+        uiOperations++;
+        try { if (await WriteAsync(item)) ShowStatus("已复制到系统剪贴板。"); }
+        catch (Exception ex) { Diagnostics.Log("copy", ex); ShowStatus("剪贴板暂时不可写，请重试。"); }
+        finally { uiOperations--; }
     }
     private async void RowPreview_Click(object sender, RoutedEventArgs e)
     {
@@ -500,7 +495,7 @@ public sealed partial class MainWindow : Window
             }
             else preview = CreateTextPreview(item.Text ?? item.Detail);
             dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = item.Kind == "image" ? item.Detail : "内容预览", Content = new ScrollViewer { Content = preview }, CloseButtonText = "关闭" };
-            await dialog.ShowAsync();
+            await ShowDialogAsync(dialog);
         }
         catch (Exception ex) { Diagnostics.Log("preview", ex); ShowStatus("内容预览失败，原记录已保留。"); }
         finally
@@ -530,17 +525,13 @@ public sealed partial class MainWindow : Window
                 throw new InvalidOperationException($"Multiline preview lost text: expected {text.Length} characters, got {preview.Text.Length}");
         }
     }
-    internal async void ToggleCapture()
-    {
-        try { await service.SaveSettingsAsync(service.Settings with { Paused = !service.Paused }); UpdateCaptureStatus(); }
-        catch (Exception ex) { Diagnostics.Log("pause", ex); ShowStatus("暂停状态保存失败，请重试。"); }
-    }
+    internal void ToggleCapture() => runtime.ToggleCapture();
     private void UpdateCaptureStatus()
     {
         host.UpdateTray();
         _ = RefreshAsync();
     }
-    private void ShowStatus(string text) { Notice.Message = text; Notice.IsOpen = true; }
+    private void ShowStatus(string text) { if (quitting) return; Notice.Message = text; Notice.IsOpen = true; }
     private void ApplyAppearance()
     {
         var settings = service.Settings;
@@ -557,7 +548,7 @@ public sealed partial class MainWindow : Window
     }
     internal void Settings_Click(object sender, RoutedEventArgs e)
     {
-        if (quitting || dialogOpen || pasting) return;
+        if (quitting || dialogOpen || pasting || runtime.Pasting) return;
         if (!AppWindow.IsVisible) ShowPanel();
         OpenSettings();
     }
@@ -576,6 +567,7 @@ public sealed partial class MainWindow : Window
         var oldSettings = service.Settings;
         if (!host.ConfigureHotkeys(settings)) throw new HotkeyConflictException();
         try { await service.SaveSettingsAsync(settings); } catch { host.ConfigureHotkeys(oldSettings); throw; }
+        if (runtime.Quitting) return;
         ocr.SetEnabled(service.Settings.OcrEnabled);
         ApplyAppearance(); UpdateCaptureStatus();
     }
@@ -606,8 +598,10 @@ public sealed partial class MainWindow : Window
     private async Task FavoriteAsync(HistorySummary[] items)
     {
         if (items.Length == 0) return;
+        uiOperations++;
         try { await service.MutateAsync(r => r.SetFavorite(items.Select(i => i.Id), !items.All(i => i.Favorite))); }
         catch (Exception ex) { Diagnostics.Log("favorite", ex); ShowStatus("收藏更新失败，请重试。"); }
+        finally { uiOperations--; }
     }
     private async void RowDelete_Click(object sender, RoutedEventArgs e)
     {
@@ -625,24 +619,57 @@ public sealed partial class MainWindow : Window
                 PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
                 DestructiveButton = ContentDialogButton.Primary
             };
-            if (await dialog.ShowConfirmationAsync() == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
+            if (await ShowDialogAsync(dialog, confirmation: true) == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
         }
         catch (Exception ex) { Diagnostics.Log("delete", ex); ShowStatus("删除失败，请重试。"); }
         finally { dialogOpen = false; }
     }
-    internal async void Quit()
+    private readonly HashSet<ContentDialog> activeDialogs = [];
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog, bool confirmation = false)
     {
-        if (quitting) return; quitting = true;
+        if (runtime.Quitting) return ContentDialogResult.None;
+        activeDialogs.Add(dialog);
+        try { return confirmation ? await ((ConfirmationDialog)dialog).ShowConfirmationAsync() : await dialog.ShowAsync(); }
+        finally { activeDialogs.Remove(dialog); }
+    }
+    internal void Quit() => runtime.Quit();
+    internal void PrepareForExit()
+    {
+        ocr.SetEnabled(false);
+        foreach (var dialog in activeDialogs.ToArray()) dialog.Hide();
+        CloseSettings(restoreFocus: false);
+    }
+    internal async Task DestroyAsync()
+    {
+        quitting = true;
+        ready = false;
+        ++searchVersion; ++queueRefreshVersion;
+        idleReleaseTimer.Stop();
+        idleReleaseTimer.Tick -= IdleRelease_Tick;
+        AppWindow.Closing -= Panel_Closing;
+        Activated -= Panel_Activated;
+        Root.Loaded -= Root_Loaded;
+        HistoryList.RemoveHandler(UIElement.TappedEvent, new TappedEventHandler(HistoryList_Tapped));
+        runtime.Changed -= RuntimeChanged;
+        runtime.TransfersChanged -= UpdateTransfers;
+        runtime.StatusChanged -= ShowStatus;
+        host.AppearanceChanged -= AppearanceChanged;
+        if (Root.XamlRoot is { } root) root.Changed -= XamlRoot_Changed;
         CloseSettings(restoreFocus: false);
         DisposeSettingsCache();
-        idleReleaseTimer.Stop(); historyCleanupTimer.Stop(); ++searchVersion;
         thumbnails.Reset(clearCache: true);
-        SaveBounds(); host.Dispose();
+        rows.Clear(); queueRows.Clear();
+        HistoryList.ItemsSource = null; QueueList.ItemsSource = null;
+        SaveBounds();
         await ocr.DisposeAsync();
-        if (webdav is not null) await webdav.DisposeAsync();
-        if (lan is not null) await lan.DisposeAsync();
-        await service.DrainAsync();
-        Application.Current.Exit();
+        await thumbnails.Completion;
+        SystemBackdrop = null;
+        // WinUI retains native caption rendering resources across Close unless reset.
+        // https://github.com/microsoft/microsoft-ui-xaml/issues/12210
+        AppWindow.TitleBar.ResetToDefault();
+        host.DetachPanel();
+        Content = null;
+        Close();
     }
     internal async Task SmokeCheckAsync()
     {

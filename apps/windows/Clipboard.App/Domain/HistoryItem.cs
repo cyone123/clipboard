@@ -40,5 +40,10 @@ internal interface IClipboardCapture
     int MaxImageBytes { get; set; }
     ClipboardPayload? Read(int maxPayloadBytes, bool captureFiles = false);
 }
-internal interface IClipboardWriter { void WriteText(string text); }
+internal interface IClipboardWriter
+{
+    void WriteText(string text);
+    void WriteImage(byte[] png, byte[] dib, string? filePath = null);
+    void WriteFiles(IReadOnlyList<string> paths);
+}
 internal sealed record ClipboardPayload(uint Sequence, string? Text, byte[]? Image = null, string? Format = null, string? SourceName = null, string? SourcePath = null, string? CollectionSession = null, long CopiedAtMilliseconds = 0, string[]? FilePaths = null);

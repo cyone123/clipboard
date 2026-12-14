@@ -7,10 +7,6 @@ namespace Clip;
 
 public sealed partial class MainWindow
 {
-    private static string BatchEntryState(string? state) => state switch
-    {
-        "transferring"=>"传输中", "delivered"=>"等待保存回执", "saved"=>"已保存", "failed"=>"失败", _=>"待传输"
-    };
     private static string BatchState(string state) => state switch
     {
         "staging"=>"正在提交清单", "pending"=>"等待接受", "accepted"=>"传输中", "saved"=>"全部已保存", "partial"=>"部分失败",
@@ -26,7 +22,7 @@ public sealed partial class MainWindow
             var peer=lan.Files.Peers.Single(p=>p.Hello.DeviceId==row.Recipient);
             var dialog=TransferDialog("确认重试失败项","取消");dialog.PrimaryButtonText="重新发送邀请";
             dialog.Content=new ScrollViewer{MaxHeight=350,Content=TransferText($"发送给 {peer.Hello.Name}\n以下来源按当前位置重新检查，请确认当前内容：\n"+string.Join("\n",scan.Items.Select(i=>$"{i.Path} · {FileSize(i.Size)}")))};
-            if(await dialog.ShowAsync()==ContentDialogResult.Primary) lan.Files.Batch.Offer(scan,peer,row.Task.Id);
+            if(await ShowDialogAsync(dialog)==ContentDialogResult.Primary) lan.Files.Batch.Offer(scan,peer,row.Task.Id);
         }
         catch(Exception error) { ShowStatus(error.Message); }
         finally { dialogOpen=false; }
@@ -53,13 +49,15 @@ public sealed partial class MainWindow
         }
         addFiles.Click+=async (_,_)=>
         {
+            using var operation=TrackUiOperation();
             var picker=new FileOpenPicker(); picker.FileTypeFilter.Add("*"); WinRT.Interop.InitializeWithWindow.Initialize(picker,host.Hwnd);
             foreach(var file in await picker.PickMultipleFilesAsync()) if(!paths.Contains(file.Path)) paths.Add(file.Path);
             Reset();
         };
-        addFolder.Click+=async (_,_)=>{if(await PickTransferFolder(host.Hwnd) is {} path) { if(!paths.Contains(path)) paths.Add(path); Reset(); }};
+        addFolder.Click+=async (_,_)=>{using var operation=TrackUiOperation(); if(await PickTransferFolder(host.Hwnd) is {} path) { if(!paths.Contains(path)) paths.Add(path); Reset(); }};
         scanButton.Click+=async (_,_)=>
         {
+            using var operation=TrackUiOperation();
             addFiles.IsEnabled=addFolder.IsEnabled=scanButton.IsEnabled=false; selection.IsHitTestVisible=false;
             try
             {
@@ -86,7 +84,7 @@ public sealed partial class MainWindow
             }
             catch(Exception ex) { progress.Text=ex.Message; args.Cancel=true; }
         };
-        try { await dialog.ShowAsync(); }
+        try { await ShowDialogAsync(dialog); }
         finally { stop.Cancel(); dialogOpen=false; }
         if(v1 is not null) await SendFile(v1,chosen!.Hello.DeviceId);
     }

@@ -43,6 +43,8 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
     private string? clientCode, uiProblem;
     private bool clientConfirmed, disposed, busy;
     private bool refreshing;
+    private int operations;
+    internal bool HasPendingOperation => operations > 0;
     internal bool IsActive => visit is not null;
     internal bool RefreshTimerRunning => timer.IsRunning;
     private string deviceKey = "", foundKey = "";
@@ -196,6 +198,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
             uiProblem = null;
             if (exclusive) busy = true;
             Refresh();
+            operations++;
             try { await action(); }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -205,6 +208,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
             }
             finally
             {
+                operations--;
                 if (exclusive) busy = false;
                 if (!disposed) { button.IsEnabled = true; if (IsActive) Refresh(); }
             }

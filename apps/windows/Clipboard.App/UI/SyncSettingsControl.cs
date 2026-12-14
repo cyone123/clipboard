@@ -36,6 +36,8 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer timer;
     private string? localError;
     private bool refreshing, disposed, active;
+    private int operations;
+    internal bool HasPendingOperation => operations > 0 || lanPanel.HasPendingOperation;
 
     internal WeakReference LanControlReference => new(lanPanel);
 
@@ -93,6 +95,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
             if (!ValidateInputs(requirePasswordWhenUnconfigured: true)) { Refresh(); return; }
             probe.IsEnabled = false;
             save.IsEnabled = false;
+            operations++;
             try
             {
                 await dav.Probe(endpoint.Text, directory.Text, user.Text, password.Password);
@@ -103,6 +106,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
             }
             finally
             {
+                operations--;
                 if (!disposed) { probe.IsEnabled = true; save.IsEnabled = true; Refresh(); }
             }
         };
@@ -115,6 +119,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
             save.IsEnabled = false;
             probe.IsEnabled = false;
             channel.IsEnabled = false;
+            operations++;
             try
             {
                 var target = WebDavManager.ComposeRoot(endpoint.Text, directory.Text);
@@ -142,6 +147,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
             }
             finally
             {
+                operations--;
                 if (!disposed) { save.IsEnabled = true; probe.IsEnabled = true; channel.IsEnabled = true; Refresh(); }
             }
         };
@@ -151,10 +157,11 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
         actionRow.Children.Add(save);
         cloud.Children.Add(actionRow);
 
-        sync.Click += async (_, _) =>
+        sync.Click += (_, _) =>
         {
+            if (disposed) return;
             if (dav.Running) dav.Cancel();
-            else await dav.Sync();
+            else _ = dav.Sync(); // The manager owns this job and reports completion through Changed.
             Refresh();
         };
         cloud.Children.Add(sync);
@@ -171,6 +178,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
             if (refreshing || disposed || channel.SelectedIndex < 0) return;
             channel.IsEnabled = false;
             localError = null;
+            operations++;
             try
             {
                 var next = (SyncChannel)channel.SelectedIndex;
@@ -196,6 +204,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
             }
             finally
             {
+                operations--;
                 if (!disposed) { channel.IsEnabled = true; Refresh(); }
             }
         };

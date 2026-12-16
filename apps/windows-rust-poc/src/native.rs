@@ -25,6 +25,9 @@ fn send(command: Command) {
 unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                send(Command::Appearance)
+            }
             WM_HOTKEY => send(Command::Toggle),
             TRAY if lp as u32 == WM_LBUTTONUP => send(Command::Toggle),
             TRAY if lp as u32 == WM_RBUTTONUP => {

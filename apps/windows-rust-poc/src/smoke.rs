@@ -1,8 +1,14 @@
-use crate::{Command, native, store::Store};
+use crate::{
+    Command,
+    appearance::{Material, Options, Palette},
+    native,
+    store::Store,
+};
 use async_channel::Sender;
 use gpui_kit::{App, WindowId};
 use windows_sys::Win32::{
     Foundation::HWND,
+    Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DwmGetWindowAttribute},
     UI::WindowsAndMessaging::{IsWindow, IsWindowVisible},
 };
 
@@ -28,6 +34,35 @@ impl Smoke {
             let identity = (id.window_id(), hwnd);
             match self.step {
                 0 => {
+                    id.update(cx, |_, window, cx| {
+                        for (i, expected) in Material::ALL.into_iter().enumerate() {
+                            let p = Palette::apply(
+                                Options {
+                                    material: i,
+                                    theme: 1 + i % 2,
+                                    motion: 2,
+                                },
+                                window,
+                                cx,
+                            );
+                            assert!(cx.reduce_motion());
+                            let mut actual = 0u32;
+                            let result = unsafe {
+                                DwmGetWindowAttribute(
+                                    hwnd,
+                                    DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                                    (&mut actual as *mut u32).cast(),
+                                    4,
+                                )
+                            };
+                            if result >= 0 {
+                                assert_eq!(actual, p.actual as u32);
+                            }
+                            eprintln!("Backdrop {expected:?} -> {:?} (DWM {actual})", p.actual);
+                        }
+                        Palette::apply(Options::default(), window, cx);
+                    })
+                    .unwrap();
                     self.initial = Some(identity);
                     tray.simulate_toggle(true);
                 }

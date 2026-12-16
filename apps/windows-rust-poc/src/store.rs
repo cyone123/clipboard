@@ -8,9 +8,10 @@ pub enum Filter {
     #[default]
     History,
     Favorites,
-    Images,
+    Queue,
 }
 
+#[derive(Clone)]
 pub struct Item {
     pub id: i64,
     pub title: String,
@@ -47,6 +48,7 @@ impl Store {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS history(
             id INTEGER PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL,
             picture INTEGER, favorite INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS dismissed(id INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY, enabled INTEGER NOT NULL);")?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM history)", [], |r| {
             r.get::<_, bool>(0)
@@ -74,18 +76,28 @@ impl Store {
     }
 
     // Keep only keys in the list. Read the visible records through a cached statement.
-    pub fn search(&self, filter: Filter, query: &str) -> Result<Vec<i64>> {
+    pub fn search(
+        &self,
+        filter: Filter,
+        query: &str,
+        kind: usize,
+        hide_stars: bool,
+        days: usize,
+    ) -> Result<Vec<i64>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT id FROM history
-            WHERE (?1=0 OR favorite) AND (?2=0 OR picture IS NOT NULL)
+            WHERE id NOT IN (SELECT id FROM dismissed) AND (?1=0 OR favorite) AND (?2=0 OR (?2=1 AND picture IS NULL) OR (?2=2 AND picture IS NOT NULL))
+            AND (?4=0 OR NOT favorite) AND (?5=0 OR id>5000-480*?5)
             AND (?3='' OR instr(lower(title),?3)>0 OR instr(lower(source),?3)>0)
             ORDER BY id DESC",
         )?;
         stmt.query_map(
             params![
                 filter == Filter::Favorites,
-                filter == Filter::Images,
-                query.trim().to_lowercase()
+                kind,
+                query.trim().to_lowercase(),
+                hide_stars,
+                days
             ],
             |r| r.get(0),
         )?
@@ -106,9 +118,47 @@ impl Store {
             })
     }
 
+    pub fn dismiss(&self, ids: &[i64], removed: bool) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        for id in ids {
+            tx.execute(
+                if removed {
+                    "INSERT OR IGNORE INTO dismissed VALUES (?)"
+                } else {
+                    "DELETE FROM dismissed WHERE id=?"
+                },
+                [id],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn mark(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("UPDATE history SET favorite=1 WHERE id=?", [id])?;
+        Ok(())
+    }
     pub fn toggle(&self, id: i64) -> Result<()> {
         self.0
             .execute("UPDATE history SET favorite=NOT favorite WHERE id=?", [id])?;
+        Ok(())
+    }
+
+    pub fn option(&self, key: &str, default: usize, count: usize) -> usize {
+        self.0
+            .query_row("SELECT enabled FROM preferences WHERE name=?", [key], |r| {
+                r.get::<_, usize>(0)
+            })
+            .ok()
+            .filter(|v| *v < count)
+            .unwrap_or(default)
+    }
+
+    pub fn save_option(&self, key: &str, value: usize) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO preferences VALUES(?,?)",
+            params![key, value],
+        )?;
         Ok(())
     }
 
@@ -121,11 +171,7 @@ impl Store {
     }
 
     pub fn set(&self, name: &str, value: bool) -> Result<()> {
-        self.0.execute(
-            "INSERT OR REPLACE INTO preferences VALUES(?,?)",
-            params![name, value],
-        )?;
-        Ok(())
+        self.save_option(name, value as usize)
     }
 }
 
@@ -133,16 +179,43 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn filtered_history_and_undo() -> Result<()> {
+        let db = Store::open(Path::new(":memory:"))?;
+        assert_eq!(db.search(Filter::History, "", 0, false, 1)?.len(), 480);
+        assert_eq!(db.search(Filter::History, "", 1, false, 0)?.len(), 3750);
+        assert!(!db.search(Filter::History, "", 0, true, 0)?.contains(&5000));
+        let ids = [5000, 4999];
+        db.mark(4999)?;
+        db.dismiss(&ids, true)?;
+        assert_eq!(db.search(Filter::History, "", 0, false, 0)?.len(), 4998);
+        assert!(
+            !db.search(Filter::Favorites, "", 0, false, 0)?
+                .contains(&4999)
+        );
+        db.dismiss(&ids, false)?;
+        assert_eq!(db.search(Filter::Favorites, "", 2, false, 0)?[0], 4999);
+        db.save_option("theme", 2)?;
+        assert_eq!(db.option("theme", 0, 3), 2);
+        Ok(())
+    }
+
+    #[test]
     fn fixture_and_filters() -> Result<()> {
         let db = Store::open(Path::new(":memory:"))?;
-        let ids = db.search(Filter::History, "")?;
+        let ids = db.search(Filter::History, "", 0, false, 0)?;
         assert_eq!((ids.len(), ids[0], ids[4999]), (5000, 5000, 1));
-        assert_eq!(db.search(Filter::Images, "")?.len(), 1250);
-        assert_eq!(db.search(Filter::Images, "山间日落")?[0], 4999);
-        assert_eq!(db.search(Filter::History, "CARGO")?[0], 4997);
-        assert!(db.search(Filter::History, "no match!")?.is_empty());
+        assert_eq!(db.search(Filter::History, "", 2, false, 0)?.len(), 1250);
+        assert_eq!(
+            db.search(Filter::History, "山间日落", 0, false, 0)?[0],
+            4999
+        );
+        assert_eq!(db.search(Filter::History, "CARGO", 0, false, 0)?[0], 4997);
+        assert!(
+            db.search(Filter::History, "no match!", 0, false, 0)?
+                .is_empty()
+        );
         db.toggle(4999)?;
-        assert_eq!(db.search(Filter::Favorites, "照片")?[0], 4999);
+        assert_eq!(db.search(Filter::Favorites, "照片", 0, false, 0)?[0], 4999);
         db.set("release", true)?;
         assert!(db.enabled("release")?);
         Ok(())

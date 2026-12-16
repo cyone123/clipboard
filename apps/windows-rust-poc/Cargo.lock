@@ -906,6 +906,7 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "image",
+ "native-theme",
  "raw-window-handle",
  "rusqlite",
  "windows-sys 0.61.2",
@@ -4121,6 +4122,17 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
+]
+
+[[package]]
+name = "native-theme"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fc3be484667f64949f5d725d31673cb4265e402c4e434fa887d4047379e46f2"
+dependencies = [
+ "unicase",
+ "windows 0.62.2",
+ "windows-version",
 ]
 
 [[package]]

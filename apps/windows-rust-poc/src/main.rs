@@ -1,15 +1,13 @@
 #![windows_subsystem = "windows"]
 
+mod appearance;
 mod native;
 mod panel;
 mod pictures;
 mod smoke;
 mod store;
 
-use gpui_kit::{
-    component::{Theme, ThemeMode},
-    *,
-};
+use gpui_kit::*;
 use std::{path::PathBuf, rc::Rc};
 use store::Store;
 
@@ -17,6 +15,8 @@ use store::Store;
 enum Command {
     Toggle,
     Hide,
+    FinishHide(usize),
+    Appearance,
     Release,
     Quit,
 }
@@ -43,15 +43,6 @@ fn main() {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
-            Theme::change(
-                if db.enabled("dark").unwrap_or(false) {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                },
-                None,
-                cx,
-            );
             let (tx, rx) = async_channel::unbounded();
             let tray = match native::Tray::new(tx.clone()) {
                 Ok(tray) => tray,
@@ -65,11 +56,29 @@ fn main() {
             // Serialize commands, including those received during asynchronous window creation.
             cx.spawn(async move |cx| {
                 let hotkey = tray.hotkey;
-                let mut handle: Option<AnyWindowHandle> = None;
+                let mut handle: Option<(AnyWindowHandle, Entity<panel::Panel>)> = None;
+                let mut generation = 0usize;
                 let mut shown = false;
                 while let Ok(command) = rx.recv().await {
                     if matches!(command, Command::Quit) {
                         break;
+                    }
+                    if matches!(command, Command::Appearance) {
+                        if let Some((id, view)) = &handle {
+                            cx.update(|cx| {
+                                let _ = id.update(cx, |_, w, cx| {
+                                    view.update(cx, |panel, cx| panel.appearance(w, cx))
+                                });
+                            });
+                        }
+                        continue;
+                    }
+                    if let Command::FinishHide(token) = command {
+                        if token != generation {
+                            continue;
+                        }
+                    } else {
+                        generation += 1;
                     }
                     if matches!(command, Command::Toggle) && handle.is_none() {
                         let store = db.clone();
@@ -97,8 +106,20 @@ fn main() {
                             })
                         });
                         match open.await {
-                            Ok((id, _)) => {
-                                handle = Some(id);
+                            Ok((id, view)) => {
+                                cx.update(|cx| {
+                                    if smoke_mode {
+                                        view.update(cx, |panel, cx| panel.check_multi_select(cx));
+                                    }
+                                    let _ = id.update(cx, |_, window, cx| {
+                                        base::Root::update(window, cx, |root, _, cx| {
+                                            root.style().background =
+                                                Some(transparent_black().into());
+                                            cx.notify();
+                                        });
+                                    });
+                                });
+                                handle = Some((id, view));
                                 shown = true;
                             }
                             Err(e) => {
@@ -106,15 +127,37 @@ fn main() {
                                 break;
                             }
                         }
-                    } else if let Some(id) = handle {
+                    } else if let Some((id, view)) = &handle {
                         let show = matches!(command, Command::Toggle) && !shown;
+                        let animate = cx.update(|cx| view.read(cx).palette.motion);
+                        if shown
+                            && !show
+                            && animate
+                            && matches!(command, Command::Hide | Command::Toggle)
+                        {
+                            shown = false;
+                            cx.update(|cx| view.update(cx, |p, cx| p.disappear(cx)));
+                            let sender = tx.clone();
+                            let token = generation;
+                            cx.spawn(async move |cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(90))
+                                    .await;
+                                let _ = sender.try_send(Command::FinishHide(token));
+                            })
+                            .detach();
+                            continue;
+                        }
                         let release = matches!(command, Command::Release)
                             || (!show && db.enabled("release").unwrap_or(false));
                         let result = cx.update(|cx| {
-                            id.update(cx, |_, window, _| {
+                            id.update(cx, |_, window, cx| {
                                 if release {
                                     window.remove_window();
                                 } else {
+                                    if show {
+                                        view.update(cx, |panel, cx| panel.appear(window, cx));
+                                    }
                                     native::visible(window, show);
                                 }
                             })

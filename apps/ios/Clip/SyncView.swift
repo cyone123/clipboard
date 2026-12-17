@@ -17,6 +17,7 @@ enum Mode: String { case off = "关闭", lan = "LAN", dav = "WebDAV" }
 @MainActor
 final class SyncModel: ObservableObject {
     let history: History
+    let files: Transfers
     @Published private(set) var mode: Mode
     @Published private(set) var computers: [Computer]
     @Published var status = ""
@@ -27,6 +28,7 @@ final class SyncModel: ObservableObject {
 
     init(_ history: History) {
         self.history = history
+        files = Transfers(history)
         let defaults = UserDefaults.standard
         computers = (try? JSONDecoder().decode([Computer].self, from: defaults.data(forKey: "computers") ?? Data())) ?? []
         mode = Mode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .off
@@ -46,12 +48,15 @@ final class SyncModel: ObservableObject {
     }
 
     func foreground(_ enabled: Bool) {
+        guard active != enabled else { return }
         active = enabled
+        files.configure(active && mode == .lan ? computers : [])
         restart()
     }
 
     func switchTo(_ next: Mode) {
         mode = next
+        files.configure(active && mode == .lan ? computers : [])
         UserDefaults.standard.set(next.rawValue, forKey: "mode")
         last = nil
         UserDefaults.standard.removeObject(forKey: "lastSync")
@@ -266,10 +271,24 @@ struct Dashboard: View {
     init(history: History) { _model = StateObject(wrappedValue: SyncModel(history)) }
 
     var body: some View {
+        Tabs(model: model, transfers: model.files)
+            .onChange(of: phase, initial: true) { _, value in
+                if value != .inactive { model.foreground(value == .active) }
+            }
+    }
+}
+
+private struct Tabs: View {
+    @ObservedObject var model: SyncModel
+    @ObservedObject var transfers: Transfers
+    var body: some View {
         TabView {
             HistoryView(history: model.history, sync: model).tabItem { Label("历史", systemImage: "clipboard") }
+            TransferView(model: model, files: model.files)
+                .tabItem { Label("传输", systemImage: "arrow.left.arrow.right") }
+                .badge(transfers.rows.values.flatMap { $0 }.filter { $0.state == "pending" && $0.recipient == model.history.deviceID }.count)
             SyncView(model: model).tabItem { Label("设置", systemImage: "gearshape") }
         }
-        .onChange(of: phase, initial: true) { _, value in model.foreground(value == .active) }
+
     }
 }

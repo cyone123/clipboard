@@ -1,10 +1,10 @@
 # Clip iOS 原生端开发计划
 
-阶段 0、1 的代码已落地，Windows 核心测试通过。Xcode 构建与 iOS 27 真机验收待执行，详见[构建与验收记录](../apps/ios/README.md)。阶段 2 尚未开始。
+阶段 0、1 的代码已落地，Windows 核心测试和首次 Xcode 构建通过。iOS 18 和 iOS 27 真机验收待执行，详见[构建与验收记录](../apps/ios/README.md)。阶段 2 尚未开始。
 
 ## 首版体验
 
-用 Swift 和 SwiftUI 开发，首版最低部署版本为 iOS 27.0，优先验收 iPhone。使用 [Xcode 27 与 iOS 27 SDK](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes)，构建和真机调试需要 Mac。
+用 Swift 和 SwiftUI 开发，首版最低部署版本为 iOS 18.0，保持对 iOS 27 的支持，优先验收 iPhone。使用 [Xcode 27 与 iOS 27 SDK](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes)，构建和真机调试需要 Mac。
 
 | 页面 | 用户操作 | 行为边界 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@
 
 - [x] 实现历史页、手动导入与复制、搜索、收藏、删除、持久化。文本上限 1 MiB，图片默认 25 MiB，支持 PNG、JPEG、WebP，解码前检查像素预算。
 - [x] 对照 [事件 Schema](../protocol/schema/change.v1.json) 和 [共享向量](../protocol/fixtures/changes.v1.json)实现严格解码、去重、生命周期墓碑和收藏排序。Swift 字符串比较可能视不同 Unicode 编码为等价，内容身份始终按原始字节计算。
-- [ ] iOS 27 真机验证系统剪贴板、图片解码、预览和离线重启。
+- [ ] iOS 18 和 iOS 27 真机验证系统剪贴板、图片解码、预览和离线重启。
 - **通过条件** 离线重启后仍能复制文本和图片。在外部 App 复制内容后切回 Clip 不自动入库。重放删除、并发新增、重复事件、缺正文后收到删除均与现有端一致。
 
 ### 2 · LAN 双向历史同步
@@ -72,7 +72,7 @@
 
 ### 6 · 真机验收与交付
 
-- [ ] 在 Mac 运行 Swift 单测、模拟器 UI 测试和 iOS 27 真机构建。跨端测试使用专用历史、目录与 WebDAV 仓库。区分向量测试、本机服务互操作和真实 Wi-Fi 验收。
+- [ ] 在 Mac 运行 Swift 单测、模拟器 UI 测试和面向 iOS 18 及以上版本的真机构建。跨端测试使用专用历史、目录与 WebDAV 仓库。区分向量测试、本机服务互操作和真实 Wi-Fi 验收。
 - [ ] 真机回归局域网授权拒绝与恢复、切换 Wi-Fi、前后台切换、锁屏中断、系统文件提供方授权失效。确认诊断信息不含凭据、剪贴板正文或本地完整路径。
 - [ ] 补充构建签名说明、用户指南、验收记录与已知限制。记录未通过和未执行的场景，更新本文复选框。
 

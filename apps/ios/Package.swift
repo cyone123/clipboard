@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ClipCore",
-    platforms: [.iOS("27.0"), .macOS(.v14)],
+    platforms: [.iOS(.v18), .macOS(.v14)],
     products: [.library(name: "ClipCore", targets: ["ClipCore"])],
     targets: [
         .target(name: "WindowsSupport", linkerSettings: [

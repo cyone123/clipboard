@@ -1,12 +1,12 @@
 # Clip for iPhone
 
-最低系统为 iOS 27.0。用 Xcode 27 打开 [Clip.xcodeproj](Clip.xcodeproj)，选择 Clip 和 iPhone 模拟器。真机运行需在 Signing & Capabilities 选择自己的团队，按签名要求调整 Bundle Identifier。工程引用当前目录的 [ClipCore](Package.swift)，无第三方依赖。
+最低系统为 iOS 18.0，支持 iOS 27。用 Xcode 27 打开 [Clip.xcodeproj](Clip.xcodeproj)，选择 Clip 和 iPhone 模拟器。真机运行需在 Signing & Capabilities 选择自己的团队，按签名要求调整 Bundle Identifier。工程引用当前目录的 [ClipCore](Package.swift)，无第三方依赖。
 
 当前版本提供离线历史页。点底部系统粘贴按钮导入一条文本或图片，点行尾按钮复制，点正文预览。右滑收藏，左滑删除，长按可查看操作。系统剪贴板只在用户操作时参与导入或复制。普通历史页不会发起网络连接。Debug 左上角的听诊器用于隔离测试，退出后不保留配对身份。正式同步和传输功能见[开发计划](../../docs/ios-development-plan.md)。
 
 ## 下载真机测试包
 
-推送 iOS 代码到 `ios` 或 `main` 会触发 [Clip iOS unsigned IPA](../../.github/workflows/ios-ipa.yml)。在 GitHub Actions 中打开对应提交的运行记录，从 Artifacts 下载 `Clip-ios-unsigned-<提交短哈希>.ipa`，保留 14 天。摘要中提供 SHA-256。测试包使用 Debug 配置，包含互操作测试页，需自行重签后安装到 iOS 27 真机。工作流无需 Apple 证书或描述文件。
+推送 iOS 代码到 `ios` 或 `main` 会触发 [Clip iOS unsigned IPA](../../.github/workflows/ios-ipa.yml)。在 GitHub Actions 中打开对应提交的运行记录，从 Artifacts 下载 `Clip-ios-unsigned-<提交短哈希>.ipa`，保留 14 天。摘要中提供 SHA-256。测试包使用 Debug 配置，包含互操作测试页，需自行重签后安装到 iOS 18.0 及以上版本的真机。工作流无需 Apple 证书或描述文件。
 
 ## 从仓库根目录验证
 
@@ -40,4 +40,5 @@ xcodebuild -project apps/ios/Clip.xcodeproj -scheme Clip -configuration Debug \
 | Windows x64，Swift 6.4.4 | 8 项 Swift Testing 测试通过，包含 15 个共享事件向量、UTF-8 身份、离线重开、原始图片字节、损坏正文、冲突回滚与 257 个生命周期拆分 |
 | .NET 8.0.427 | Clipboard.Lan.Tests 227 项通过。Swift 验证 .NET 生成的承诺、揭示、六位码、请求证明字节及文本事件。向量可通过 `dotnet run --project tests/Clipboard.Lan.Tests -- --ios-vector apps/ios/Fixtures/dotnet.json` 重新生成，随机身份会改变 |
 | 工程静态检查 | plutil 校验 project.pbxproj，swiftc 解析 SwiftUI 源码。未使用 Apple SDK 做类型检查 |
-| 待执行 | Xcode 27 构建、Apple 平台 ImageIO 测试、iOS 27 真机与 Windows 联机核码和签名、文件提供方及剪贴板交互。验收时记录 Xcode 版本、iPhone 型号和系统版本 |
+| [首次 Actions 构建](https://github.com/cyone123/clipboard/actions/runs/50080536094) | Xcode 27.1 真机目标构建通过，macOS 上 9 项测试通过，含 ImageIO。该次产物最低版本为 iOS 27.0 |
+| 待执行 | iOS 18 和 iOS 27 真机与 Windows 联机核码和签名、文件提供方及剪贴板交互。验收时记录 Xcode 版本、iPhone 型号和系统版本 |

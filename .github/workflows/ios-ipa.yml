@@ -46,7 +46,7 @@ jobs:
           app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphoneos/Clip.app"
           test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
           test "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = 18.0
-          lipo -verify_arch arm64 "$app/Clip"
+          lipo "$app/Clip" -verify_arch arm64
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
           mkdir Payload

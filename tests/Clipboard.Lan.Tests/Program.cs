@@ -1,6 +1,18 @@
 using Clip.Lan;
 using System.Security.Cryptography;
 
+if (args is ["--ios-probe"])
+{
+    await IosProbe.Listen();
+    return;
+}
+
+if (args is ["--ios-vector", var output])
+{
+    IosProbe.WriteVector(output);
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--dav-server")
 {
     await using var dav = new DavTestServer(); await dav.Start();

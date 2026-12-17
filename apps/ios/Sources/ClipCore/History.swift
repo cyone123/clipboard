@@ -1,0 +1,192 @@
+import Foundation
+
+public struct Item: Sendable, Identifiable {
+    public var id: String { asset.contentId }
+    public var isText: Bool { asset.mime == "text/plain" }
+    public let asset: Change
+    public let favorite: Bool
+    public let copiedAt: Date
+    public let preview: String?
+    public let available: Bool
+}
+
+public struct Picture: Sendable {
+    let data: Data
+    let mime: String
+    let width, height: Int
+    let normalized: Bool
+}
+
+public actor History {
+    private let db: SQLite
+    private let bodies: URL
+    public nonisolated let deviceID: String
+
+    public init(directory: URL) throws {
+        bodies = directory.appendingPathComponent("Bodies", isDirectory: true)
+        try FileManager.default.createDirectory(at: bodies, withIntermediateDirectories: true)
+        let database = try SQLite(directory.appendingPathComponent("history.sqlite"))
+        deviceID = try database.rows("SELECT id FROM device")[0][0]
+        db = database
+    }
+
+    public func items(search: String = "", favoritesOnly: Bool = false) throws -> [Item] {
+        // Only surviving elements participate in either aggregate.
+        let rows = try db.rows("""
+            WITH active AS (
+              SELECT asset, favorite, content, max(copied) OVER (PARTITION BY content) AS latest,
+                     row_number() OVER (PARTITION BY content ORDER BY clock DESC, origin DESC, life) AS rank
+              FROM lives WHERE removed=0 AND asset IS NOT NULL
+            )
+            SELECT events.json, favorite, latest FROM active JOIN events ON events.op=active.asset
+            WHERE rank=1 AND favorite>=CAST(? AS INTEGER) ORDER BY latest DESC, content
+            """, [favoritesOnly ? "1" : "0"])
+        return try rows.compactMap { row in
+            try Task.checkCancellation()
+            let asset = try JSONDecoder().decode(Change.self, from: Data(row[0].utf8))
+            guard let hash = asset.payloadHash, hash.isHex(64), let at = Double(row[2])
+            else { throw ClipError.storage }
+            let file = bodies.appendingPathComponent(hash)
+            let text = asset.mime == "text/plain" ? readText(file, previewOnly: search.isEmpty) : nil
+            let label = text ?? (asset.mime == "text/plain" ? "文本" : "图片 " + (asset.mime ?? ""))
+            guard search.isEmpty || label.localizedCaseInsensitiveContains(search) else { return nil }
+            return Item(asset: asset, favorite: row[1] == "1", copiedAt: Date(timeIntervalSince1970: at / 1000),
+                        preview: text.map { String($0.prefix(180)) },
+                        available: asset.mime == "text/plain" ? text != nil : FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    private func readText(_ file: URL, previewOnly: Bool) -> String? {
+        if !previewOnly { return try? String(contentsOf: file, encoding: .utf8) }
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        guard let prefix = try? handle.read(upToCount: 1024) else { return nil }
+        return String(decoding: prefix, as: UTF8.self)
+    }
+
+    public func body(for item: Item) throws -> Data {
+        guard let hash = item.asset.payloadHash, try !lives(item.id).isEmpty,
+              let bytes = try? Data(contentsOf: bodies.appendingPathComponent(hash))
+        else { throw ClipError.unavailable }
+        guard bytes.count == item.asset.byteSize, bytes.digest.hex == hash else { throw ClipError.invalidPayload }
+        return bytes
+    }
+
+    public func paste(text: String) throws {
+        let bytes = Data(text.utf8)
+        guard (1...Change.textLimit).contains(bytes.count) else { throw ClipError.invalidPayload }
+        try capture(bytes, picture: nil)
+    }
+
+    public func paste(picture: Picture) throws {
+        guard (1...Change.imageLimit).contains(picture.data.count) else { throw ClipError.invalidPayload }
+        try capture(picture.data, picture: picture)
+    }
+
+    private func capture(_ bytes: Data, picture: Picture?) throws {
+        let hash = bytes.digest.hex
+        let content = (picture == nil ? "text:" : "image:") + hash
+        let at = Int(Date().timeIntervalSince1970 * 1000)
+        let file = bodies.appendingPathComponent(hash)
+        let existed = FileManager.default.fileExists(atPath: file.path)
+        do {
+            try db.transaction {
+                let current = try lives(content)
+                if current.isEmpty {
+                    try append(.upsert, content, [newID()], at: at, hash: hash, size: bytes.count, picture: picture)
+                } else {
+                    try update(.touch, content, current, at: at)
+                }
+                try bytes.write(to: file, options: .atomic)
+            }
+        } catch {
+            if !existed { try? FileManager.default.removeItem(at: file) }
+            throw error
+        }
+    }
+
+    public func setFavorite(_ value: Bool, for item: Item) throws {
+        try db.transaction { try update(.favorite, item.id, lives(item.id), favorite: value) }
+    }
+
+    public func delete(_ item: Item) throws {
+        try db.transaction { try update(.delete, item.id, lives(item.id)) }
+        try purge(item.id)
+    }
+
+    private func purge(_ content: String) throws {
+        guard try lives(content).isEmpty else { return }
+        let hash = String(content.suffix(64))
+        let other = (content.hasPrefix("text:") ? "image:" : "text:") + hash
+        guard try lives(other).isEmpty else { return }
+        let url = bodies.appendingPathComponent(hash)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+
+    private func lives(_ content: String) throws -> [String] {
+        try db.rows("SELECT life FROM lives WHERE content=? AND removed=0 AND asset IS NOT NULL ORDER BY life",
+                    [content]).map { $0[0] }
+    }
+
+    private func update(_ kind: Change.Kind, _ content: String, _ ids: [String],
+                        at: Int = 0, favorite: Bool = false) throws {
+        for start in stride(from: 0, to: ids.count, by: 256) {
+            try append(kind, content, Array(ids[start...].prefix(256)), at: at, favorite: favorite)
+        }
+    }
+
+    private func append(_ kind: Change.Kind, _ content: String, _ ids: [String], at: Int,
+                        favorite: Bool = false, hash: String? = nil, size: Int = 0, picture: Picture? = nil) throws {
+        let counters = try db.rows("""
+            SELECT counter,(SELECT coalesce(max(seq),0) FROM events WHERE origin=device.id) FROM device
+            """)[0]
+        guard let clock = Int(counters[0]), let seq = Int(counters[1]) else { throw ClipError.storage }
+        let change = Change(protocolVersion: 1, opId: newID(), originDeviceId: deviceID, seq: seq + 1,
+                            logicalCounter: clock + 1, kind: kind, contentId: content, lifecycles: ids,
+                            copiedAt: at, favorite: favorite, payloadHash: hash, byteSize: size,
+                            mime: kind == .upsert ? picture?.mime ?? "text/plain" : nil,
+                            width: picture?.width ?? 0, height: picture?.height ?? 0,
+                            representation: picture.map { $0.normalized ? "normalized" : "original" })
+        try apply(change, local: true)
+    }
+
+    public func receive(_ events: [Change]) throws {
+        try db.transaction {
+            for event in events { try apply(event, local: false) }
+        }
+        for content in Set(events.filter { $0.kind == .delete }.map(\.contentId)) { try purge(content) }
+    }
+
+    private func apply(_ e: Change, local: Bool) throws {
+        try e.validate()
+        let matches = try db.rows("SELECT json FROM events WHERE op=? OR (origin=? AND seq=?)",
+                                  [e.opId, e.originDeviceId, String(e.seq)])
+        if !matches.isEmpty {
+            guard matches.count == 1, try JSONDecoder().decode(Change.self, from: Data(matches[0][0].utf8)) == e
+            else { throw ClipError.conflict }
+            return
+        }
+        guard local || e.originDeviceId != deviceID else { throw ClipError.conflict }
+        let json = String(decoding: try JSONEncoder().encode(e), as: UTF8.self)
+        try db.run("INSERT INTO events VALUES(?,?,?,?)", [e.opId, e.originDeviceId, String(e.seq), json])
+        try db.run("UPDATE device SET counter=max(counter,CAST(? AS INTEGER))", [String(e.logicalCounter)])
+        for life in e.lifecycles {
+            try db.run("INSERT OR IGNORE INTO lives(content,life) VALUES(?,?)", [e.contentId, life])
+            try db.run("""
+                UPDATE lives SET copied=max(copied,CAST(? AS INTEGER)),removed=max(removed,CAST(? AS INTEGER)),
+                    asset=coalesce(asset,?) WHERE content=? AND life=?
+                """, [String(e.copiedAt), e.kind == .delete ? "1" : "0", e.kind == .upsert ? e.opId : nil,
+                      e.contentId, life])
+            if e.kind == .upsert || e.kind == .favorite {
+                try db.run("""
+                    UPDATE lives SET favorite=?1,clock=?2,origin=?3 WHERE content=?4 AND life=?5
+                    AND (clock<?2 OR (clock=?2 AND origin<?3))
+                    """, [e.favorite ? "1" : "0", String(e.logicalCounter), e.originDeviceId, e.contentId, life])
+            }
+        }
+    }
+
+    func events() throws -> [Change] {
+        try db.rows("SELECT json FROM events ORDER BY rowid").map { try Change.decode(Data($0[0].utf8)) }
+    }
+}

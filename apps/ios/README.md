@@ -1,0 +1,39 @@
+# Clip for iPhone
+
+最低系统为 iOS 27.0。用 Xcode 27 打开 [Clip.xcodeproj](Clip.xcodeproj)，选择 Clip 和 iPhone 模拟器。真机运行需在 Signing & Capabilities 选择自己的团队，按签名要求调整 Bundle Identifier。工程引用当前目录的 [ClipCore](Package.swift)，无第三方依赖。
+
+当前版本提供离线历史页。点底部系统粘贴按钮导入一条文本或图片，点行尾按钮复制，点正文预览。右滑收藏，左滑删除，长按可查看操作。系统剪贴板只在用户操作时参与导入或复制。普通历史页不会发起网络连接。Debug 左上角的听诊器用于隔离测试，退出后不保留配对身份。正式同步和传输功能见[开发计划](../../docs/ios-development-plan.md)。
+
+## 从仓库根目录验证
+
+Windows 使用 PowerShell、Swift、MSVC x64 和 Windows SDK。测试脚本为本机 Swift 6.4.4 缺失的并行程序集在 `.tools/ios-tests` 准备本地副本，环境变量在运行结束后恢复。Windows 使用系统 BCrypt 和 WinSQLite，Apple 平台使用 CryptoKit 和 SQLite3。
+
+```powershell
+./scripts/Test-iOS.ps1
+dotnet run --project tests/Clipboard.Lan.Tests
+```
+
+macOS 使用以下命令，Swift 测试还会覆盖 ImageIO 的原生解码。共享向量位于仓库内，测试时保留完整目录结构。
+
+```sh
+swift test --package-path apps/ios
+xcodebuild -project apps/ios/Clip.xcodeproj -scheme Clip -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```
+
+## 真机核对步骤
+
+1. Windows 与 iPhone 连入同一可信局域网，Windows 在仓库根目录执行 `dotnet run --project tests/Clipboard.Lan.Tests -- --ios-probe`。测试进程仅使用内存数据库与临时身份，监听随机端口，配对窗口为 120 秒。用电脑的局域网 IPv4 地址替换输出中的占位符。
+2. 在 Debug 测试页输入完整 HTTPS 地址并允许本地网络访问。核对两端六位码后，电脑输入 `yes`，手机点确认。若不一致则取消，下一次测试重新启动测试端。
+3. 手机先使用错误公钥重连，必须由 TLS 回调明确拒绝，再使用已确认的公钥重连，取挑战并签名发送空 exchange。双方均须显示成功。该测试不会交换真实历史。
+4. 在测试页选一个空的本地测试目录，确认能创建临时文件、改名并清理。拒绝授权或取消后检查无文件遗留。
+5. 从其他 App 复制含换行的文本或图片，切回 Clip，确认列表未变化。手动粘贴后验证搜索、预览、收藏、重复导入和删除确认。覆盖 PNG、JPEG、WebP 及其他图片转 PNG。离线重启后复制回外部 App，核对文本、图像内容及方向。确认没有自动写入或自动导入。
+
+## 验证记录 · 2026-12-17
+
+| 范围 | 结果 |
+| --- | --- |
+| Windows x64，Swift 6.4.4 | 8 项 Swift Testing 测试通过，包含 15 个共享事件向量、UTF-8 身份、离线重开、原始图片字节、损坏正文、冲突回滚与 257 个生命周期拆分 |
+| .NET 8.0.427 | Clipboard.Lan.Tests 227 项通过。Swift 验证 .NET 生成的承诺、揭示、六位码、请求证明字节及文本事件。向量可通过 `dotnet run --project tests/Clipboard.Lan.Tests -- --ios-vector apps/ios/Fixtures/dotnet.json` 重新生成，随机身份会改变 |
+| 工程静态检查 | plutil 校验 project.pbxproj，swiftc 解析 SwiftUI 源码。未使用 Apple SDK 做类型检查 |
+| 待执行 | Xcode 27 构建、Apple 平台 ImageIO 测试、iOS 27 真机与 Windows 联机核码和签名、文件提供方及剪贴板交互。验收时记录 Xcode 版本、iPhone 型号和系统版本 |

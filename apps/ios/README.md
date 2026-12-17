@@ -4,6 +4,10 @@
 
 当前版本提供离线历史页。点底部系统粘贴按钮导入一条文本或图片，点行尾按钮复制，点正文预览。右滑收藏，左滑删除，长按可查看操作。系统剪贴板只在用户操作时参与导入或复制。普通历史页不会发起网络连接。Debug 左上角的听诊器用于隔离测试，退出后不保留配对身份。正式同步和传输功能见[开发计划](../../docs/ios-development-plan.md)。
 
+## 下载真机测试包
+
+推送 iOS 代码到 `ios` 或 `main` 会触发 [Clip iOS unsigned IPA](../../.github/workflows/ios-ipa.yml)。在 GitHub Actions 中打开对应提交的运行记录，从 Artifacts 下载 `Clip-ios-unsigned-<提交短哈希>.ipa`，保留 14 天。摘要中提供 SHA-256。测试包使用 Debug 配置，包含互操作测试页，需自行重签后安装到 iOS 27 真机。工作流无需 Apple 证书或描述文件。
+
 ## 从仓库根目录验证
 
 Windows 使用 PowerShell、Swift、MSVC x64 和 Windows SDK。测试脚本为本机 Swift 6.4.4 缺失的并行程序集在 `.tools/ios-tests` 准备本地副本，环境变量在运行结束后恢复。Windows 使用系统 BCrypt 和 WinSQLite，Apple 平台使用 CryptoKit 和 SQLite3。

@@ -1,6 +1,6 @@
 # Clip iOS 原生端开发计划
 
-阶段 0、1 的代码已落地，Windows 核心测试和首次 Xcode 构建通过。iOS 18 和 iOS 27 真机验收待执行，详见[构建与验收记录](../apps/ios/README.md)。阶段 3 尚未开始。
+阶段 0、1 的代码已落地，Windows 核心测试和首次 Xcode 构建通过。iOS 18 和 iOS 27 真机验收待执行，详见[构建与验收记录](../apps/ios/README.md)。阶段 4 尚未开始。
 
 ## 首版体验
 
@@ -54,8 +54,8 @@
 
 ### 3 · WebDAV 双向历史同步
 
-- [ ] 按 [WebDAV v1](../protocol/webdav-v1.md) 和 [向量](../protocol/fixtures/webdav.v1.json) 实现连接测试、创建或加入仓库、按 repositoryId 隔离进度、发现写入端与连续拉取。已加入仓库的元数据缺失或身份变化时暂停并提示。
-- [ ] 每批最多 64 条、256 KiB。先持久化冻结字节，再上传临时文件、回读校验、MOVE 发布、验证 head 后提交进度。缺批或损坏不跳过，正文失败不阻塞后续事件。
+- [x] 按 [WebDAV v1](../protocol/webdav-v1.md) 和 [向量](../protocol/fixtures/webdav.v1.json) 实现连接测试、创建或加入仓库、按 repositoryId 隔离进度、发现写入端与连续拉取。已加入仓库的元数据缺失或身份变化时暂停并提示。
+- [x] 每批最多 64 条、256 KiB。先持久化冻结字节，再上传临时文件、回读校验、MOVE 发布、验证 head 后提交进度。缺批或损坏不跳过，正文失败不阻塞后续事件。
 - **通过条件** 与 Windows、Android 共用隔离仓库，验证三端离线编辑后收敛、发布中断重试、同地址更换仓库、LAN 与 WebDAV 切换。确认关闭后停止联网。
 
 ### 4 · LAN 单文件双向收发

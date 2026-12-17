@@ -12,7 +12,7 @@ enum SyncFailure: LocalizedError {
     var errorDescription: String? { switch self { case .offline(let detail): detail } }
 }
 
-enum Mode: String { case off = "关闭", lan = "LAN" }
+enum Mode: String { case off = "关闭", lan = "LAN", dav = "WebDAV" }
 
 @MainActor
 final class SyncModel: ObservableObject {
@@ -72,6 +72,11 @@ final class SyncModel: ObservableObject {
                     last = Date()
                     UserDefaults.standard.set(last, forKey: "lastSync")
                     status = failures == 0 ? "已同步" : "有 \(failures) 项正文待重试"
+                } catch DavError.identity {
+                    if Task.isCancelled { return }
+                    switchTo(.off)
+                    status = DavError.identity.localizedDescription
+                    return
                 } catch {
                     if Task.isCancelled { return }
                     status = (error as? LocalizedError)?.errorDescription ?? "同步失败，请检查网络、配对或服务器设置"
@@ -82,6 +87,11 @@ final class SyncModel: ObservableObject {
     }
 
     private func synchronize() async throws -> Int {
+        if mode == .dav {
+            let account = try Account.load()
+            let sync = try DavSync(account.connect(), history: history)
+            return try await sync.run(repository: account.repository) { @MainActor in self.refresh += 1 }
+        }
         var failures = 0
         var failed = [String]()
         for computer in computers {
@@ -152,6 +162,7 @@ struct SyncView: View {
                         Button("关闭同步") { model.switchTo(.off) }
                     }
                 }
+                Section { NavigationLink("WebDAV 仓库") { DavView(model: model) } }
                 Section("LAN · 已配对的电脑") {
                     ForEach(model.computers) { computer in
                         VStack(alignment: .leading) {

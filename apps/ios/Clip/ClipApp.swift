@@ -13,7 +13,7 @@ struct ClipApp: App {
     var body: some Scene {
         WindowGroup {
             if let history {
-                HistoryView(history: history)
+                Dashboard(history: history)
             } else {
                 ContentUnavailableView("无法打开历史", systemImage: "externaldrive.badge.exclamationmark",
                                        description: Text("请检查设备剩余空间后重新打开 Clip。"))
@@ -24,6 +24,7 @@ struct ClipApp: App {
 
 struct HistoryView: View {
     let history: History
+    @ObservedObject var sync: SyncModel
     @State private var items = [Item]()
     @State private var query = ""
     @State private var favorites = false
@@ -57,7 +58,10 @@ struct HistoryView: View {
                                 }.font(.caption).foregroundStyle(.secondary)
                             }.padding(.vertical, 5)
                         }.disabled(!item.available)
-                        copyButton(item)
+                        if item.available { copyButton(item) }
+                        else {
+                            Button("重试") { sync.restart() }.buttonStyle(.borderless).disabled(sync.mode == .off)
+                        }
                     }
                     .swipeActions(edge: .leading) { favoriteButton(item) }
                     .swipeActions(allowsFullSwipe: false) { deleteButton(item) }
@@ -100,7 +104,7 @@ struct HistoryView: View {
                     }
                 }.frame(width: 156, height: 56)
             }
-            .task(id: Filter(query: query, favorites: favorites, revision: revision)) {
+            .task(id: Filter(query: query, favorites: favorites, revision: revision + sync.refresh)) {
                 do {
                     if !query.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
                     let results = try await history.items(search: query, favoritesOnly: favorites)

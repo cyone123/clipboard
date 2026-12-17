@@ -18,8 +18,8 @@ public struct Picture: Sendable {
 }
 
 public actor History {
-    private let db: SQLite
-    private let bodies: URL
+    let db: SQLite
+    let bodies: URL
     public nonisolated let deviceID: String
 
     public init(directory: URL) throws {
@@ -114,7 +114,7 @@ public actor History {
         try purge(item.id)
     }
 
-    private func purge(_ content: String) throws {
+    func purge(_ content: String) throws {
         guard try lives(content).isEmpty else { return }
         let hash = String(content.suffix(64))
         let other = (content.hasPrefix("text:") ? "image:" : "text:") + hash
@@ -123,7 +123,7 @@ public actor History {
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
-    private func lives(_ content: String) throws -> [String] {
+    func lives(_ content: String) throws -> [String] {
         try db.rows("SELECT life FROM lives WHERE content=? AND removed=0 AND asset IS NOT NULL ORDER BY life",
                     [content]).map { $0[0] }
     }
@@ -150,14 +150,18 @@ public actor History {
         try apply(change, local: true)
     }
 
-    public func receive(_ events: [Change]) throws {
+    public func receive(_ events: [Change], peer: String? = nil) throws {
         try db.transaction {
-            for event in events { try apply(event, local: false) }
+            for event in events {
+                try apply(event, local: false)
+                if let peer, let hash = event.payloadHash, hasBody(hash) { try queueAck(peer, hash) }
+            }
+            _ = try cursors()
         }
         for content in Set(events.filter { $0.kind == .delete }.map(\.contentId)) { try purge(content) }
     }
 
-    private func apply(_ e: Change, local: Bool) throws {
+    func apply(_ e: Change, local: Bool) throws {
         try e.validate()
         let matches = try db.rows("SELECT json FROM events WHERE op=? OR (origin=? AND seq=?)",
                                   [e.opId, e.originDeviceId, String(e.seq)])
@@ -169,6 +173,15 @@ public actor History {
         guard local || e.originDeviceId != deviceID else { throw ClipError.conflict }
         let json = String(decoding: try JSONEncoder().encode(e), as: UTF8.self)
         try db.run("INSERT INTO events VALUES(?,?,?,?)", [e.opId, e.originDeviceId, String(e.seq), json])
+        try db.run("INSERT OR IGNORE INTO cursors VALUES(?,0)", [e.originDeviceId])
+        let current = try db.rows("SELECT seq FROM cursors WHERE origin=?", [e.originDeviceId])[0][0]
+        if Int(current) == e.seq - 1 {
+            try db.run("""
+                UPDATE cursors SET seq=(SELECT min(e.seq) FROM events e WHERE e.origin=?1 AND e.seq>=?2
+                    AND NOT EXISTS(SELECT 1 FROM events n WHERE n.origin=e.origin AND n.seq=e.seq+1))
+                WHERE origin=?1
+                """, [e.originDeviceId, String(e.seq)])
+        }
         try db.run("UPDATE device SET counter=max(counter,CAST(? AS INTEGER))", [String(e.logicalCounter)])
         for life in e.lifecycles {
             try db.run("INSERT OR IGNORE INTO lives(content,life) VALUES(?,?)", [e.contentId, life])

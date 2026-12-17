@@ -5,9 +5,9 @@ public struct Peer: Codable, Sendable {
     public let deviceId, name, publicKey: String
     public let listenPort: Int
 
-    public init(publicKey: Data) {
+    public init(publicKey: Data, id: String? = nil) {
         protocolVersion = 1
-        deviceId = newID()
+        deviceId = id ?? newID()
         name = "Clip iPhone"
         self.publicKey = publicKey.base64EncodedString()
         listenPort = 0

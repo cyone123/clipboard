@@ -4,6 +4,10 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		000000000000000000000024 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncView.swift; sourceTree = "<group>"; };
+		A00000000000000000000024 = { isa = PBXBuildFile; fileRef = 000000000000000000000024; };
+		000000000000000000000023 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LAN.swift; sourceTree = "<group>"; };
+		A00000000000000000000023 = { isa = PBXBuildFile; fileRef = 000000000000000000000023; };
 		000000000000000000000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipApp.swift; sourceTree = "<group>"; };
 		000000000000000000000004 = { isa = PBXBuildFile; fileRef = 000000000000000000000001; };
 		000000000000000000000002 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Clipboard.swift; sourceTree = "<group>"; };
@@ -12,12 +16,12 @@
 		000000000000000000000006 = { isa = PBXBuildFile; fileRef = 000000000000000000000003; };
 		000000000000000000000007 = { isa = PBXFileReference; explicitFileType = wrapper.application; path = Clip.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		000000000000000000000008 = { isa = PBXGroup; children = (000000000000000000000009, 00000000000000000000000A); sourceTree = "<group>"; };
-		000000000000000000000009 = { isa = PBXGroup; children = (000000000000000000000001, 000000000000000000000002, 000000000000000000000003); path = Clip; sourceTree = "<group>"; };
+		000000000000000000000009 = { isa = PBXGroup; children = (000000000000000000000001, 000000000000000000000024, 000000000000000000000023, 000000000000000000000002, 000000000000000000000003); path = Clip; sourceTree = "<group>"; };
 		00000000000000000000000A = { isa = PBXGroup; children = (000000000000000000000007); name = Products; sourceTree = "<group>"; };
 		00000000000000000000000B = { isa = XCLocalSwiftPackageReference; relativePath = "."; };
 		00000000000000000000000C = { isa = XCSwiftPackageProductDependency; package = 00000000000000000000000B; productName = ClipCore; };
 		00000000000000000000000D = { isa = PBXBuildFile; productRef = 00000000000000000000000C; };
-		00000000000000000000000E = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000004, 000000000000000000000005, 000000000000000000000006); runOnlyForDeploymentPostprocessing = 0; };
+		00000000000000000000000E = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000004, A00000000000000000000024, A00000000000000000000023, 000000000000000000000005, 000000000000000000000006); runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000000000000F = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000000D); runOnlyForDeploymentPostprocessing = 0; };
 		000000000000000000000010 = { isa = PBXNativeTarget; buildConfigurationList = 000000000000000000000011; buildPhases = (00000000000000000000000E, 00000000000000000000000F); buildRules = (); dependencies = (); name = Clip; packageProductDependencies = (00000000000000000000000C); productName = Clip; productReference = 000000000000000000000007; productType = "com.apple.product-type.application"; };
 		000000000000000000000011 = { isa = XCConfigurationList; buildConfigurations = (000000000000000000000013, 000000000000000000000015); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
@@ -26,6 +30,7 @@
 			CODE_SIGN_STYLE = Automatic;
 			CURRENT_PROJECT_VERSION = 1;
 			GENERATE_INFOPLIST_FILE = YES;
+			INFOPLIST_FILE = Clip/Info.plist;
 			INFOPLIST_KEY_CFBundleDisplayName = Clip;
 			INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 Clip 设备，验证配对与同步连接。";
 			INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -50,6 +55,7 @@
 			CODE_SIGN_STYLE = Automatic;
 			CURRENT_PROJECT_VERSION = 1;
 			GENERATE_INFOPLIST_FILE = YES;
+			INFOPLIST_FILE = Clip/Info.plist;
 			INFOPLIST_KEY_CFBundleDisplayName = Clip;
 			INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 Clip 设备，验证配对与同步连接。";
 			INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

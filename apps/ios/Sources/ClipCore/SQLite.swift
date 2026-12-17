@@ -11,7 +11,7 @@ final class SQLite {
     init(_ file: URL) throws {
         guard sqlite3_open(file.path, &handle) == SQLITE_OK else { throw ClipError.storage }
         let version = try rows("PRAGMA user_version")[0][0]
-        guard version == "0" || version == "1" else { throw ClipError.storage }
+        guard ["0", "1", "2"].contains(version) else { throw ClipError.storage }
         if version == "0" {
             try transaction {
                 try run("CREATE TABLE device(id TEXT PRIMARY KEY, counter INTEGER NOT NULL)")
@@ -26,6 +26,19 @@ final class SQLite {
                         origin TEXT DEFAULT '', PRIMARY KEY(content, life))
                     """)
                 try run("PRAGMA user_version=1")
+            }
+        }
+        if version != "2" {
+            try transaction {
+                try run("CREATE TABLE cursors(origin TEXT PRIMARY KEY, seq INTEGER NOT NULL)")
+                try run("CREATE TABLE pendingAck(peer TEXT, hash TEXT, PRIMARY KEY(peer,hash))")
+                try run("""
+                    INSERT INTO cursors
+                    SELECT origin, sum(CASE WHEN seq=position THEN 1 ELSE 0 END)
+                    FROM (SELECT origin,seq,row_number() OVER(PARTITION BY origin ORDER BY seq) AS position FROM events)
+                    GROUP BY origin
+                    """)
+                try run("PRAGMA user_version=2")
             }
         }
     }

@@ -1,7 +1,10 @@
 use rusqlite::{Connection, Result, params};
 use std::path::Path;
 
-pub struct Store(Connection);
+pub struct Store {
+    db: Connection,
+    sample_epoch: i64,
+}
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Filter {
@@ -16,6 +19,7 @@ pub struct Item {
     pub id: i64,
     pub title: String,
     pub source: String,
+    pub time: String,
     pub picture: Option<usize>,
     pub favorite: bool,
 }
@@ -72,7 +76,9 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok(Self(db))
+        // Keep simulated capture times stable across redraws and page switches.
+        let sample_epoch = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+        Ok(Self { db, sample_epoch })
     }
 
     // Keep only keys in the list. Read the visible records through a cached statement.
@@ -84,7 +90,7 @@ impl Store {
         hide_stars: bool,
         days: usize,
     ) -> Result<Vec<i64>> {
-        let mut stmt = self.0.prepare_cached(
+        let mut stmt = self.db.prepare_cached(
             "SELECT id FROM history
             WHERE id NOT IN (SELECT id FROM dismissed) AND (?1=0 OR favorite) AND (?2=0 OR (?2=1 AND picture IS NULL) OR (?2=2 AND picture IS NOT NULL))
             AND (?4=0 OR NOT favorite) AND (?5=0 OR id>5000-480*?5)
@@ -105,21 +111,26 @@ impl Store {
     }
 
     pub fn item(&self, id: i64) -> Result<Item> {
-        self.0
-            .prepare_cached("SELECT title, source, picture, favorite FROM history WHERE id=?")?
-            .query_row([id], |r| {
+        self.db
+            .prepare_cached(
+                "SELECT title, source, picture, favorite,
+                strftime('%m-%d %H:%M', ?2 - (5000-id)*180, 'unixepoch', 'localtime')
+                FROM history WHERE id=?1",
+            )?
+            .query_row([id, self.sample_epoch], |r| {
                 Ok(Item {
                     id,
                     title: r.get(0)?,
                     source: r.get(1)?,
                     picture: r.get(2)?,
                     favorite: r.get(3)?,
+                    time: r.get(4)?,
                 })
             })
     }
 
     pub fn dismiss(&self, ids: &[i64], removed: bool) -> Result<()> {
-        let tx = self.0.unchecked_transaction()?;
+        let tx = self.db.unchecked_transaction()?;
         for id in ids {
             tx.execute(
                 if removed {
@@ -134,18 +145,18 @@ impl Store {
     }
 
     pub fn mark(&self, id: i64) -> Result<()> {
-        self.0
+        self.db
             .execute("UPDATE history SET favorite=1 WHERE id=?", [id])?;
         Ok(())
     }
     pub fn toggle(&self, id: i64) -> Result<()> {
-        self.0
+        self.db
             .execute("UPDATE history SET favorite=NOT favorite WHERE id=?", [id])?;
         Ok(())
     }
 
     pub fn option(&self, key: &str, default: usize, count: usize) -> usize {
-        self.0
+        self.db
             .query_row("SELECT enabled FROM preferences WHERE name=?", [key], |r| {
                 r.get::<_, usize>(0)
             })
@@ -155,7 +166,7 @@ impl Store {
     }
 
     pub fn save_option(&self, key: &str, value: usize) -> Result<()> {
-        self.0.execute(
+        self.db.execute(
             "INSERT OR REPLACE INTO preferences VALUES(?,?)",
             params![key, value],
         )?;
@@ -163,7 +174,7 @@ impl Store {
     }
 
     pub fn enabled(&self, name: &str) -> Result<bool> {
-        self.0.query_row(
+        self.db.query_row(
             "SELECT coalesce((SELECT enabled FROM preferences WHERE name=?),0)",
             [name],
             |r| r.get(0),

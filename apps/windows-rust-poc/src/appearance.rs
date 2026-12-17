@@ -170,7 +170,12 @@ impl Palette {
         let mut accent = color(roles.accent.fill);
         // Keep dark-theme accents readable even for a dark system highlight.
         if dark && !contrast {
-            accent.l = accent.l.max(0.70);
+            accent.l = accent.l.max(0.65);
+            // Lift the green channel of Windows blue toward the WinUI dark accent.
+            // Fade the correction out for adjacent system hues.
+            let blue = (1. - (accent.h * 360. - 207.).abs() / 18.).max(0.) * accent.s;
+            accent.h -= blue * 9. / 360.;
+            accent.l += blue * 0.008 * (1. - accent.l);
         }
         let on_accent = color(roles.accent.foreground);
         let link = if dark && !contrast {
@@ -183,6 +188,9 @@ impl Palette {
         let neutral = if dark { rgb(0x202020) } else { rgb(0xf3f3f3) };
         let surface = if contrast {
             base
+        } else if dark && actual == Material::Acrylic {
+            // Cool, dark tint over DWM while retaining the desktop blur.
+            rgba(0x10182080).into()
         } else {
             Hsla::from(neutral).alpha(match actual {
                 Material::Solid => 1.,
@@ -198,7 +206,7 @@ impl Palette {
                 .background
                 .map(color)
                 .unwrap_or(white())
-                .alpha(if dark { 0.055 } else { 0.70 })
+                .alpha(if dark { 0.052 } else { 0.70 })
         };
         let line = if contrast {
             text

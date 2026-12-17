@@ -4,6 +4,20 @@ use gpui_kit::{
     component::tooltip::Tooltip,
 };
 
+pub(super) fn smooth_step(t: f32) -> f32 {
+    t * t * (3. - 2. * t)
+}
+
+// Interpolate premultiplied colors so the translucent control fill doesn't
+// turn into an opaque gray flash on its way to the accent.
+fn mix_fill(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let alpha = from.a * (1. - t) + to.a * t;
+    if alpha == 0. {
+        return transparent_black();
+    }
+    from.blend(to.alpha(to.a * t / alpha)).alpha(alpha)
+}
+
 pub fn glyph(icon: &'static str) -> Div {
     div()
         .font_family("Segoe Fluent Icons")
@@ -58,29 +72,47 @@ impl Panel {
     ) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover.as_deref() == Some(id);
-        let sample = |id: String, target: bool, w: &mut Window, cx: &mut App| {
+        let sample = |key: String, target: bool, ms, w: &mut Window, cx: &mut App| {
             let end = if target { 1f32 } else { 0. };
             if p.motion {
-                transition(id, end, Transition::new(Duration::from_millis(83)), w, cx)
+                transition(
+                    key,
+                    end,
+                    Transition::new(Duration::from_millis(ms)).ease(smooth_step),
+                    w,
+                    cx,
+                )
             } else {
                 end
             }
         };
-        let t = sample(format!("hover-{id}"), hover, w, cx);
-        let active = sample(format!("active-{id}"), selected, w, cx);
+        let t = sample(
+            format!("hover-{id}"),
+            hover,
+            if hover { 83 } else { 133 },
+            w,
+            cx,
+        );
+        let active = sample(
+            format!("active-{id}"),
+            selected,
+            if selected { 167 } else { 183 },
+            w,
+            cx,
+        );
         let base = if subtle {
             transparent_black()
         } else {
             p.control
         };
-        let rest = if subtle {
-            p.hover.opacity(t)
+        let hovered = if subtle || p.contrast {
+            p.hover
         } else {
-            base.blend(p.hover.opacity(t))
+            p.control.alpha(p.control.a + (1. - p.control.a) * 0.035)
         };
-        let fill = rest
-            .blend(p.accent.alpha(active))
-            .alpha(rest.a + (1. - rest.a) * active - 0.08 * t * active);
+        let rest = mix_fill(base, hovered, t);
+        let fill = mix_fill(rest, p.accent.opacity(1. - 0.065 * t), active);
+        let ink = smooth_step(((active - 0.32) / 0.32).clamp(0., 1.));
         bar()
             .id(id)
             .role(Role::Button)
@@ -94,7 +126,7 @@ impl Panel {
             .border_1()
             .border_color(if subtle { transparent_black() } else { p.line })
             .bg(fill)
-            .text_color(if selected { p.on_accent } else { p.text })
+            .text_color(mix_fill(p.text, p.on_accent, ink))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, &over, _, cx| {
                 if over {
@@ -107,8 +139,10 @@ impl Panel {
             .active(move |s| {
                 s.bg(if selected {
                     p.accent.opacity(0.8)
+                } else if subtle {
+                    p.pressed
                 } else {
-                    base.blend(p.pressed)
+                    base.opacity(0.72)
                 })
             })
             .focus_visible(move |s| s.border_color(p.text))
@@ -184,5 +218,30 @@ impl Panel {
                     .h(px(1. + t))
                     .bg(p.muted.opacity(0.72).blend(p.link.alpha(t))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Hsla, Rgba, mix_fill, rgb, smooth_step, white};
+
+    #[test]
+    fn translucent_button_keeps_accent_during_transition() {
+        let rest = white().alpha(0.065);
+        let blue = Hsla::from(rgb(0x4cc2ff));
+        assert_eq!(mix_fill(rest, blue, 0.), rest);
+        assert_eq!(mix_fill(rest, blue, 1.), blue);
+        let mid = Rgba::from(mix_fill(rest, blue, 0.5));
+        assert!((mid.a - 0.5325).abs() < 0.001);
+        assert!(mid.r < 0.36 && mid.b > 0.99);
+    }
+
+    #[test]
+    fn easing_starts_and_finishes_gently() {
+        assert_eq!(smooth_step(0.), 0.);
+        assert!(smooth_step(0.1) < 0.04);
+        assert_eq!(smooth_step(0.5), 0.5);
+        assert!(smooth_step(0.9) > 0.96);
+        assert_eq!(smooth_step(1.), 1.);
     }
 }

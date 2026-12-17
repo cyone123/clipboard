@@ -1,4 +1,34 @@
 use super::*;
+use gpui_kit::base::motion::{Transition, transition};
+
+impl Selection {
+    pub(super) fn toggle_multi(&mut self) {
+        self.multi = !self.multi;
+        self.ids.clear();
+    }
+
+    fn selected(&self, id: i64, idx: usize) -> bool {
+        if self.multi {
+            self.ids.contains(&id)
+        } else {
+            self.anchor == Some(idx)
+        }
+    }
+}
+
+// One clock for the viewport. Recycling a row after scrolling must not replay the entrance.
+fn entrance(ms: f32, idx: usize, direction: i8) -> (f32, f32, f32) {
+    let initial = direction == 0;
+    let delay = idx.min(5) as f32 * if initial { 24. } else { 12. };
+    let t = ((ms - delay) / if initial { 250. } else { 200. }).clamp(0., 1.);
+    let remaining = (1. - t).powi(3);
+    (
+        direction as f32 * 18. * remaining,
+        if initial { 22. * remaining } else { 0. },
+        1. - (1. - t).powi(2),
+    )
+}
+
 impl Panel {
     pub(super) fn animate_rows(&mut self, cx: &mut Context<Self>) {
         self.change += 1;
@@ -48,6 +78,7 @@ impl Panel {
             }
             cx.notify();
         } else {
+            sel.anchor = Some(idx);
             self.open(Popup::Preview(id), w, cx);
         }
     }
@@ -74,7 +105,7 @@ impl Panel {
             .ids
             .get(first)
             .and_then(|id| self.db.item(*id).ok())
-            .map_or(108., |r| if r.picture.is_some() { 188. } else { 108. });
+            .map_or(106., |r| if r.picture.is_some() { 186. } else { 106. });
         if self.tab != Filter::Queue {
             if let Err(e) = self.db.dismiss(&ids, true) {
                 self.error = Some(e.to_string());
@@ -136,7 +167,7 @@ impl Panel {
         if self.tab == Filter::Favorites || self.filters.hide_stars {
             let index = self.ids.iter().position(|x| *x == id).unwrap_or_default();
             self.refresh(false, cx);
-            self.shift = Some((index, 108.));
+            self.shift = Some((index, 106.));
         } else {
             self.star = Some(id);
         }
@@ -155,26 +186,20 @@ impl Panel {
         self.animate_rows(cx);
     }
 
-    fn row(&self, item: Item, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, item: Item, idx: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let Item {
             id,
             title,
             source,
+            time,
             picture,
             favorite,
         } = item;
         let key = id as usize;
-        let mins = (5000 - id) * 3;
-        let time = match mins {
-            0 => "刚刚".into(),
-            1..60 => format!("{mins} 分钟前"),
-            60..1440 => format!("{} 小时前", mins / 60),
-            _ => format!("{} 天前", mins / 1440),
-        };
         let queued = self.tab == Filter::Queue;
-        let selected = self.selection.ids.contains(&id);
-        let height = if picture.is_some() { 188. } else { 108. };
+        let selected = self.selection.selected(id, idx);
+        let height = if picture.is_some() { 186. } else { 106. };
         let mut body = stack().flex_1().min_w_0().gap(px(16.));
         body = match picture {
             Some(i) => body.child(
@@ -200,10 +225,13 @@ impl Panel {
         };
         let detail = if queued {
             format!("第 {} 项 · {source}", idx + 1)
-        } else if picture.is_some() {
-            format!("图片 · {source}")
+        } else if let Some(i) = picture {
+            format!(
+                "320 × 200 · PNG · {:.1} KB",
+                self.photos[i].bytes.len() as f32 / 1024.
+            )
         } else {
-            format!("文本 · {source}")
+            format!("{} 字符", title.encode_utf16().count())
         };
         body = body.child(
             bar()
@@ -211,7 +239,11 @@ impl Panel {
                 .text_size(px(11.))
                 .text_color(p.muted)
                 .child(detail)
-                .child(time),
+                .child(
+                    div()
+                        .opacity(if p.contrast { 1. } else { 0.74 })
+                        .child(time),
+                ),
         );
         let actions = if queued {
             bar()
@@ -263,32 +295,68 @@ impl Panel {
                     ),
             )
         };
-        let fill = if selected && p.contrast {
-            p.accent
-        } else if selected {
-            p.card
-                .blend(p.accent.opacity(0.15))
-                .alpha(p.card.a.max(0.22))
+        let over = self.hovered_row == Some(id);
+        let hover = transition(
+            format!("over-{id}"),
+            over as u8 as f32,
+            Transition::new(Duration::from_millis(if over { 83 } else { 133 })),
+            w,
+            cx,
+        );
+        let motion = if selected {
+            Transition::new(Duration::from_millis(167))
         } else {
-            p.card
+            Transition::new(Duration::from_millis(233)).ease(smooth_step)
         };
+        let mark = transition(format!("mark-{id}"), selected as u8 as f32, motion, w, cx);
+        let card_height = height - 12.;
+        // Keep the stroke legible during contraction, then fade the last segment.
+        let indicator = 4. + (card_height - 40.) * mark;
+        let ink = smooth_step((mark / 0.6).min(1.));
         let card = bar()
             .id(("row", key))
+            .relative()
             .w_full()
-            .h(px(height - 8.))
-            .pl(px(14.))
-            .pr(px(19.))
+            .h(px(card_height))
+            .pl(px(10.))
+            .pr(px(15.))
             .gap(px(16.))
-            .bg(fill)
+            .bg(p.card)
             .rounded(px(10.))
-            .border_1()
-            .border_color(if selected || self.selection.anchor == Some(idx) {
-                p.link
-            } else {
-                p.line
+            .when(p.contrast, |d| {
+                d.border_1()
+                    .border_color(if selected || over { p.accent } else { p.line })
             })
-            .hover(move |s| s.bg(fill.blend(p.hover)))
-            .active(move |s| s.bg(fill.blend(p.pressed)))
+            .on_hover(cx.listener(move |this, &over, _, cx| {
+                if over {
+                    this.hovered_row = Some(id);
+                } else if this.hovered_row == Some(id) {
+                    this.hovered_row = None;
+                }
+                cx.notify();
+            }))
+            .active(move |s| s.bg(p.pressed))
+            .when(!p.contrast, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(10.))
+                        .bg(p.hover.opacity(hover * 0.85 + mark * 0.15)),
+                )
+            })
+            .when(mark > 0., |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px((card_height - indicator) / 2.))
+                        .w(px(3.))
+                        .h(px(indicator))
+                        .rounded(px(1.5))
+                        .bg(p.accent.opacity(ink)),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, w, cx| {
@@ -305,19 +373,18 @@ impl Panel {
                     .min_w_0()
                     .h_full()
                     .cursor_pointer()
-                    .when(self.selection.multi, |d| {
-                        d.child(
-                            glyph(if selected { "\u{e73a}" } else { "\u{e739}" })
-                                .text_color(p.link),
-                        )
-                    })
                     .child(body)
                     .on_click(
                         cx.listener(move |this, e, w, cx| this.choose_row(id, idx, e, w, cx)),
                     ),
             )
             .child(actions);
-        let wrapper = div().w_full().h(px(height)).child(card);
+        let wrapper = div()
+            .w_full()
+            .h(px(height))
+            .px(px(4.))
+            .pt(px(3.))
+            .child(card);
         if self.exiting.contains(&id) {
             wrapper
                 .with_animation(("exit", key), animation(83), |d, t| d.opacity(1. - t))
@@ -358,25 +425,20 @@ impl Panel {
                     ))
                 });
         } else {
+            let label = if self.selection.multi {
+                "取消"
+            } else {
+                "多选"
+            };
             footer = footer.child(
-                self.button(
-                    if self.selection.multi {
-                        "取消"
-                    } else {
-                        "多选"
-                    },
-                    "\u{e762}",
-                    self.selection.multi,
-                    w,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.selection = Selection {
-                        multi: !this.selection.multi,
-                        ..Default::default()
-                    };
-                    cx.notify();
-                })),
+                self.base_button("multi-select", self.selection.multi, false, w, cx)
+                    .aria_label(label)
+                    .child(glyph("\u{e762}").text_size(px(12.)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selection.toggle_multi();
+                        cx.notify();
+                    })),
             );
             if !self.selection.ids.is_empty() {
                 footer = footer
@@ -426,6 +488,14 @@ impl Panel {
         }
         footer
             .child(div().flex_1())
+            .when(!self.selection.ids.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(self.palette.muted)
+                        .child(format!("{} 项", self.selection.ids.len())),
+                )
+            })
             .when(self.selection.ids.is_empty(), |d| {
                 d.child(
                     div()
@@ -444,7 +514,7 @@ impl Panel {
             )
     }
 
-    pub(super) fn history(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn history(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut tabs = bar().flex_shrink_0();
         for (tab, label, icon) in [
             (Filter::History, "历史", "\u{e81c}"),
@@ -453,6 +523,11 @@ impl Panel {
         ] {
             tabs = tabs.child(self.button(label, icon, self.tab == tab, w, cx).on_click(
                 cx.listener(move |this, _, w, cx| {
+                    if this.tab == tab {
+                        return;
+                    }
+                    this.list_direction = if tab as u8 > this.tab as u8 { 1 } else { -1 };
+                    this.list_started = None;
                     this.tab = tab;
                     this.refresh(true, cx);
                     this.close(w, cx);
@@ -469,14 +544,39 @@ impl Panel {
                     .on_click(cx.listener(|this, _, w, cx| this.open(Popup::Filter, w, cx))),
             );
         }
+        let elapsed = self
+            .list_started
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            .as_secs_f32()
+            * 1000.;
+        let direction = self.list_direction;
+        let entering = self.palette.motion && elapsed < if direction == 0 { 370. } else { 260. };
+        if entering {
+            w.request_animation_frame();
+        }
         let view = cx.entity().downgrade();
-        let records = list(self.scroll.clone(), move |idx, _, cx| {
+        let records = list(self.scroll.clone(), move |idx, w, cx| {
             view.update(cx, |this, cx| {
                 let Some(&id) = this.ids.get(idx) else {
                     return div().into_any_element();
                 };
                 match this.db.item(id) {
-                    Ok(item) => this.row(item, idx, cx),
+                    Ok(item) => {
+                        let row = this.row(item, idx, w, cx);
+                        if entering {
+                            let (x, y, opacity) = entrance(elapsed, idx, direction);
+                            div()
+                                .relative()
+                                .left(px(x))
+                                .top(px(y))
+                                .opacity(opacity)
+                                .child(row)
+                                .into_any_element()
+                        } else {
+                            row
+                        }
+                    }
                     Err(e) => div().child(e.to_string()).into_any_element(),
                 }
             })
@@ -526,15 +626,45 @@ impl Panel {
             .gap(px(16.))
             .child(tabs)
             .when(!queue, |s| s.child(self.search(w, cx)))
-            .child(body)
-            .when(!self.selection.ids.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(self.palette.muted)
-                        .child(format!("已选择 {} 项", self.selection.ids.len())),
-                )
-            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .pt(px(14.))
+                    .child(body),
+            )
             .child(self.footer(w, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Selection, entrance};
+    #[test]
+    fn multi_selection_does_not_leave_a_phantom_anchor() {
+        let mut sel = Selection {
+            anchor: Some(0),
+            ..Default::default()
+        };
+        assert!(sel.selected(17, 0));
+        sel.toggle_multi();
+        assert!(!sel.selected(17, 0));
+        sel.ids.insert(18);
+        assert!(sel.selected(18, 1));
+        sel.ids.remove(&18);
+        assert!(!sel.selected(18, 1));
+        sel.toggle_multi();
+        assert!(sel.selected(17, 0));
+    }
+
+    #[test]
+    fn entrance_staggers_and_settles() {
+        assert!(entrance(40., 0, 0).2 > entrance(40., 2, 0).2);
+        assert_eq!(entrance(50., 0, 1).0, -entrance(50., 0, -1).0);
+        for (ms, dir) in [(370., 0), (260., 1), (260., -1)] {
+            assert_eq!(entrance(ms, 4999, dir), (0., 0., 1.));
+        }
     }
 }

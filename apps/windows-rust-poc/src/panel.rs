@@ -18,7 +18,12 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Popup {
@@ -73,6 +78,9 @@ pub struct Panel {
     leaving: bool,
     page_epoch: usize,
     hover: Option<SharedString>,
+    hovered_row: Option<i64>,
+    list_started: Option<Instant>,
+    list_direction: i8,
     star: Option<i64>,
     inserted: Vec<i64>,
     shift: Option<(usize, f32)>,
@@ -145,6 +153,9 @@ impl Panel {
             leaving: false,
             page_epoch: 0,
             hover: None,
+            hovered_row: None,
+            list_started: None,
+            list_direction: 0,
             star: None,
             inserted: vec![],
             shift: None,
@@ -179,11 +190,13 @@ impl Panel {
         self.star = None;
         self.popup = None;
         self.hover = None;
+        self.hovered_row = None;
         cx.notify();
     }
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
         self.hover = None;
+        self.hovered_row = None;
         if self.settings || self.tab == Filter::Queue {
             self.focus.focus(w, cx);
         } else {
@@ -194,12 +207,14 @@ impl Panel {
     fn open(&mut self, popup: Popup, w: &mut Window, cx: &mut Context<Self>) {
         self.popup = Some(popup);
         self.hover = None;
+        self.hovered_row = None;
         self.overlay_focus.focus(w, cx);
         cx.notify();
     }
     fn navigate(&mut self, settings: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.settings = settings;
         self.hover = None;
+        self.hovered_row = None;
         self.page_epoch += 1;
         self.close(w, cx);
     }
@@ -219,13 +234,23 @@ impl Panel {
         match rows {
             Ok(ids) => {
                 let top = self.scroll.logical_scroll_top();
+                let current = self.selection.anchor.and_then(|i| self.ids.get(i)).copied();
                 self.ids = ids;
+                self.hovered_row = None;
                 self.scroll
-                    .reset_with_uniform_height(self.ids.len(), px(108.));
+                    .reset_with_uniform_height(self.ids.len(), px(106.));
                 if !reset && top.item_ix < self.ids.len() {
                     self.scroll.scroll_to(top);
                 }
-                self.selection = Selection::default();
+                let anchor = if reset {
+                    None
+                } else {
+                    current.and_then(|id| self.ids.iter().position(|&value| value == id))
+                };
+                self.selection = Selection {
+                    anchor: anchor.or_else(|| (!self.ids.is_empty()).then_some(0)),
+                    ..Default::default()
+                };
                 self.exiting.clear();
                 self.inserted.clear();
                 self.shift = None;
@@ -244,7 +269,7 @@ impl Panel {
             } else if self.settings {
                 self.navigate(false, w, cx);
             } else if self.selection.multi {
-                self.selection = Selection::default();
+                self.selection.toggle_multi();
                 cx.notify();
             } else {
                 let _ = self.tx.try_send(Command::Hide);
@@ -252,7 +277,7 @@ impl Panel {
             cx.stop_propagation();
         } else if self.popup.is_none() && !self.settings && !self.ids.is_empty() {
             match key {
-                "up" | "down" => {
+                "up" | "down" if !self.selection.multi => {
                     let idx = match (self.selection.anchor, key) {
                         (Some(i), "up") => i.saturating_sub(1),
                         (Some(i), _) => (i + 1).min(self.ids.len() - 1),
@@ -262,7 +287,7 @@ impl Panel {
                     self.scroll.scroll_to_reveal_item(idx);
                     cx.notify();
                 }
-                "enter" => {
+                "enter" if !self.selection.multi => {
                     if let Some(i) = self.selection.anchor {
                         self.open(Popup::Preview(self.ids[i]), w, cx);
                     }
@@ -329,7 +354,7 @@ impl Render for Panel {
             .size_full()
             .gap(px(16.))
             .px(px(24.))
-            .pt(px(12.))
+            .pt(px(6.))
             .pb(px(16.))
             .child(self.heading(w, cx))
             .child(page)

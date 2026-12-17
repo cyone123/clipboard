@@ -79,7 +79,7 @@ impl Panel {
             cx.notify();
         } else {
             sel.anchor = Some(idx);
-            self.open(Popup::Preview(id), w, cx);
+            self.output(id, true, w, cx);
         }
     }
 
@@ -192,6 +192,7 @@ impl Panel {
             id,
             title,
             source,
+            detail,
             time,
             picture,
             favorite,
@@ -208,11 +209,7 @@ impl Panel {
                     .h(px(120.))
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .child(
-                        img(self.photos[i].clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    ),
+                    .child(img(i).size_full().object_fit(ObjectFit::Cover)),
             ),
             None => body.child(
                 div()
@@ -225,13 +222,8 @@ impl Panel {
         };
         let detail = if queued {
             format!("第 {} 项 · {source}", idx + 1)
-        } else if let Some(i) = picture {
-            format!(
-                "320 × 200 · PNG · {:.1} KB",
-                self.photos[i].bytes.len() as f32 / 1024.
-            )
         } else {
-            format!("{} 字符", title.encode_utf16().count())
+            detail
         };
         body = body.child(
             bar()
@@ -502,7 +494,7 @@ impl Panel {
                         .text_size(px(11.))
                         .text_color(self.palette.muted)
                         .child(if self.hotkey {
-                            "模拟数据"
+                            "正在监听"
                         } else {
                             "快捷键不可用"
                         }),
@@ -594,7 +586,7 @@ impl Panel {
                 .child(if queue {
                     "暂无队列内容"
                 } else {
-                    "没有匹配的记录"
+                    "暂无匹配记录，复制文本或图片后查看"
                 })
                 .when(queue, |d| {
                     d.child(

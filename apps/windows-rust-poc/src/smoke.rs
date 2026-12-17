@@ -16,6 +16,7 @@ use windows_sys::Win32::{
 pub struct Smoke {
     step: usize,
     initial: Option<(WindowId, HWND)>,
+    hit: Option<std::thread::JoinHandle<(isize, isize)>>,
 }
 
 impl Smoke {
@@ -64,10 +65,25 @@ impl Smoke {
                     })
                     .unwrap();
                     self.initial = Some(identity);
-                    tray.simulate_toggle(true);
+                    // Send only to the test window. Its message loop needs to be
+                    // free to process GPUI hit testing, so probe off the UI thread.
+                    let raw = hwnd as usize;
+                    let sender = tx.clone();
+                    self.hit = Some(std::thread::spawn(move || {
+                        let result = hit_test(raw as HWND);
+                        sender.try_send(Command::Toggle).unwrap();
+                        result
+                    }));
                 }
                 1 => {
                     assert_eq!(Some(identity), self.initial);
+                    let (title, close) = self.hit.take().unwrap().join().unwrap();
+                    assert_eq!(
+                        title,
+                        windows_sys::Win32::UI::WindowsAndMessaging::HTCAPTION as isize
+                    );
+                    assert_ne!(title, close);
+                    eprintln!("PASS: native draggable title, independent close button");
                     tray.simulate_toggle(false);
                 }
                 2 => {
@@ -84,5 +100,28 @@ impl Smoke {
             }
         }
         self.step += 1;
+    }
+}
+
+fn hit_test(hwnd: HWND) -> (isize, isize) {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::*,
+    };
+    unsafe {
+        let mut rect = RECT::default();
+        GetClientRect(hwnd, &mut rect);
+        let probe = |x| {
+            let mut point = POINT {
+                x,
+                y: rect.bottom * 30 / 680,
+            };
+            let packed = |p: POINT| ((p.y as u16 as usize) << 16 | p.x as u16 as usize) as isize;
+            SendMessageW(hwnd, WM_MOUSEMOVE, 0, packed(point));
+            ClientToScreen(hwnd, &mut point);
+            SendMessageW(hwnd, WM_NCHITTEST, 0, packed(point))
+        };
+        (probe(rect.right / 2), probe(rect.right * 438 / 480))
     }
 }

@@ -119,8 +119,8 @@ impl Panel {
             } else {
                 "快捷键已占用，请使用托盘图标。"
             })
-            .child("仅使用本地示例数据，不监听系统剪贴板。")
-            .child("单击记录可预览，右键可加入临时队列。");
+            .child("文本和图片历史仅保存在本机。")
+            .child("单击或按 Enter 粘贴，右键可复制、预览。");
         let details = if p.motion {
             details
                 .with_animation("expand", animation(167), |s, t| {
@@ -309,7 +309,7 @@ impl Panel {
                     .child(if clear {
                         "只清空临时队列，保留历史记录。".into()
                     } else {
-                        format!("将删除选中的 {} 条模拟记录。", self.pending.len())
+                        format!("将删除选中的 {} 条记录。", self.pending.len())
                     }),
             )
             .child(separator(p))
@@ -363,101 +363,134 @@ impl Panel {
                     .when(modal, |d| d.bg(black().alpha(0.32)))
                     .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
             );
-        let content =
-            match popup {
-                Popup::Filter => self.filter_menu(w, cx),
-                Popup::Choice(key) => {
-                    let mut menu = stack().w(px(158.)).p(px(4.));
-                    for (idx, label) in choices(key).iter().copied().enumerate() {
-                        let selected = idx == self.selected(key);
-                        menu = menu.child(
-                            menu_item(label, label, if selected { "\u{e73e}" } else { "" }, p)
-                                .when(selected, |d| d.bg(p.hover).text_color(p.link))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    match this.db.save_option(key, idx) {
-                                        Ok(()) => {
-                                            this.options = Options::load(&this.db);
-                                            this.appearance(w, cx);
-                                        }
-                                        Err(e) => this.error = Some(e.to_string()),
+        let content = match popup {
+            Popup::Filter => self.filter_menu(w, cx),
+            Popup::Choice(key) => {
+                let mut menu = stack().w(px(158.)).p(px(4.));
+                for (idx, label) in choices(key).iter().copied().enumerate() {
+                    let selected = idx == self.selected(key);
+                    menu = menu.child(
+                        menu_item(label, label, if selected { "\u{e73e}" } else { "" }, p)
+                            .when(selected, |d| d.bg(p.hover).text_color(p.link))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                match this.db.save_option(key, idx) {
+                                    Ok(()) => {
+                                        this.options = Options::load(&this.db);
+                                        this.appearance(w, cx);
                                     }
-                                    this.close(w, cx);
-                                })),
-                        );
-                    }
-                    menu
-                }
-                Popup::Menu(id) => stack()
-                    .w(px(174.))
-                    .p(px(4.))
-                    .child(menu_item("preview", "预览", "\u{e890}", p).on_click(
-                        cx.listener(move |this, _, w, cx| this.open(Popup::Preview(id), w, cx)),
-                    ))
-                    .when(self.tab != Filter::Queue, |d| {
-                        d.child(menu_item("enqueue", "加入队列", "\u{e8fd}", p).on_click(
-                            cx.listener(move |this, _, w, cx| this.enqueue(vec![id], w, cx)),
-                        ))
-                    })
-                    .child(separator(p))
-                    .child(
-                        menu_item(
-                            "discard",
-                            if self.tab == Filter::Queue {
-                                "移出队列"
-                            } else {
-                                "删除"
-                            },
-                            "\u{e74d}",
-                            p,
-                        )
-                        .text_color(p.danger)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if this.tab == Filter::Queue {
-                                this.remove(vec![id], cx);
+                                    Err(e) => this.error = Some(e.to_string()),
+                                }
                                 this.close(w, cx);
-                            } else {
-                                this.confirm_remove(vec![id], w, cx);
-                            }
-                        })),
-                    ),
-                Popup::Preview(id) => {
-                    let mut content = stack()
-                        .w(px(394.))
-                        .p(px(22.))
-                        .gap(px(14.))
-                        .child(heading("预览"));
-                    if let Ok(item) = self.db.item(id) {
-                        if let Some(i) = item.picture {
-                            let picture = img(self.photos[i].clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain);
-                            let picture = if p.motion {
-                                picture
-                                    .with_animation("zoom", animation(167), |image, t| {
-                                        image.h(px(200. + t * 16.))
-                                    })
-                                    .into_any_element()
-                            } else {
-                                picture.into_any_element()
-                            };
-                            content = content.child(bar().h(px(216.)).child(picture));
+                            })),
+                    );
+                }
+                menu
+            }
+            Popup::Menu(id) => stack()
+                .w(px(174.))
+                .p(px(4.))
+                .child(
+                    menu_item("copy", "复制", "\u{e8c8}", p)
+                        .on_click(cx.listener(move |this, _, w, cx| this.output(id, false, w, cx))),
+                )
+                .child(
+                    menu_item("paste", "粘贴", "\u{e77f}", p)
+                        .on_click(cx.listener(move |this, _, w, cx| this.output(id, true, w, cx))),
+                )
+                .child(menu_item("preview", "预览", "\u{e890}", p).on_click(
+                    cx.listener(move |this, _, w, cx| this.open(Popup::Preview(id), w, cx)),
+                ))
+                .when(self.tab != Filter::Queue, |d| {
+                    d.child(
+                        menu_item("enqueue", "加入队列", "\u{e8fd}", p).on_click(
+                            cx.listener(move |this, _, w, cx| this.enqueue(vec![id], w, cx)),
+                        ),
+                    )
+                })
+                .child(separator(p))
+                .child(
+                    menu_item(
+                        "discard",
+                        if self.tab == Filter::Queue {
+                            "移出队列"
+                        } else {
+                            "删除"
+                        },
+                        "\u{e74d}",
+                        p,
+                    )
+                    .text_color(p.danger)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.tab == Filter::Queue {
+                            this.remove(vec![id], cx);
+                            this.close(w, cx);
+                        } else {
+                            this.confirm_remove(vec![id], w, cx);
                         }
-                        content = content.child(item.title).child(
+                    })),
+                ),
+            Popup::Preview(id) => {
+                let mut content = stack()
+                    .w(px(394.))
+                    .p(px(22.))
+                    .gap(px(14.))
+                    .child(heading("预览"));
+                if let Ok(item) = self.db.item(id) {
+                    let image = item.picture.is_some();
+                    if let Some(i) = item.picture {
+                        let picture = img(i).size_full().object_fit(ObjectFit::Contain);
+                        let picture = if p.motion {
+                            picture
+                                .with_animation("zoom", animation(167), |image, t| {
+                                    image.h(px(200. + t * 16.))
+                                })
+                                .into_any_element()
+                        } else {
+                            picture.into_any_element()
+                        };
+                        content = content.child(bar().h(px(216.)).child(picture));
+                    }
+                    let text = if image {
+                        item.detail
+                    } else if let Ok(crate::store::Payload::Text(text)) = self.db.payload(id) {
+                        text
+                    } else {
+                        item.title
+                    };
+                    content = content
+                        .child(
+                            div()
+                                .id("preview-body")
+                                .max_h(px(210.))
+                                .overflow_y_scroll()
+                                .child(text),
+                        )
+                        .child(
                             div()
                                 .text_size(px(12.))
                                 .text_color(p.muted)
                                 .child(item.source),
                         );
-                    }
-                    content.child(
-                        self.button("关闭", "", true, w, cx)
-                            .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-                    )
                 }
-                Popup::Delete | Popup::ClearQueue => {
-                    self.confirmation(popup == Popup::ClearQueue, w, cx)
-                }
-            };
+                content.child(
+                    bar()
+                        .justify_end()
+                        .child(
+                            self.button("关闭", "", false, w, cx)
+                                .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                        )
+                        .child(self.button("复制", "", false, w, cx).on_click(
+                            cx.listener(move |this, _, w, cx| this.output(id, false, w, cx)),
+                        ))
+                        .child(self.button("粘贴", "", true, w, cx).on_click(
+                            cx.listener(move |this, _, w, cx| this.output(id, true, w, cx)),
+                        )),
+                )
+            }
+            Popup::Delete | Popup::ClearQueue => {
+                self.confirmation(popup == Popup::ClearQueue, w, cx)
+            }
+        };
         let mut surface = content
             .occlude()
             .rounded(px(8.))
@@ -471,7 +504,7 @@ impl Panel {
             Popup::Menu(_) => surface
                 .absolute()
                 .left(self.menu_at.x.min(px(296.)))
-                .top(self.menu_at.y.min(px(548.))),
+                .top(self.menu_at.y.min(px(480.))),
             Popup::Choice(_) => surface
                 .absolute()
                 .right(px(35.))

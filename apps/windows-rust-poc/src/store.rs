@@ -3,7 +3,6 @@ use std::path::Path;
 
 pub struct Store {
     db: Connection,
-    sample_epoch: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -20,68 +19,82 @@ pub struct Item {
     pub title: String,
     pub source: String,
     pub time: String,
-    pub picture: Option<usize>,
+    pub picture: Option<std::sync::Arc<gpui_kit::Image>>,
+    pub detail: String,
     pub favorite: bool,
 }
 
-const SAMPLES: &[(&str, &str)] = &[
-    ("周五下午三点，在 2 号会议室讨论新版本的交互细节。", "微信"),
-    ("山间日落", "照片"),
-    (
-        "https://learn.microsoft.com/windows/apps/design/",
-        "Microsoft Edge",
-    ),
-    ("cargo build --release --locked", "Windows 终端"),
-    ("采购清单：咖啡豆、滤纸、燕麦奶、柠檬", "记事本"),
-    ("海岸晨光", "截图工具"),
-    ("每周进度 · 完成搜索、收藏和窗口管理", "飞书"),
-    (
-        "SELECT id, title FROM history ORDER BY id DESC",
-        "Visual Studio Code",
-    ),
-    ("高山湖畔", "照片"),
-    ("明早 08:20 出发，记得带上相机和充电器。", "微信"),
-    ("#0067C0", "画图"),
-    ("设计稿评审意见已整理到共享文档，欢迎补充。", "Teams"),
-];
+pub enum Payload {
+    Text(String),
+    Png(Vec<u8>),
+}
+
+pub struct Capture {
+    pub data: Payload,
+    pub thumb: Option<Vec<u8>>,
+    pub detail: String,
+}
+
+impl Capture {
+    pub fn text(text: String) -> Self {
+        Self {
+            detail: format!("{} 字符", text.encode_utf16().count()),
+            data: Payload::Text(text),
+            thumb: None,
+        }
+    }
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut db = Connection::open(path)?;
-        let tx = db.transaction()?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS history(
-            id INTEGER PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL,
-            picture INTEGER, favorite INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS dismissed(id INTEGER PRIMARY KEY);
+        let db = Connection::open(path)?;
+        db.execute_batch("PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS history(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB UNIQUE NOT NULL,
+            title TEXT NOT NULL, source TEXT NOT NULL, detail TEXT NOT NULL,
+            captured INTEGER NOT NULL, revision INTEGER NOT NULL,
+            favorite INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+            thumb BLOB, body TEXT, png BLOB);
+            CREATE INDEX IF NOT EXISTS recent ON history(revision DESC);
             CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY, enabled INTEGER NOT NULL);")?;
-        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM history)", [], |r| {
-            r.get::<_, bool>(0)
-        })? {
-            let mut add = tx.prepare("INSERT INTO history VALUES (?1, ?2, ?3, ?4, ?5)")?;
-            for n in 0..5000usize {
-                let (title, source) = SAMPLES[n % SAMPLES.len()];
-                let picture = match n % SAMPLES.len() {
-                    1 => Some(0),
-                    5 => Some(1),
-                    8 => Some(2),
-                    _ => None,
-                };
-                let id = 5000 - n;
-                let title = if n < SAMPLES.len() {
-                    title.to_owned()
-                } else {
-                    format!("{title} · {id:04}")
-                };
-                add.execute(params![id, title, source, picture, n % 7 == 0])?;
-            }
-        }
-        tx.commit()?;
-        // Keep simulated capture times stable across redraws and page switches.
-        let sample_epoch = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
-        Ok(Self { db, sample_epoch })
+        Ok(Self { db })
     }
 
-    // Keep only keys in the list. Read the visible records through a cached statement.
+    pub fn capture(&self, capture: Capture, source: &str) -> Result<i64> {
+        use sha2::{Digest, Sha256};
+        let (body, png, title, digest) = match capture.data {
+            Payload::Text(text) => {
+                let title = text
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+                    .replace(['\r', '\n'], " ");
+                let hash = Sha256::digest(text.as_bytes());
+                (Some(text), None, title, hash)
+            }
+            Payload::Png(data) => {
+                let hash = Sha256::digest(&data);
+                (None, Some(data), "图片".into(), hash)
+            }
+        };
+        self.db.query_row(
+            "INSERT INTO history(digest,title,source,detail,captured,revision,thumb,body,png)
+            VALUES(?,?,?,?,unixepoch(),(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?)
+            ON CONFLICT(digest) DO UPDATE SET source=excluded.source, captured=excluded.captured,
+            revision=excluded.revision,removed=0 RETURNING id",
+            params![
+                &digest[..],
+                title,
+                source,
+                capture.detail,
+                capture.thumb,
+                body,
+                png
+            ],
+            |r| r.get(0),
+        )
+    }
+
     pub fn search(
         &self,
         filter: Filter,
@@ -91,11 +104,11 @@ impl Store {
         days: usize,
     ) -> Result<Vec<i64>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT id FROM history
-            WHERE id NOT IN (SELECT id FROM dismissed) AND (?1=0 OR favorite) AND (?2=0 OR (?2=1 AND picture IS NULL) OR (?2=2 AND picture IS NOT NULL))
-            AND (?4=0 OR NOT favorite) AND (?5=0 OR id>5000-480*?5)
-            AND (?3='' OR instr(lower(title),?3)>0 OR instr(lower(source),?3)>0)
-            ORDER BY id DESC",
+            "SELECT id FROM history WHERE removed=0 AND (?1=0 OR favorite)
+            AND (?2=0 OR (?2=1 AND thumb IS NULL) OR (?2=2 AND thumb IS NOT NULL))
+            AND (?4=0 OR NOT favorite) AND (?5=0 OR captured > unixepoch()-86400*?5)
+            AND (?3='' OR instr(lower(coalesce(body,title)),?3)>0 OR instr(lower(source),?3)>0)
+            ORDER BY revision DESC",
         )?;
         stmt.query_map(
             params![
@@ -111,34 +124,36 @@ impl Store {
     }
 
     pub fn item(&self, id: i64) -> Result<Item> {
+        self.db.prepare_cached("SELECT title, source, thumb, favorite, strftime('%m-%d %H:%M', captured, 'unixepoch', 'localtime'), detail FROM history WHERE id=?")?
+        .query_row([id],|r| Ok(Item {
+            id,title:r.get(0)?, source:r.get(1)?, favorite:r.get(3)?, time:r.get(4)?, detail:r.get(5)?,
+            picture:r.get::<_,Option<Vec<u8>>>(2)?.map(|png|std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png,png)))
+        }))
+    }
+
+    pub fn payload(&self, id: i64) -> Result<Payload> {
         self.db
-            .prepare_cached(
-                "SELECT title, source, picture, favorite,
-                strftime('%m-%d %H:%M', ?2 - (5000-id)*180, 'unixepoch', 'localtime')
-                FROM history WHERE id=?1",
-            )?
-            .query_row([id, self.sample_epoch], |r| {
-                Ok(Item {
-                    id,
-                    title: r.get(0)?,
-                    source: r.get(1)?,
-                    picture: r.get(2)?,
-                    favorite: r.get(3)?,
-                    time: r.get(4)?,
-                })
+            .prepare_cached("SELECT body,png FROM history WHERE id=? AND removed=0")?
+            .query_row([id], |r| match r.get::<_, Option<String>>(0)? {
+                Some(text) => Ok(Payload::Text(text)),
+                None => Ok(Payload::Png(r.get(1)?)),
             })
+    }
+
+    pub fn purge(&self) -> Result<()> {
+        self.db.execute("DELETE FROM history WHERE removed=1", [])?;
+        Ok(())
     }
 
     pub fn dismiss(&self, ids: &[i64], removed: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
+        if removed {
+            tx.execute("DELETE FROM history WHERE removed=1", [])?;
+        }
         for id in ids {
             tx.execute(
-                if removed {
-                    "INSERT OR IGNORE INTO dismissed VALUES (?)"
-                } else {
-                    "DELETE FROM dismissed WHERE id=?"
-                },
-                [id],
+                "UPDATE history SET removed=? WHERE id=?",
+                params![removed, id],
             )?;
         }
         tx.commit()
@@ -190,45 +205,28 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
-    fn filtered_history_and_undo() -> Result<()> {
+    fn live_history() -> Result<()> {
         let db = Store::open(Path::new(":memory:"))?;
-        assert_eq!(db.search(Filter::History, "", 0, false, 1)?.len(), 480);
-        assert_eq!(db.search(Filter::History, "", 1, false, 0)?.len(), 3750);
-        assert!(!db.search(Filter::History, "", 0, true, 0)?.contains(&5000));
-        let ids = [5000, 4999];
-        db.mark(4999)?;
-        db.dismiss(&ids, true)?;
-        assert_eq!(db.search(Filter::History, "", 0, false, 0)?.len(), 4998);
-        assert!(
-            !db.search(Filter::Favorites, "", 0, false, 0)?
-                .contains(&4999)
-        );
-        db.dismiss(&ids, false)?;
-        assert_eq!(db.search(Filter::Favorites, "", 2, false, 0)?[0], 4999);
-        db.save_option("theme", 2)?;
-        assert_eq!(db.option("theme", 0, 3), 2);
-        Ok(())
-    }
-
-    #[test]
-    fn fixture_and_filters() -> Result<()> {
-        let db = Store::open(Path::new(":memory:"))?;
-        let ids = db.search(Filter::History, "", 0, false, 0)?;
-        assert_eq!((ids.len(), ids[0], ids[4999]), (5000, 5000, 1));
-        assert_eq!(db.search(Filter::History, "", 2, false, 0)?.len(), 1250);
-        assert_eq!(
-            db.search(Filter::History, "山间日落", 0, false, 0)?[0],
-            4999
-        );
-        assert_eq!(db.search(Filter::History, "CARGO", 0, false, 0)?[0], 4997);
-        assert!(
-            db.search(Filter::History, "no match!", 0, false, 0)?
-                .is_empty()
-        );
-        db.toggle(4999)?;
-        assert_eq!(db.search(Filter::Favorites, "照片", 0, false, 0)?[0], 4999);
-        db.set("release", true)?;
-        assert!(db.enabled("release")?);
+        let all = || db.search(Filter::History, "", 0, false, 0);
+        assert!(all()?.is_empty());
+        let text = format!("{}\r\n结尾🦀", "a".repeat(300));
+        let a = db.capture(Capture::text(text.clone()), "记事本")?;
+        db.mark(a)?;
+        let b = db.capture(Capture::text("other".into()), "Browser")?;
+        assert_eq!(all()?, [b, a]);
+        assert_eq!(db.capture(Capture::text(text.clone()), "编辑器")?, a);
+        assert_eq!(all()?, [a, b]);
+        assert_eq!(db.search(Filter::Favorites, "结尾", 1, false, 1)?, [a]);
+        assert_eq!(db.search(Filter::History, "browser", 0, true, 1)?, [b]);
+        assert!(matches!(db.payload(a)?,Payload::Text(t) if t==text));
+        assert_eq!(db.item(a)?.title.len(), 200);
+        db.dismiss(&[a], true)?;
+        assert!(db.payload(a).is_err());
+        db.dismiss(&[a], false)?;
+        assert!(db.item(a)?.favorite);
+        db.dismiss(&[a], true)?;
+        db.purge()?;
+        assert!(db.item(a).is_err());
         Ok(())
     }
 }

@@ -4,7 +4,6 @@ mod settings;
 use crate::{
     Command,
     appearance::{Material, Options, Palette},
-    pictures,
     store::{Filter, Item, Store},
 };
 use async_channel::Sender;
@@ -21,7 +20,6 @@ use gpui_kit::{
 use std::{
     collections::BTreeSet,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -62,7 +60,6 @@ pub struct Panel {
     filters: Filters,
     ids: Vec<i64>,
     scroll: ListState,
-    photos: Vec<Arc<Image>>,
     settings: bool,
     release: bool,
     expanded: bool,
@@ -99,12 +96,16 @@ impl Panel {
         let options = Options::load(&db);
         let palette = Palette::apply(options, window, cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索剪贴板历史"));
-        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.refresh(true, cx);
-            } else {
-                cx.notify();
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.refresh(true, cx),
+            InputEvent::PressEnter { .. }
+                if this.popup.is_none() && !this.settings && !this.selection.multi =>
+            {
+                if let Some(i) = this.selection.anchor {
+                    let _ = this.tx.try_send(Command::Write(this.ids[i], true));
+                }
             }
+            _ => cx.notify(),
         })
         .detach();
         input.update(cx, |s, cx| s.focus(window, cx));
@@ -137,7 +138,6 @@ impl Panel {
             filters: Filters::default(),
             ids: vec![],
             scroll: ListState::new(0, ListAlignment::Top, px(40.)),
-            photos: pictures::landscapes(),
             settings: false,
             release,
             expanded: false,
@@ -218,6 +218,46 @@ impl Panel {
         self.page_epoch += 1;
         self.close(w, cx);
     }
+    pub fn recorded(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.tab == Filter::Queue {
+            return;
+        }
+        let multi = self.selection.multi;
+        let selected = std::mem::take(&mut self.selection.ids);
+        let at_top = self.scroll.logical_scroll_top().item_ix == 0;
+        self.refresh(!multi && at_top, cx);
+        if multi {
+            self.selection.multi = true;
+            self.selection.ids = selected;
+        }
+        if self.ids.first() == Some(&id) && at_top && !self.settings && self.palette.motion {
+            self.inserted = vec![id];
+            self.animate_rows(cx);
+        }
+    }
+
+    pub fn status(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error = Some(message.clone());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = view.update(cx, |p, cx| {
+                if p.error.as_ref() == Some(&message) {
+                    p.error = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn output(&mut self, id: i64, paste: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_some() {
+            self.close(w, cx);
+        }
+        let _ = self.tx.try_send(Command::Write(id, paste));
+    }
+
     fn refresh(&mut self, reset: bool, cx: &mut Context<Self>) {
         let f = &self.filters;
         let rows = if self.tab == Filter::Queue {
@@ -287,9 +327,9 @@ impl Panel {
                     self.scroll.scroll_to_reveal_item(idx);
                     cx.notify();
                 }
-                "enter" if !self.selection.multi => {
+                "enter" if !self.selection.multi && self.focus.is_focused(w) => {
                     if let Some(i) = self.selection.anchor {
-                        self.open(Popup::Preview(self.ids[i]), w, cx);
+                        self.output(self.ids[i], true, w, cx);
                     }
                 }
                 _ => return,
@@ -309,7 +349,9 @@ impl Panel {
                     .flex_1()
                     .h_full()
                     .gap(px(12.))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                    .when(self.popup.is_none(), |d| {
+                        d.window_control_area(WindowControlArea::Drag)
+                    })
                     .child(
                         bar()
                             .size(px(34.))

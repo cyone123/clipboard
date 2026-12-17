@@ -93,7 +93,8 @@ final class FileStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-        let ok = (response as? HTTPURLResponse)?.statusCode == 200 && response.expectedContentLength <= Invite.limit
+        let expected = sink == nil ? 204 : 200
+        let ok = (response as? HTTPURLResponse)?.statusCode == expected && response.expectedContentLength <= Invite.limit
         if !ok { failure = ClipError.invalidPayload }
         completionHandler(ok ? .allow : .cancel)
     }

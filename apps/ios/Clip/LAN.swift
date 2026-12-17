@@ -254,14 +254,19 @@ extension LAN {
         guard let id = trusted?.deviceId else { throw ClipError.pairing }
         var outgoing = [Change]()
         var uploads = [String:Change]()
+        var previousRemote: [String:Int]?
         repeat {
             let request = Request(cursors: try await history.cursors(), changes: outgoing)
             let page = try ExchangePage(await send("exchange", request))
             try await history.receive(page.changes, peer: id)
             if !page.changes.isEmpty { refresh() }
             for asset in page.missing { uploads[asset.contentId] = asset }
+            let advanced = try await history.cursors() != request.cursors
+            let stalled = !outgoing.isEmpty && previousRemote == page.cursors
+            previousRemote = page.cursors
             outgoing = try await history.page(after: page.cursors)
-            if page.changes.isEmpty && outgoing.isEmpty { break }
+            // A relay can itself have an origin gap. Keep the durable events and retry next round.
+            if !advanced && (outgoing.isEmpty || stalled) { break }
         } while true
         var failures = 0
         for asset in uploads.values {

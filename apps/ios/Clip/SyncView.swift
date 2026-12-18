@@ -289,12 +289,18 @@ struct Dashboard: View {
 private struct Tabs: View {
     @ObservedObject var model: SyncModel
     @ObservedObject var transfers: Transfers
+    private var pendingCount: Int {
+        let local = model.history.deviceID
+        let single = transfers.rows.values.flatMap { $0 }.filter { $0.state == "pending" && $0.recipient == local }
+        let batches = transfers.batches.values.flatMap { $0 }.filter { $0.state == "pending" && $0.recipient == local }
+        return single.count + batches.count
+    }
     var body: some View {
         TabView {
             HistoryView(history: model.history, sync: model).tabItem { Label("历史", systemImage: "clipboard") }
             TransferView(model: model, files: model.files)
                 .tabItem { Label("传输", systemImage: "arrow.left.arrow.right") }
-                .badge(transfers.rows.values.flatMap { $0 }.filter { $0.state == "pending" && $0.recipient == model.history.deviceID }.count)
+                .badge(pendingCount)
             SyncView(model: model).tabItem { Label("设置", systemImage: "gearshape") }
         }
 

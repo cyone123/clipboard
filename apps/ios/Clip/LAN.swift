@@ -174,6 +174,7 @@ final class LAN {
         var request = URLRequest(url: base.appending(path: path))
         request.httpMethod = "POST"
         request.httpBody = data
+        if path.hasPrefix("file-transfer/") { request.setValue("1,2", forHTTPHeaderField: "X-Clip-File-Versions") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // The diagnostic probe replaces the session to test an intentionally wrong pin.
         // Always use the active session's verifier, never the original pairing candidate.

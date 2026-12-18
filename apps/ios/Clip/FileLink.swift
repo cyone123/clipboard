@@ -55,6 +55,7 @@ extension LAN {
     func binary(_ action: String, _ file: Invite) async throws -> URLRequest {
         let signed = try await proof("file-v1-" + action, JSONEncoder().encode(file))
         var request = URLRequest(url: base.appending(path: "file-transfer/v1/" + action))
+        request.setValue("1,2", forHTTPHeaderField: "X-Clip-File-Versions")
         request.setValue(signed.base64EncodedString(), forHTTPHeaderField: "X-Clip-Proof")
         request.httpMethod = action == "download" ? "GET" : "PUT"
         request.timeoutInterval = 60
@@ -65,13 +66,15 @@ extension LAN {
 // One serial URLSession delegate queue owns the sink until didCompleteWithError resumes the caller.
 final class FileStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let sink: IncomingFile?
+    let batch: BatchSink?
     private let progress: @Sendable (Int) -> Void
     private var completion: CheckedContinuation<Void,Error>?
     private var failure: Error?
     private var lastReport = 0
 
-    init(sink: IncomingFile? = nil, progress: @escaping @Sendable (Int) -> Void) {
+    init(sink: IncomingFile? = nil, batch: BatchSink? = nil, progress: @escaping @Sendable (Int) -> Void) {
         self.sink = sink
+        self.batch = batch
         self.progress = progress
     }
 
@@ -103,19 +106,21 @@ final class FileStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-        let expected = sink == nil ? 204 : 200
-        let ok = (response as? HTTPURLResponse)?.statusCode == expected && response.expectedContentLength <= Invite.limit
+        let expected = sink == nil && batch == nil ? 204 : 200
+        let ok = (response as? HTTPURLResponse)?.statusCode == expected && response.expectedContentLength <= (batch?.limit ?? Invite.limit)
         if !ok { failure = ClipError.invalidPayload }
         completionHandler(ok ? .allow : .cancel)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let sink, failure == nil else { return }
+        guard failure == nil else { return }
         do {
             for offset in stride(from: 0, to: data.count, by: 65536) {
-                try sink.append(data.dropFirst(offset).prefix(65536))
+                let part = data.dropFirst(offset).prefix(65536)
+                try sink?.append(part)
+                try batch?.append(part)
             }
-            report(sink.count)
+            report(sink?.count ?? batch?.count ?? 0)
         } catch { failure = error; dataTask.cancel() }
     }
 

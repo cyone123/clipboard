@@ -15,10 +15,13 @@ internal sealed partial class DesktopRuntime
     internal MainWindow? Window { get; private set; }
     internal bool CapturePaused => Service?.Paused ?? false;
     internal bool QueueCollecting => Service?.QueueCollecting ?? false;
-    internal bool QueueOperation { get; private set; }
-    internal bool Pasting { get; private set; }
+    private bool queueOperation;
+    internal bool QueueOperation { get => peer?.State.QueueOperation ?? queueOperation; private set => queueOperation=value; }
+    private bool pasting;
+    internal bool Pasting { get => peer?.State.Pasting ?? pasting; private set => pasting=value; }
     internal bool Quitting { get; private set; }
-    internal string? TrayInvite { get; private set; }
+    private string? trayInvite;
+    internal string? TrayInvite { get => peer?.State.TrayInvite ?? trayInvite; private set => trayInvite=value; }
     internal string? Status { get; private set; }
     internal event Action? Changed;
     internal event Action? TransfersChanged;
@@ -40,14 +43,14 @@ internal sealed partial class DesktopRuntime
         Host = new Native(this);
         var nativeClipboard = new ClipboardAccess(Host.MessageHwnd, Native.ClipboardSource);
         Clipboard = writer ?? nativeClipboard;
-        Service = new HistoryService(capture ?? nativeClipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest && !App.IsLifecycleTest);
+        Service = new HistoryService(capture ?? nativeClipboard, new HistoryRepository(), disableCapture: App.IsSmokeTest && !App.IsLifecycleTest && !App.IsProcessTest);
         this.restoreTarget = restoreTarget ?? Host.RestoreTarget;
         this.requestPaste = requestPaste ?? Native.RequestPasteAsync;
-        if (!App.IsSmokeTest || App.IsSettingsMemoryTest || App.IsFileTransferTest || App.IsLifecycleTest)
+        if (!App.IsSmokeTest || App.IsSettingsMemoryTest || App.IsFileTransferTest || App.IsLifecycleTest || App.IsProcessTest)
         {
             try
             {
-                Lan = new LanManager(Service, isolated: App.IsFileTransferTest || App.IsLifecycleTest);
+                Lan = new LanManager(Service, isolated: App.IsFileTransferTest || App.IsLifecycleTest || App.IsProcessTest);
                 Lan.WriteRequested = WriteLanClipboardAsync;
                 WebDav = new WebDavManager(Service, Lan);
                 Service.LanDiagnostic = () => "LAN: " + Lan.DiagnosticsJson() + "\nWebDAV: " + WebDav.Diagnostics();
@@ -72,6 +75,7 @@ internal sealed partial class DesktopRuntime
         releaseTimer = Dispatcher.CreateTimer();
         releaseTimer.IsRepeating = false;
         releaseTimer.Tick += async (_, _) => await ReleasePanelIfDueAsync();
+        if(!App.IsSmokeTest || App.IsProcessTest) uiProcess=new UiProcessSession(this);
     }
 
     private async void Capture() { if (!Quitting && !App.IsSmokeTest) await Service.CaptureAsync(); }
@@ -79,6 +83,7 @@ internal sealed partial class DesktopRuntime
     {
         if (Quitting) return;
         Host.UpdateTray();
+        revision++;
         Changed?.Invoke();
     });
     private void ServiceStatus(string text) => Dispatcher.TryEnqueue(() => Report(text));
@@ -90,6 +95,7 @@ internal sealed partial class DesktopRuntime
     private void Feedback(string text, bool queue = false)
     {
         if (Quitting) return;
+        if(uiProcess is not null) { uiProcess.Open(queue ? "queue" : "history",text); return; }
         if (releasing) { afterRelease = () => Feedback(text, queue); return; }
         ShowPanel();
         if (queue) Window?.ShowQueue();
@@ -119,6 +125,7 @@ internal sealed partial class DesktopRuntime
 
     internal MainWindow CreatePanel()
     {
+        if(uiProcess is not null) throw new InvalidOperationException("后台进程不能创建界面窗口。");
         if (Window is not null) return Window;
         ((App)Application.Current).EnsureUiResources();
         Window = new MainWindow(this);
@@ -127,6 +134,7 @@ internal sealed partial class DesktopRuntime
     internal void ShowPanel()
     {
         if (Quitting) return;
+        if(uiProcess is not null) { uiProcess.Open(); return; }
         if (releasing) { afterRelease = ShowPanel; return; }
         Host.RememberTarget();
         releaseTimer.Stop();
@@ -135,22 +143,25 @@ internal sealed partial class DesktopRuntime
     }
     internal void Toggle()
     {
+        if(uiProcess is not null) { uiProcess.Open("toggle"); return; }
         if (Window?.AppWindow.IsVisible == true && Host.IsPanelForeground) HidePanel();
         else ShowPanel();
     }
     internal void OpenSettings()
     {
         if (Quitting) return;
+        if(uiProcess is not null) { uiProcess.Open("settings"); return; }
         if (releasing) { afterRelease = OpenSettings; return; }
         ShowPanel(); Window?.Settings_Click(this, new RoutedEventArgs());
     }
     internal void OpenTransferPanel(bool fromNotice = false)
     {
         if (Quitting) return;
+        if(uiProcess is not null) { uiProcess.Open("transfers",notice:fromNotice); return; }
         if (releasing) { afterRelease = () => OpenTransferPanel(fromNotice); return; }
         ShowPanel(); Window?.OpenTransferPanel(fromNotice);
     }
-    internal void HidePanel() => Window?.HidePanel();
+    internal void HidePanel() { if(uiProcess is not null) { if(uiProcess.ProcessId!=0) uiProcess.Open("hide"); } else Window?.HidePanel(); }
     internal void PanelShown() { hiddenAt = 0; releaseTimer.Stop(); }
     internal void PanelHidden()
     {
@@ -182,6 +193,11 @@ internal sealed partial class DesktopRuntime
             await panel.DestroyAsync();
             Window = null;
             hiddenAt = 0;
+            if(peer is not null)
+            {
+                await peer.CallAsync<bool>("ui.retire",navigationSequence);
+                Quitting=true; peerTimer?.Stop(); Application.Current.Exit();
+            }
         }
         finally
         {
@@ -193,6 +209,7 @@ internal sealed partial class DesktopRuntime
 
     internal async Task WriteItemAsync(HistoryItem item, Func<bool>? allowed = null)
     {
+        if(peer is not null) { await peer.CallAsync<bool>("clipboard.item",item.Id); return; }
         if (item.Kind == "image")
         {
             var data = await Task.Run(() => Service.PrepareClipboardImageAsync(item));
@@ -227,13 +244,16 @@ internal sealed partial class DesktopRuntime
     internal async void ToggleCapture()
     {
         if (Quitting) return;
+        if(peer is not null) { await peer.CallAsync<bool>("capture.toggle"); return; }
         try { await Service.SaveSettingsAsync(Service.Settings with { Paused = !Service.Paused }); }
         catch (Exception error) { Diagnostics.Log("pause", error); Feedback("暂停状态保存失败，请重试。"); }
     }
-    internal bool CommandsBlocked => Quitting || QueueOperation || Pasting || Window?.CommandsBlocked == true;
-    internal async Task<bool> ChangeQueueAsync(Action<HistoryRepository> action)
+    internal bool CommandsBlocked => CommandBlocked(fromUi:false);
+    private bool CommandBlocked(bool fromUi) => Quitting || QueueOperation || Pasting ||
+        Window?.CommandsBlocked == true || !fromUi && uiProcess?.Busy == true;
+    internal async Task<bool> ChangeQueueAsync(Action<HistoryRepository> action, bool fromUi=false)
     {
-        if (CommandsBlocked) return false;
+        if (CommandBlocked(fromUi)) return false;
         QueueOperation = true;
         try { await Service.ChangeQueueAsync(action); Host.UpdateTray(); return true; }
         catch (Exception error)
@@ -246,9 +266,10 @@ internal sealed partial class DesktopRuntime
     }
     internal async void BackQueue() => await ChangeQueueAsync(r => r.BackQueue());
     internal async void ToggleQueueCollection() => await ToggleQueueCollectionAsync();
-    internal async Task ToggleQueueCollectionAsync()
+    internal async Task ToggleQueueCollectionAsync(bool fromUi=false)
     {
-        if (CommandsBlocked) return;
+        if(peer is not null) { await peer.CallAsync<bool>("queue.collect"); return; }
+        if (CommandBlocked(fromUi)) return;
         QueueOperation = true;
         try
         {
@@ -259,8 +280,8 @@ internal sealed partial class DesktopRuntime
                 var reset = state.Count > 0 && Service.Settings.QueueStartBehavior == "Replace";
                 if (state.Count > 0 && Service.Settings.QueueStartBehavior == "Ask")
                 {
-                    ShowPanel();
-                    var choice = await Window!.ConfirmQueueCollectionAsync();
+                    if(uiProcess is null) ShowPanel();
+                    var choice = uiProcess is not null ? await uiProcess.ConfirmCollectionAsync() : await Window!.ConfirmQueueCollectionAsync();
                     if (choice is null) return;
                     reset = choice.Value;
                 }
@@ -274,9 +295,14 @@ internal sealed partial class DesktopRuntime
         finally { QueueOperation = false; }
     }
     internal async void PasteQueueNext() => await PasteQueueNextAsync();
-    internal async Task PasteQueueNextAsync()
+    internal async Task PasteQueueNextAsync(bool fromUi=false)
     {
-        if (CommandsBlocked || Window?.SettingsOpen == true) return;
+        if(peer is not null)
+        {
+            Native.AllowSetForegroundWindow((uint)peer.ParentId);
+            await peer.CallAsync<bool>("queue.paste"); return;
+        }
+        if (CommandBlocked(fromUi) || Window?.SettingsOpen == true || !fromUi && uiProcess?.SettingsOpen == true) return;
         Pasting = true;
         QueuePasteLease? lease = null;
         var triggered = false;
@@ -309,12 +335,14 @@ internal sealed partial class DesktopRuntime
     }
 
     internal async void Quit() => await QuitAsync();
-    internal Task QuitAsync() => quitTask ??= StopAsync();
+    internal Task QuitAsync() => peer is not null ? QuitUiAsync() : quitTask ??= StopAsync();
     private async Task StopAsync()
     {
         Quitting = true;
         cleanupTimer.Stop(); releaseTimer.Stop();
         Host.ClipboardChanged -= Capture;
+        if(uiProcess is not null) await uiProcess.StopAsync();
+        CancelOutgoingPair();
         // Let in-flight leases and UI operations finish before stopping the capture queue.
         Window?.PrepareForExit();
         while (QueueOperation || Pasting || Window?.HasPendingOperation == true || releasing) await Task.Delay(25);
@@ -324,6 +352,7 @@ internal sealed partial class DesktopRuntime
         await Service.DrainAsync();
         Service.Changed -= ServiceChanged;
         Service.Status -= ServiceStatus;
+        if(uiProcess is not null) await uiProcess.DisposeAsync();
         Host.Dispose();
         Application.Current.Exit();
     }

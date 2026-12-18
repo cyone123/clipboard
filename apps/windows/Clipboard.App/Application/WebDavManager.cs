@@ -2,7 +2,7 @@ using Clip.Lan;
 
 namespace Clip;
 
-internal sealed class WebDavManager : IAsyncDisposable
+internal sealed partial class WebDavManager : IAsyncDisposable
 {
     private readonly HistoryService service;
     private readonly LanManager lan;
@@ -13,17 +13,18 @@ internal sealed class WebDavManager : IAsyncDisposable
     private Task? run;
     private volatile bool suspended;
     internal SyncCoordinator Coordinator { get; }
-    internal string Status { get; private set; }="WebDAV · 手动同步";
+    private string status="WebDAV · 手动同步";
+    internal string Status { get => remote?.State.Dav?.Status ?? status; private set => status=value; }
     internal event Action? Changed;
-    internal bool Running { get { lock(gate) return run is { IsCompleted:false }; } }
-    internal string Profile=>service.Repository.GetSetting("dav.profile")??"";
+    internal bool Running { get { if(remote is not null) return remote.State.Dav!.Running; lock(gate) return run is { IsCompleted:false }; } }
+    internal string Profile=>remote is not null ? remote.State.Dav!.Profile : service.Repository.GetSetting("dav.profile")??"";
     internal string Root=>service.Repository.GetSetting("dav.root")??"";
-    internal string Endpoint=>service.Repository.GetSetting("dav.endpoint")??"https://dav.jianguoyun.com/dav/";
-    internal string Directory=>service.Repository.GetSetting("dav.directory")??"clipboard/v1/";
-    internal string User=>service.Repository.GetSetting("dav.user")??"";
-    internal bool Automatic=>service.Repository.GetSetting("dav.auto")=="true";
+    internal string Endpoint=>remote is not null ? remote.State.Dav!.Endpoint : service.Repository.GetSetting("dav.endpoint")??"https://dav.jianguoyun.com/dav/";
+    internal string Directory=>remote is not null ? remote.State.Dav!.Directory : service.Repository.GetSetting("dav.directory")??"clipboard/v1/";
+    internal string User=>remote is not null ? remote.State.Dav!.User : service.Repository.GetSetting("dav.user")??"";
+    internal bool Automatic=>remote is not null ? remote.State.Dav!.Automatic : service.Repository.GetSetting("dav.auto")=="true";
     internal string Diagnostics()=>Protocol.Encode(new { channel=Coordinator.Channel.ToString(),configured=Profile!="",automatic=Automatic,running=Running,deviceValidation="pending" });
-    internal string LastSuccess=>Profile==""?"尚未同步":long.TryParse(service.Repository.DavGet(Profile,"last-success"),out var value)?DateTimeOffset.FromUnixTimeMilliseconds(value).ToLocalTime().ToString("MM-dd HH:mm:ss"):"尚未同步";
+    internal string LastSuccess=>remote is not null ? remote.State.Dav!.LastSuccess : Profile==""?"尚未同步":long.TryParse(service.Repository.DavGet(Profile,"last-success"),out var value)?DateTimeOffset.FromUnixTimeMilliseconds(value).ToLocalTime().ToString("MM-dd HH:mm:ss"):"尚未同步";
     internal WebDavManager(HistoryService service,LanManager lan,IDavCredentials? credentials=null,Func<string,string,string,WebDavTransport>? transportFactory=null)
     {
         this.service=service; this.lan=lan;
@@ -50,6 +51,7 @@ internal sealed class WebDavManager : IAsyncDisposable
     }
     internal async Task Configure(string endpoint,string directory,string user,string password)
     {
+        if(remote is not null) { await remote.CallAsync<bool>("dav.configure",new DavConfiguration(endpoint,directory,user,password)); return; }
         var root=ComposeRoot(endpoint,directory); var credentials=Credentials(root,user,password); var profile=Protocol.Hash(Protocol.Utf8(root+"\n"+user));
         await Stop(); var old=Profile; secrets.Save(profile,credentials.User,credentials.Password);
         await service.MutateAsync(r=> {
@@ -63,6 +65,7 @@ internal sealed class WebDavManager : IAsyncDisposable
     }
     internal Task Probe(string endpoint,string directory,string user,string password)
     {
+        if(remote is not null) return remote.CallAsync<bool>("dav.probe",new DavConfiguration(endpoint,directory,user,password));
         var root=ComposeRoot(endpoint,directory); var credentials=Credentials(root,user,password);
         return StartJob(async token=> { using var transport=Transport(root,credentials.User,credentials.Password); await transport.Probe(token); Status="连接测试通过 · 尚未同步历史"; },false);
     }
@@ -72,7 +75,7 @@ internal sealed class WebDavManager : IAsyncDisposable
         var policy=new DavRequestGate(k=>service.Repository.DavGet(profile,k),values=>service.Repository.DavWrite(profile,values),new Uri(root).Host.Equals("dav.jianguoyun.com",StringComparison.OrdinalIgnoreCase));
         var transport=factory(root,user,password); transport.BeforeRequest=_=> { policy.Before(); return Task.CompletedTask; }; transport.Policy=policy.Execute; return transport;
     }
-    internal Task Sync(bool manual=true) => StartJob(async token=> {
+    internal Task Sync(bool manual=true) => remote is not null ? remote.CallAsync<bool>("dav.sync",manual) : StartJob(async token=> {
         if(Coordinator.Channel!=SyncChannel.WebDav || Profile=="") throw new InvalidOperationException("请先保存WebDAV配置");
         var profile=Profile;
         if(!manual && service.Repository.DavGet(profile,"blocked")=="true") return;
@@ -105,14 +108,14 @@ internal sealed class WebDavManager : IAsyncDisposable
             }); return run;
         }
     }
-    internal void Cancel() { lock(gate) runToken?.Cancel(); }
+    internal void Cancel() { if(remote is not null) { remote.Call<bool>("dav.cancel"); return; } lock(gate) runToken?.Cancel(); }
     internal async Task Stop()
     {
         suspended=true;
         timerToken?.Cancel(); Task? pending; lock(gate) { runToken?.Cancel(); pending=run; }
         if(pending is not null) await pending;
     }
-    internal void SetAutomatic(bool value) { service.Repository.SetSetting("dav.auto",value.ToString().ToLowerInvariant()); Schedule(); }
+    internal void SetAutomatic(bool value) { if(remote is not null) { remote.Call<bool>("dav.automatic",value); return; } service.Repository.SetSetting("dav.auto",value.ToString().ToLowerInvariant()); Schedule(); }
     private void Schedule()
     {
         timerToken?.Cancel();

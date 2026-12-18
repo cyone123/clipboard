@@ -5,7 +5,7 @@ using Clip.Lan;
 
 namespace Clip;
 
-internal sealed class LanFileTransferManager
+internal sealed partial class LanFileTransferManager
 {
     private readonly DeviceIdentity identity;
     private readonly HistoryRepository repository;
@@ -54,9 +54,9 @@ internal sealed class LanFileTransferManager
         Server.Changed += () => Changed?.Invoke();
         Server.Contact += id => contacts[id] = Environment.TickCount64;
     }
-    internal string LocalId => identity.Hello.DeviceId;
-    internal IReadOnlyList<TrustedPeer> Peers => repository.Peers();
-    internal FileTransferInfo[] Rows => Server.LocalSnapshot().Concat(incoming.Values).Concat(recovered)
+    internal string LocalId => remote?.State.Transfers?.LocalId ?? identity.Hello.DeviceId;
+    internal IReadOnlyList<TrustedPeer> Peers => remote is not null ? remote.Call<Clip.Lan.TrustedPeer[]>("peers") : repository.Peers();
+    internal FileTransferInfo[] Rows => remote?.State.Transfers?.Rows ?? Server.LocalSnapshot().Concat(incoming.Values).Concat(recovered)
         .DistinctBy(x => x.File.Id).OrderByDescending(x => !FileTransfers.Terminal(x.State)).ThenByDescending(x => x.ExpiresAt).Take(256).ToArray();
     private sealed record JournalRow(FileTransferInfo Info, string? Source, string? Saved, string? Receipt);
 
@@ -88,22 +88,23 @@ internal sealed class LanFileTransferManager
             repository.SetSetting("file-transfer.partials", Protocol.Encode(partials));
         }
     }
-    internal string? Source(string id) => sources.GetValueOrDefault(id);
-    internal string? Saved(string id) => saved.GetValueOrDefault(id);
+    internal string? Source(string id) => remote is not null ? remote.State.Transfers!.Sources.GetValueOrDefault(id) : sources.GetValueOrDefault(id);
+    internal string? Saved(string id) => remote is not null ? remote.State.Transfers!.Saved.GetValueOrDefault(id) : saved.GetValueOrDefault(id);
     internal string PeerLabel(TrustedPeer peer)
     {
+        if(remote is not null) return remote.State.Transfers!.Labels.GetValueOrDefault(peer.Hello.DeviceId,peer.Hello.Name);
         var status = Legacy(peer) ? "需要更新 Clip" : availability.GetValueOrDefault(peer.Hello.DeviceId) ??
             (Connected(peer.Hello.DeviceId) ? "可接收" : "等待设备连接");
         return $"{peer.Hello.Name} · {(peer.Hello.ListenPort == 0 ? "Android" : "Windows")} · {status}";
     }
-    internal bool Legacy(TrustedPeer peer) => availability.GetValueOrDefault(peer.Hello.DeviceId) == "需要更新 Clip";
+    internal bool Legacy(TrustedPeer peer) => remote is not null ? remote.State.Transfers!.Legacy.GetValueOrDefault(peer.Hello.DeviceId) : availability.GetValueOrDefault(peer.Hello.DeviceId) == "需要更新 Clip";
     private bool Connected(string id) => contacts.TryGetValue(id, out var time) && Environment.TickCount64 - time < 55000;
-    internal bool WaitingForPeer(FileTransferInfo row) => !Connected(row.Recipient);
+    internal bool WaitingForPeer(FileTransferInfo row) => remote is not null ? remote.State.Transfers!.Waiting.GetValueOrDefault(row.File.Id) : !Connected(row.Recipient);
     internal string Name(string id) => Peers.FirstOrDefault(p => p.Hello.DeviceId == id)?.Hello.Name ?? "设备";
     internal string DefaultDirectory
     {
-        get => repository.GetSetting("file-transfer.directory") ?? InitialDirectory;
-        set => repository.SetSetting("file-transfer.directory", value);
+        get => remote?.State.Transfers?.Directory ?? repository.GetSetting("file-transfer.directory") ?? InitialDirectory;
+        set { if(remote is not null) remote.Call<bool>("files.directory",value); else repository.SetSetting("file-transfer.directory",value); }
     }
     internal string InitialDirectory => Path.Combine(Downloads(), "Clip");
 
@@ -130,6 +131,7 @@ internal sealed class LanFileTransferManager
 
     internal void Offer(string path, FileStream source, TrustedPeer peer)
     {
+        if(remote is not null) { remote.Call<bool>("files.offer",new OfferFile(path,peer.Hello.DeviceId)); source.Dispose(); return; }
         var id = Protocol.Id();
         if (lifetime.IsCancellationRequested || !Peers.Any(p => p.Hello.DeviceId == peer.Hello.DeviceId))
             throw new IOException("LAN 已关闭或设备已取消配对。");
@@ -269,6 +271,7 @@ internal sealed class LanFileTransferManager
 
     internal async Task Decide(FileTransferInfo row, string action, string? directory = null)
     {
+        if(remote is not null) { await remote.CallAsync<bool>("files.decide",new TransferDecision(row.File.Id,action,directory)); return; }
         var id = row.File.Id;
         var token = lifetime;
         if (!incoming.ContainsKey(id))

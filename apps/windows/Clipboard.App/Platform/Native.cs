@@ -7,6 +7,7 @@ internal sealed class Native : IDisposable
 {
     private const int TrayMessage = 0x8001;
     private readonly DesktopRuntime runtime;
+    private readonly bool uiOnly;
     private nint panel;
     private nint panelPrevious;
     private readonly WndProc panelCallback;
@@ -17,16 +18,17 @@ internal sealed class Native : IDisposable
     internal nint Target;
     private uint targetProcess;
     internal double Scale => GetDpiForWindow(Hwnd) / 96d;
-    internal bool IsPanelForeground => panel != 0 && GetForegroundWindow() == panel;
+    internal bool IsPanelForeground => panel != 0 && GetForegroundWindow() == panel || runtime.RemoteHwnd != 0 && GetForegroundWindow() == runtime.RemoteHwnd;
     internal bool IsForegroundInApp
     {
-        get { GetWindowThreadProcessId(GetForegroundWindow(), out var pid); return pid == Environment.ProcessId; }
+        get { GetWindowThreadProcessId(GetForegroundWindow(), out var pid); return pid == Environment.ProcessId || pid == runtime.OtherProcessId; }
     }
     internal void BringPanelToFront()
     {
         // Topmost only while the popup is visible; foreground activation is a separate request.
         SetWindowPos(Hwnd, (nint)(-1), 0, 0, 0, 0, 0x43);
         SetForegroundWindow(Hwnd);
+        if(runtime.OtherProcessId!=0) AllowSetForegroundWindow((uint)runtime.OtherProcessId);
     }
     internal void ReleaseTopmost() => SetWindowPos(Hwnd, (nint)(-2), 0, 0, 0, 0, 0x13);
     internal event Action? ClipboardChanged;
@@ -40,15 +42,17 @@ internal sealed class Native : IDisposable
     private static uint HotkeyModifiers => App.IsSmokeTest ? 0x400fu : 0x4003u;
     internal static readonly uint ActivateMessage = RegisterWindowMessage("Clip.Desktop.Activate");
 
-    internal Native(DesktopRuntime runtime)
+    internal Native(DesktopRuntime runtime, bool uiOnly=false)
     {
         this.runtime = runtime;
+        this.uiOnly=uiOnly;
         callback = Procedure;
         panelCallback = PanelProcedure;
-        MessageHwnd = CreateWindowEx(0x80, "STATIC", "Clip.Background", unchecked((int)0x80000000),
+        MessageHwnd = CreateWindowEx(0x80, "STATIC", uiOnly ? "Clip.UI" : App.IsSmokeTest ? $"Clip.Background.Test.{Environment.ProcessId}" : "Clip.Background", unchecked((int)0x80000000),
             0, 0, 0, 0, 0, 0, 0, 0);
         if (MessageHwnd == 0) throw new System.ComponentModel.Win32Exception();
         previous = SetWindowLongPtr(MessageHwnd, -4, Marshal.GetFunctionPointerForDelegate(callback));
+        if(uiOnly) return;
         ClipboardListening = AddClipboardFormatListener(MessageHwnd);
         if (!ClipboardListening) throw new System.ComponentModel.Win32Exception();
         var defaults = new AppSettings().HotkeyLetters;
@@ -68,10 +72,19 @@ internal sealed class Native : IDisposable
         Icon = trayIcon != 0 ? trayIcon : LoadIcon(0, (nint)32512),
         Tip = runtime.CapturePaused ? "Clip · 捕获已暂停" : runtime.QueueCollecting ? "Clip · 正在收集队列" : "Clip · 正在捕获"
     };
-    internal static void SignalExisting() => PostMessage((nint)0xffff, ActivateMessage, 0, 0);
+    internal static void SignalExisting()
+    {
+        var target=FindWindow("Static","Clip.Background");
+        if(target==0) return;
+        GetWindowThreadProcessId(target,out var pid);
+        AllowSetForegroundWindow(pid);
+        PostMessage(target,ActivateMessage,0,0);
+    }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern nint FindWindow(string className,string title);
     internal static void ShowStartupError() => MessageBox(0, "Clip 启动失败，请检查应用文件是否完整以及数据目录是否可写。诊断日志位于 %LOCALAPPDATA%\\Clip。", "Clip", 0x10);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int MessageBox(nint hwnd, string text, string title, uint type);
-    internal void RememberTarget() { var active = GetForegroundWindow(); GetWindowThreadProcessId(active, out var pid); if (active != 0 && pid != Environment.ProcessId) { Target = active; targetProcess = pid; } }
+    internal void RememberTarget() { var active = GetForegroundWindow(); GetWindowThreadProcessId(active, out var pid); if (active != 0 && pid != Environment.ProcessId && pid != runtime.OtherProcessId) { Target = active; targetProcess = pid; } }
+    internal void SetTarget(nint target) { Target=target; GetWindowThreadProcessId(target,out targetProcess); }
     internal bool RestoreTarget()
     {
         if (Target == 0 || !IsWindow(Target)) return false;
@@ -80,6 +93,7 @@ internal sealed class Native : IDisposable
     }
     internal bool ConfigureHotkeys(AppSettings settings)
     {
+        if(runtime.IsUiProcess) return true;
         var letters = settings.HotkeyLetters;
         if (letters.Distinct().Count() != letters.Length) return false;
         if (boundKeys.Count == 4 && letters.Select((letter, i) => boundKeys.GetValueOrDefault(i + 1) == letter[0]).All(v => v)) return true;
@@ -100,7 +114,7 @@ internal sealed class Native : IDisposable
         .Select((name, i) => boundKeys.TryGetValue(i + 1, out var key) ? $"{name}：Ctrl+Alt+{(char)key}" : $"{name}：未注册"));
     private nint Procedure(nint hwnd, uint message, nuint wparam, nint lparam)
     {
-        if (message == ActivateMessage) { RememberTarget(); runtime.ShowPanel(); return 0; }
+        if (!uiOnly && message == ActivateMessage) { RememberTarget(); runtime.ShowPanel(); return 0; }
         if (message == 0x312)
         {
             RememberTarget();
@@ -115,8 +129,8 @@ internal sealed class Native : IDisposable
         }
         if (message == 0x31d) ClipboardChanged?.Invoke();
         if (message is 0x1a or 0x31a) AppearanceChanged?.Invoke();
-        if (message == taskbarCreated) { var data = TrayData(); Shell_NotifyIcon(0, ref data); }
-        if (message == TrayMessage)
+        if (!uiOnly && message == taskbarCreated) { var data = TrayData(); Shell_NotifyIcon(0, ref data); }
+        if (!uiOnly && message == TrayMessage)
         {
             if ((int)lparam == 0x405) runtime.OpenTransferPanel(fromNotice: true);
             if ((int)lparam == 0x202) { RememberTarget(); runtime.Toggle(); }
@@ -205,7 +219,7 @@ internal sealed class Native : IDisposable
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     internal static bool SelectionModifierDown => (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x10) & 0x8000) != 0;
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
-    internal void UpdateTray() { var data = TrayData(); Shell_NotifyIcon(1, ref data); }
+    internal void UpdateTray() { if(runtime.IsUiProcess) return; var data = TrayData(); Shell_NotifyIcon(1, ref data); }
     internal void NotifyFileInvite()
     {
         var data = TrayData();
@@ -239,6 +253,7 @@ internal sealed class Native : IDisposable
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint h, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint h, int id);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] internal static extern bool AllowSetForegroundWindow(uint processId);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] internal static extern bool IsWindow(nint h);

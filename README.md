@@ -24,6 +24,7 @@ dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
 - [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
 - [Android 构建与使用](docs/windows-p2-progress.md)
 - [自动队列收集与恢复](docs/windows-automatic-queue.md)
+- [Windows 后台与 UI 分进程](docs/windows-ui-lifecycle.md)
 - [使用与验收说明](docs/windows-mvp-user-guide.md)
 
 P4 LAN 与 P5 WebDAV 双端同步已实现。设置中选择关闭/LAN/WebDAV，默认手动WebDAV、可选5分钟自动（Android仅前台）；WebDAV不更新剪贴板，无E2EE或云端自动清理。Android本地MVP及可选Shizuku增强已实现。构建、阶段证据与包校验见相应记录。

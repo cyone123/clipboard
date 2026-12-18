@@ -98,8 +98,8 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         pairing = ActionButton("允许新设备配对", () =>
         {
             CancelClient();
-            if (lan.Endpoint.PairingSecondsRemaining > 0) lan.Endpoint.CancelPairing();
-            else lan.Endpoint.OpenPairing();
+            if (lan.Pair.Seconds > 0) lan.CancelPairing();
+            else lan.OpenPairing();
             return Task.CompletedTask;
         });
         addDevices.Children.Add(pairing);
@@ -115,7 +115,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         var pairButtons = new Grid { ColumnSpacing = 8 };
         pairButtons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         pairButtons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var cancelPair = ActionButton("取消", () => { CancelClient(); lan.Endpoint.CancelPairing(); return Task.CompletedTask; });
+        var cancelPair = ActionButton("取消", () => { CancelClient(); lan.CancelPairing(); return Task.CompletedTask; });
         confirm = ActionButton("确认配对", Confirm);
         if (SyncSettingsControl.TryResource<Style>("AccentButtonStyle") is { } accent) confirm.Style = accent;
         pairButtons.Children.Add(cancelPair);
@@ -251,9 +251,10 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
 
     private async Task StartPair()
     {
+        if(lan.IsRemote) { await lan.StartRemotePairing(address.Text.Trim()); return; }
         if (!lan.Enabled || visit is not { } session) return;
         CancelClient();
-        lan.Endpoint.CancelPairing();
+        lan.CancelPairing();
         var candidate = new PairingClient(lan.Identity, address.Text.Trim());
         var attempt = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
         attempt.CancelAfter(TimeSpan.FromSeconds(120));
@@ -274,9 +275,10 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
 
     private async Task Confirm()
     {
+        if(lan.IsRemote) { await lan.ConfirmRemotePairing(); return; }
         if (client is null)
         {
-            lan.Endpoint.ConfirmPairing(lan.Endpoint.PairCode ?? throw new InvalidOperationException());
+            lan.Endpoint.ConfirmPairing(lan.Pair.Code ?? throw new InvalidOperationException());
             return;
         }
         var candidate = client;
@@ -352,8 +354,9 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         }
 
         var peers = history.Repository.Peers();
-        var seconds = lan.Endpoint.PairingSecondsRemaining;
-        var displayedCode = client is not null ? clientCode : lan.Endpoint.PairCode;
+        var seconds = lan.Pair.Seconds;
+        var outgoing = client is not null || lan.Pair.Outgoing;
+        var displayedCode = client is not null ? clientCode : lan.Pair.Code;
         var state = new LanSettingsState(
             lan.Enabled,
             peers.Count,
@@ -361,9 +364,9 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
             lan.HasConnectionErrors,
             lan.HasContentErrors,
             seconds,
-            client is not null || lan.Endpoint.HasPendingPair,
+            outgoing || lan.Pair.Pending,
             displayedCode is not null,
-            client is not null ? clientConfirmed : lan.Endpoint.PairConfirmedLocally);
+            client is not null ? clientConfirmed : lan.Pair.Confirmed);
 
         status.Text = state.Summary;
         description.Text = state.Description;
@@ -380,7 +383,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         }
         main.IsEnabled = !busy;
 
-        connect.IsEnabled = !busy && lan.Enabled && client is null;
+        connect.IsEnabled = !busy && lan.Enabled && !outgoing;
         port.IsEnabled = !busy && !lan.Enabled;
 
         var issue = uiProblem ?? (lan.Enabled ? lan.ConnectionProblem ?? lan.Problem : null) ?? "";
@@ -391,7 +394,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         Show(retryContent, state.ShowContentRetry);
         Show(addDevices, lan.Enabled);
 
-        pairing.IsEnabled = client is null && !busy;
+        pairing.IsEnabled = !outgoing && !busy;
         pairing.Content = seconds > 0 ? "停止等待新设备" : "允许新设备配对";
         countdown.Text = state.ShowPairing ? $"配对窗口剩余 {seconds / 60:00}:{seconds % 60:00}" : state.Countdown;
         Show(countdown, seconds > 0);
@@ -403,7 +406,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
             ? "正在生成配对码…"
             : client is not null
                 ? $"与 {client.Server?.Name} 核对配对码"
-                : $"与 {lan.Endpoint.PairName} 核对配对码";
+                : $"与 {lan.Pair.Name} 核对配对码";
         code.Text = displayedCode ?? "";
         AutomationProperties.SetName(code, "配对码 " + string.Join(" ", code.Text.ToCharArray()));
         confirm.Content = state.Confirmed ? "已确认，等待对方…" : "确认配对";
@@ -485,7 +488,7 @@ internal sealed class LanSettingsControl : UserControl, IDisposable
         // delegate roots this control and, via showDialog, the entire settings page.
         timer.Tick -= Timer_Tick;
         CancelClient();
-        lan.Endpoint.CancelPairing();
+        lan.CancelPairing();
     }
 
     public void Dispose()

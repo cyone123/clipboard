@@ -376,7 +376,7 @@ public sealed partial class MainWindow : Window
         if (queueVisible)
         {
             if (e.Key == VirtualKey.Delete && QueueList.SelectedItem is PasteQueueRow row && !FocusWithinAction())
-            { e.Handled = true; await QueueActionAsync(r => r.RemoveQueueEntry(row.Id)); }
+            { e.Handled = true; await QueueActionAsync(new("queue.remove",[row.Id])); }
             if (e.Key == VirtualKey.Enter && FocusWithin(QueueList) && !FocusWithinAction())
             { e.Handled = true; await PasteQueueNextAsync(); }
             if (e.Key == VirtualKey.Escape) { e.Handled = true; HidePanel(); }
@@ -415,6 +415,13 @@ public sealed partial class MainWindow : Window
         pasting = true;
         try
         {
+            if(runtime.IsUiProcess)
+            {
+                Native.AllowSetForegroundWindow((uint)runtime.OtherProcessId);
+                HidePanel();
+                await runtime.PasteHistoryAsync(item.Id);
+                return;
+            }
             if (!await WriteAsync(item)) return;
             HidePanel();
             if (!host.RestoreTarget()) { ShowPanel(); ShowStatus("内容已复制；无法恢复目标窗口，请手动 Ctrl+V 粘贴。"); return; }
@@ -454,7 +461,7 @@ public sealed partial class MainWindow : Window
                 ShowStatus("原文件或文件夹已移动、删除或无法访问。");
                 return false;
             }
-            clipboard.WriteFiles(paths);
+            await WriteItemAsync(item);
             return true;
         }
         await WriteItemAsync(item);
@@ -599,7 +606,7 @@ public sealed partial class MainWindow : Window
     {
         if (items.Length == 0) return;
         uiOperations++;
-        try { await service.MutateAsync(r => r.SetFavorite(items.Select(i => i.Id), !items.All(i => i.Favorite))); }
+        try { await service.ExecuteAsync(new("favorite", items.Select(i => i.Id).ToArray(), !items.All(i => i.Favorite))); }
         catch (Exception ex) { Diagnostics.Log("favorite", ex); ShowStatus("收藏更新失败，请重试。"); }
         finally { uiOperations--; }
     }
@@ -619,7 +626,7 @@ public sealed partial class MainWindow : Window
                 PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
                 DestructiveButton = ContentDialogButton.Primary
             };
-            if (await ShowDialogAsync(dialog, confirmation: true) == ContentDialogResult.Primary) await service.MutateAsync(r => r.Delete(items.Select(i => i.Id)));
+            if (await ShowDialogAsync(dialog, confirmation: true) == ContentDialogResult.Primary) await service.ExecuteAsync(new("delete",items.Select(i => i.Id).ToArray()));
         }
         catch (Exception ex) { Diagnostics.Log("delete", ex); ShowStatus("删除失败，请重试。"); }
         finally { dialogOpen = false; }

@@ -263,7 +263,7 @@ internal sealed class SyncSettingsControl : UserControl, IDisposable
     {
         if (disposed) return;
         refreshing = true;
-        var current = dav.Coordinator.Channel;
+        var current = dav.Channel;
         channel.SelectedIndex = (int)current;
         channelHint.Text = current switch
         {

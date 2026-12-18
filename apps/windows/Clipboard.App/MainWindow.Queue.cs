@@ -76,9 +76,9 @@ public sealed partial class MainWindow
         RestoreQueueButton.Visibility = state.HasPrevious ? Visibility.Visible : Visibility.Collapsed;
         QueueList.CanDragItems = QueueList.CanReorderItems = !state.Busy && !queueOperation;
     }
-    private async Task<bool> QueueActionAsync(Action<HistoryRepository> action)
+    private async Task<bool> QueueActionAsync(HistoryCommand command)
     {
-        var result = await runtime.ChangeQueueAsync(action);
+        var result = await runtime.ExecuteQueueCommandAsync(command);
         await RefreshAsync(preserveRows: true);
         return result;
     }
@@ -89,7 +89,7 @@ public sealed partial class MainWindow
     private async Task AddQueueAsync(string[] ids)
     {
         if (ids.Length == 0) return;
-        var added = await QueueActionAsync(r => r.AddToQueue(ids));
+        var added = await QueueActionAsync(new("queue.add",ids));
         // Explicit feedback because the user remains in the history tab.
         if (added && !queueVisible) ShowStatus("已将所选内容加入队列。");
     }
@@ -134,14 +134,14 @@ public sealed partial class MainWindow
             if (await ShowDialogAsync(dialog, confirmation: true) != ContentDialogResult.Primary) return;
         }
         finally { dialogOpen = false; }
-        await QueueActionAsync(r => r.ClearQueue());
+        await QueueActionAsync(new("queue.clear"));
         host.UpdateTray();
     }
-    internal async void BackQueue() => await QueueActionAsync(r => r.BackQueue());
+    internal async void BackQueue() => await QueueActionAsync(new("queue.back"));
     private async void RestorePreviousQueue_Click(object sender, RoutedEventArgs e) =>
-        await QueueActionAsync(r => r.RestorePreviousQueue());
+        await QueueActionAsync(new("queue.restore"));
     private async void QueueRemove_Click(object sender, RoutedEventArgs e)
-    { if ((sender as FrameworkElement)?.Tag is string id) await QueueActionAsync(r => r.RemoveQueueEntry(id)); }
+    { if ((sender as FrameworkElement)?.Tag is string id) await QueueActionAsync(new("queue.remove",[id])); }
     private async void QueueUp_Click(object sender, RoutedEventArgs e) => await MoveQueueAsync(sender, -1);
     private async void QueueDown_Click(object sender, RoutedEventArgs e) => await MoveQueueAsync(sender, 1);
     private async Task MoveQueueAsync(object sender, int delta)
@@ -151,7 +151,7 @@ public sealed partial class MainWindow
         if (index < 0 || target < 0 || target >= ids.Count) return;
         (ids[index], ids[target]) = (ids[target], ids[index]);
         var revision = queueRevision;
-        await QueueActionAsync(r => r.ReorderQueue(ids, revision));
+        await QueueActionAsync(new("queue.reorder",ids.ToArray(),Revision:revision));
     }
     private void Queue_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
     {
@@ -162,7 +162,7 @@ public sealed partial class MainWindow
     {
         var ids = queueRows.Select(r => r.Id).ToArray(); var revision = dragRevision;
         queueDragging = false;
-        await QueueActionAsync(r => r.ReorderQueue(ids, revision));
+        await QueueActionAsync(new("queue.reorder",ids.ToArray(),Revision:revision));
     }
 
     internal async void PasteQueueNext() => await PasteQueueNextAsync();

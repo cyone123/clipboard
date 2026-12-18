@@ -2,7 +2,7 @@ using System.ComponentModel;
 
 namespace Clip;
 
-internal sealed class HistoryService
+internal sealed partial class HistoryService
 {
     private readonly IClipboardCapture clipboard;
     internal HistoryRepository Repository { get; }
@@ -21,7 +21,7 @@ internal sealed class HistoryService
     private (QueuePasteLease Lease, IDisposable Fence)? activePaste;
     internal AppSettings Settings { get; private set; }
     internal bool Paused => Settings.Paused;
-    internal bool QueueCollecting => collectionSession is not null;
+    internal bool QueueCollecting => remote?.State.QueueCollecting ?? (collectionSession is not null);
     internal event Action? Changed;
     internal event Action<string>? Status;
     internal event Action<string>? ExternalCaptured;
@@ -198,7 +198,7 @@ internal sealed class HistoryService
         }
         finally { serial.Release(); }
     });
-    internal Task SaveSettingsAsync(AppSettings settings) => captures.RunAsync(async () =>
+    internal Task SaveSettingsAsync(AppSettings settings) => remote is not null ? SaveRemoteSettingsAsync(settings) : captures.RunAsync(async () =>
     {
         await serial.WaitAsync().ConfigureAwait(false);
         try
@@ -216,7 +216,9 @@ internal sealed class HistoryService
         finally { serial.Release(); }
         Changed?.Invoke();
     });
-    internal Task MutateAsync(Action<HistoryRepository> change) => captures.RunAsync(() => MutateCoreAsync(change));
+    internal Task MutateAsync(Action<HistoryRepository> change) => remote is null
+        ? captures.RunAsync(() => MutateCoreAsync(change))
+        : throw new InvalidOperationException("界面写操作必须通过后台命令执行。");
     private async Task MutateCoreAsync(Action<HistoryRepository> change)
     {
         await serial.WaitAsync().ConfigureAwait(false);

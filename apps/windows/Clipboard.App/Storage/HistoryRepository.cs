@@ -7,10 +7,19 @@ namespace Clip;
 
 internal sealed partial class HistoryRepository : IHistoryRepository
 {
-    internal static string DataDirectory { get; } = Environment.GetCommandLineArgs().Contains("--smoke-test")
+    internal static string DataDirectory { get; } = Environment.GetCommandLineArgs().Contains("--ui")
+        ? Environment.GetEnvironmentVariable("CLIP_UI_DATA") ?? throw new InvalidOperationException("缺少后台数据目录。")
+        : Environment.GetCommandLineArgs().Contains("--smoke-test")
         ? Path.Combine(Path.GetTempPath(), "ClipSmokeTest", Environment.ProcessId.ToString())
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Clip");
     private readonly string connectionString;
+    private readonly IDesktopPeer? remote;
+    internal HistoryRepository(IDesktopPeer remote)
+    {
+        this.remote = remote;
+        connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(remote.State.DataDirectory,"history.db"),
+            Mode = SqliteOpenMode.ReadOnly, Pooling = true }.ToString();
+    }
     private readonly object gate = new();
     // Monotonic admission time of the last successfully stored automatic external copy.
     // Intentionally not persisted: restart, mode/interval changes and restore reset grouping.
@@ -96,6 +105,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
     // Save only if the same image is still active when inference finishes.
     internal bool SaveImageOcrText(HistoryItem image, string text)
     {
+        if (remote is not null) return remote.Call<bool>("ocr.save", new OcrResult(image,text));
         lock (gate)
         {
             using var db = Open();
@@ -292,6 +302,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
     }
     internal void SetSetting(string key, string value)
     {
+        if (remote is not null) { remote.Call<bool>("setting.write",new SettingWrite(key,value)); return; }
         lock (gate) { using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "INSERT INTO settings VALUES($key,$value) ON CONFLICT(key) DO UPDATE SET value=$value"; cmd.Parameters.AddWithValue("$key", key); cmd.Parameters.AddWithValue("$value", value); cmd.ExecuteNonQuery(); }
     }
 }

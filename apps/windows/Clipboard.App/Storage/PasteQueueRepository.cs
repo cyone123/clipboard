@@ -16,6 +16,7 @@ internal sealed partial class HistoryRepository
     { lock (gate) { using var db = Open(); return ReadQueue(db); } }
     internal (PasteQueueState State, IReadOnlyList<PasteQueueRow> Items) GetQueueView()
     {
+        if(remote is not null) {var view=remote.Call<QueueView>("queue.view");return (view.State,view.Items);}
         lock (gate) return (GetQueueState(), GetQueueRows());
     }
     internal (int Count, long ImageBytes, int PreviousCount) QueueStatistics()

@@ -4,6 +4,8 @@ namespace Clip;
 
 public partial class App : Application
 {
+    internal static bool IsUiProcess => Environment.GetCommandLineArgs().Contains("--ui");
+    internal static bool IsProcessTest => Environment.GetCommandLineArgs().Contains("--process-lifecycle-test") || Environment.GetCommandLineArgs().Contains("--process-parent-probe");
     internal static bool IsSmokeTest => Environment.GetCommandLineArgs().Contains("--smoke-test");
     internal static bool IsSettingsMemoryTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--settings-memory-test");
     internal static bool IsFileTransferTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--file-transfer-test");
@@ -11,6 +13,7 @@ public partial class App : Application
     private DesktopRuntime? runtime;
     internal static bool IsLifecycleTest => IsSmokeTest && Environment.GetCommandLineArgs().Contains("--lifecycle-test");
     private bool uiResourcesLoaded;
+    internal bool UiResourcesLoaded => uiResourcesLoaded;
     internal void EnsureUiResources()
     {
         if (uiResourcesLoaded) return;
@@ -32,13 +35,33 @@ public partial class App : Application
     {
         try
         {
+            DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
+            if (IsUiProcess)
+            {
+                var name=Environment.GetEnvironmentVariable("CLIP_UI_PIPE") ?? throw new InvalidOperationException("界面必须由后台启动。");
+                var parent=int.Parse(Environment.GetEnvironmentVariable("CLIP_UI_PARENT")!);
+                var client=new DesktopPipeClient(name,parent,null!);
+                var state=await client.CallAsync<DesktopState>("state");
+                if(state.Protocol!=1 || state.ParentId!=parent) throw new InvalidOperationException("后台协议版本不匹配。");
+                client.State=state;
+                runtime=new DesktopRuntime(client);
+                await runtime.StartUiAsync();
+                return;
+            }
             instance = new Mutex(true, IsSmokeTest ? $"Local\\Clip.Smoke.{Environment.ProcessId}" : "Local\\Clip.Desktop.P1", out var created);
             if (!created) { Native.SignalExisting(); Exit(); return; }
             DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
-            var diagnosticClipboard = IsLifecycleTest ? new DesktopRuntime.DiagnosticClipboard() : null;
-            runtime = IsLifecycleTest
+            var diagnosticClipboard = IsLifecycleTest || IsProcessTest ? new DesktopRuntime.DiagnosticClipboard() : null;
+            runtime = IsLifecycleTest || IsProcessTest
                 ? new DesktopRuntime(diagnosticClipboard, diagnosticClipboard, () => true, _ => Task.FromResult(diagnosticClipboard!.PasteSucceeds))
                 : new DesktopRuntime();
+            if(IsProcessTest)
+            {
+                if(Environment.GetCommandLineArgs().Contains("--process-parent-probe")) { await runtime.ParentLifetimeProbeAsync(); return; }
+                await runtime.ProcessLifecycleCheckAsync();
+                await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"smoke-result.json"),"{\"passed\":true}");
+                await runtime.QuitAsync(); return;
+            }
             if (IsSmokeTest && Environment.GetCommandLineArgs().Contains("--lifecycle-memory-test"))
             {
                 await UiLifetimeMemoryCheck.RunAsync(runtime.Service, () => { runtime.ShowPanel(); return runtime.Window!; },
@@ -81,7 +104,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             Diagnostics.Log("startup", ex);
-            if (IsSmokeTest) await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"), System.Text.Json.JsonSerializer.Serialize(new { passed = false, error = ex.ToString() }));
+            if (IsSmokeTest) await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, IsUiProcess ? $"ui-error-{Environment.ProcessId}.json" : "smoke-result.json"), System.Text.Json.JsonSerializer.Serialize(new { passed = false, error = ex.ToString() }));
             else Native.ShowStartupError();
             Exit();
         }

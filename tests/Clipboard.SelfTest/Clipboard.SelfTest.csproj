@@ -3,19 +3,25 @@
   <ItemGroup>
     <ProjectReference Include="../../apps/windows/Clipboard.Lan/Clipboard.Lan.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.33"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Domain/DesktopContracts.cs" Link="DesktopContracts.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Domain/HistoryItem.cs" Link="HistoryItem.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Domain/AppSettings.cs" Link="AppSettings.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Domain/PasteQueue.cs" Link="PasteQueue.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/PasteQueueRepository.cs" Link="PasteQueueRepository.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/CaptureQueue.cs" Link="CaptureQueue.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Application/HistoryService.Remote.cs" Link="HistoryService.Remote.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/HistoryService.cs" Link="HistoryService.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/BoundedLruCache.cs" Link="BoundedLruCache.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.cs" Link="HistoryRepository.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.Lan.cs" Link="HistoryRepository.Lan.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/HistoryRepository.WebDav.cs" Link="HistoryRepository.WebDav.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Application/LanManager.Remote.cs" Link="LanManager.Remote.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/LanManager.cs" Link="LanManager.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Application/LanBatchManager.Remote.cs" Link="LanBatchManager.Remote.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/LanBatchManager.cs" Link="LanBatchManager.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Application/LanFileTransferManager.Remote.cs" Link="LanFileTransferManager.Remote.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/LanFileTransferManager.cs" Link="LanFileTransferManager.cs"/>
+    <Compile Include="../../apps/windows/Clipboard.App/Application/WebDavManager.Remote.cs" Link="WebDavManager.Remote.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Application/WebDavManager.cs" Link="WebDavManager.cs"/>
     <Compile Include="../Clipboard.Lan.Tests/DavTestServer.cs" Link="DavTestServer.cs"/>
     <Compile Include="../../apps/windows/Clipboard.App/Storage/ImageStore.cs" Link="ImageStore.cs"/>

@@ -2,7 +2,7 @@ using Clip.Lan;
 
 namespace Clip;
 
-internal sealed class LanManager : IAsyncDisposable
+internal sealed partial class LanManager : IAsyncDisposable
 {
     private readonly HistoryService service;
     private readonly string dataDirectory;
@@ -17,14 +17,16 @@ internal sealed class LanManager : IAsyncDisposable
     private Task? fileWorker;
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly SemaphoreSlim lifecycle = new(1, 1);
-    internal bool Enabled => lifetime is not null;
-    internal string Status { get; private set; } = "LAN 已关闭";
-    internal string? Problem { get; private set; }
+    internal bool Enabled => remote?.State.Lan?.Enabled ?? (lifetime is not null);
+    private string status = "LAN 已关闭";
+    internal string Status { get => remote?.State.Lan?.Status ?? status; private set => status=value; }
+    private string? problem;
+    internal string? Problem { get => remote is null ? problem : remote.State.Lan?.Problem; private set => problem=value; }
     internal event Action? Changed;
     internal Func<Task>? SelectLanRequested { get; set; }
     internal Func<Task>? SelectOffRequested { get; set; }
-    internal WindowsDnsSd.Found[] Found => discovery.Results;
-    internal bool ReceiveRealtime => service.Repository.GetSetting("lan.receive") == "true";
+    internal WindowsDnsSd.Found[] Found => remote?.State.Lan?.Found ?? discovery.Results;
+    internal bool ReceiveRealtime => remote?.State.Lan?.ReceiveRealtime ?? (service.Repository.GetSetting("lan.receive") == "true");
     internal string DiagnosticsJson() => Protocol.Encode(new { protocolVersion = 1, enabled = Enabled, trustedPeers = service.Repository.Peers().Count, updateLocalClipboard = ReceiveRealtime, pendingPayloads = service.Repository.MissingPayloads().Count, deviceValidation = "pending" });
     internal Func<Change, Func<bool>, Task>? WriteRequested { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string? Local, string? Remote)> realtimePeers = new();
@@ -32,13 +34,13 @@ internal sealed class LanManager : IAsyncDisposable
     private bool wasPaused;
     private bool contentFailed;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> successfulConnections = new();
-    internal bool HasConnectionErrors => !retries.IsEmpty;
-    internal string? ConnectionProblem => retries.IsEmpty ? null : retries.Values.Any(r => r.Next == long.MaxValue)
+    internal bool HasConnectionErrors => remote?.State.Lan?.ConnectionErrors ?? !retries.IsEmpty;
+    internal string? ConnectionProblem => remote is not null ? remote.State.Lan?.ConnectionProblem : retries.IsEmpty ? null : retries.Values.Any(r => r.Next == long.MaxValue)
         ? "设备认证或协议失败。请检查配对，再重新连接；必要时移除设备并重新配对。"
         : "设备暂时无法连接，正在自动重试。请检查对方是否在线及防火墙设置。";
-    internal bool HasContentErrors => contentFailed || Endpoint.HasContentFailures;
-    internal bool IsConnected(string id) => Enabled && (Endpoint.RecentlyConnected(id) || successfulConnections.TryGetValue(id, out var at) && Environment.TickCount64 - at < 45000);
-    internal int Port => int.TryParse(service.Repository.GetSetting("lan.port"), out var value) ? Math.Clamp(value, 1024, 65535) : Protocol.Port;
+    internal bool HasContentErrors => remote?.State.Lan?.ContentErrors ?? (contentFailed || Endpoint.HasContentFailures);
+    internal bool IsConnected(string id) => remote is not null ? remote.State.Lan!.Connected.Contains(id) : Enabled && (Endpoint.RecentlyConnected(id) || successfulConnections.TryGetValue(id, out var at) && Environment.TickCount64 - at < 45000);
+    internal int Port => remote is not null ? remote.State.Lan!.Port : int.TryParse(service.Repository.GetSetting("lan.port"), out var value) ? Math.Clamp(value, 1024, 65535) : Protocol.Port;
     internal LanManager(HistoryService service,string? directory=null,bool isolated=false)
     {
         this.service = service;
@@ -57,6 +59,7 @@ internal sealed class LanManager : IAsyncDisposable
     private void Notify() => Changed?.Invoke();
     internal async Task Enable(int? port = null)
     {
+        if(remote is not null) { await remote.CallAsync<bool>("lan.enable",port); return; }
         if (SelectLanRequested is not null) { if(port is not null) service.Repository.SetSetting("lan.port",port.Value.ToString()); await SelectLanRequested(); return; }
         await EnableDirect(port);
     }
@@ -90,11 +93,12 @@ internal sealed class LanManager : IAsyncDisposable
         }
         catch { if (host is not null) await host.DisposeAsync(); host = null; Problem = Status = "LAN 启动失败：检查端口占用或网络权限"; Notify(); throw; }
     }
-    internal void Discover() => discovery.Browse();
+    internal void Discover() { if(remote is not null) remote.Call<bool>("lan.discover"); else discovery.Browse(); }
     internal void SetRealtime(bool updateLocal)
-    { service.Repository.SetSetting("lan.receive", updateLocal.ToString().ToLowerInvariant()); Endpoint.Realtime.Clear(); realtimePeers.Clear(); Notify(); }
-    internal void Retry() { retries.Clear(); realtimePeers.Clear(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
-    internal void RetryIncompleteSync() { contentFailed = false; Problem = null; Endpoint.RetryContent(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
+    {
+        if(remote is not null) { remote.Call<bool>("lan.realtime",updateLocal); return; } service.Repository.SetSetting("lan.receive", updateLocal.ToString().ToLowerInvariant()); Endpoint.Realtime.Clear(); realtimePeers.Clear(); Notify(); }
+    internal void Retry() { if(remote is not null) { remote.Call<bool>("lan.retry"); return; } retries.Clear(); realtimePeers.Clear(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
+    internal void RetryIncompleteSync() { if(remote is not null) { remote.Call<bool>("lan.content"); return; } contentFailed = false; Problem = null; Endpoint.RetryContent(); try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } Notify(); }
     private async Task ReceiveLive(RealtimeMessage message)
     {
         bool Current() => Enabled && ReceiveRealtime && !service.Paused && Endpoint.Realtime.Current(message.MessageId);
@@ -170,6 +174,7 @@ internal sealed class LanManager : IAsyncDisposable
     }
     internal async Task Disable(bool persist = true)
     {
+        if(remote is not null) { await remote.CallAsync<bool>("lan.disable"); return; }
         if(persist && SelectOffRequested is not null) { await SelectOffRequested(); return; }
         await DisableDirect(persist);
     }
@@ -191,6 +196,7 @@ internal sealed class LanManager : IAsyncDisposable
     }
     internal async Task Revoke(string id)
     {
+        if(remote is not null) { await remote.CallAsync<bool>("lan.revoke",id); return; }
         await lifecycle.WaitAsync();
         try { var restart = Enabled; if (restart) await DisableCore(false); service.Repository.RemovePeer(id); if (restart) await EnableCore(); Notify(); }
         finally { lifecycle.Release(); }

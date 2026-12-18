@@ -227,7 +227,7 @@ public sealed partial class SettingsPage : UserControl, IDisposable
         try
         {
             if (await confirm.ShowConfirmationAsync() != ContentDialogResult.Primary || !Current(token)) return;
-            await current.MutateAsync(r => r.Delete());
+            await current.ExecuteAsync(new("delete"));
             if (!Current(token)) return;
             await UpdateUsageAsync(); if (Current(token)) Show("历史和收藏已清空。");
         }

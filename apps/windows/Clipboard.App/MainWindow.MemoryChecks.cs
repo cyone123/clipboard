@@ -17,6 +17,18 @@ public sealed partial class MainWindow
         await complete.Task;
     }
 
+    internal async Task AcceptQueueConfirmationForCheckAsync()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while(true)
+        {
+            if(FindButton(Root,"新建队列",false) is {} inlineButton) {Invoke(inlineButton);return;}
+            foreach(var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot))
+                if(popup.Child is {} child && FindButton(child,"新建队列",false) is {} button) {Invoke(button);return;}
+            await Task.Delay(25,timeout.Token);
+        }
+    }
+
     internal async Task<WeakReference[]> ExerciseLifecycleUiAsync()
     {
         OpenSettings();

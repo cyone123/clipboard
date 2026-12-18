@@ -4,7 +4,7 @@ using Clip.Lan;
 
 namespace Clip;
 
-internal sealed class LanBatchManager
+internal sealed partial class LanBatchManager
 {
     private readonly DeviceIdentity identity;
     private readonly int fileConcurrency;
@@ -28,7 +28,7 @@ internal sealed class LanBatchManager
     internal event Action? Changed;
     private CancellationToken lifetime;
     internal string LocalId => identity.Hello.DeviceId;
-    internal BatchStatus[] Rows => Server.Snapshot().Concat(incoming.Values).DistinctBy(x=>x.Task.Id).OrderByDescending(x=>x.ExpiresAt).ToArray();
+    internal BatchStatus[] Rows => remote?.State.Transfers?.Batches ?? Server.Snapshot().Concat(incoming.Values).DistinctBy(x=>x.Task.Id).OrderByDescending(x=>x.ExpiresAt).ToArray();
     internal LanBatchManager(DeviceIdentity identity, HistoryRepository repository, int fileConcurrency=2)
     {
         this.identity=identity; this.repository=repository; this.fileConcurrency=fileConcurrency;
@@ -56,11 +56,12 @@ internal sealed class LanBatchManager
         Server.WithJournal(server => { lock(journalGate) repository.SetSetting("file-transfer.v2-journal",Protocol.Encode(new Journal(server,incoming.Values.ToArray(),new(manifests),new(sources),new(details),new(folders),new(savedPaths),new(partials),new(receipts)))); });
     }
     private void Notify() { Persist(); Changed?.Invoke(); }
-    internal string Capability(TrustedPeer peer) => capabilities.TryGetValue(peer.Hello.DeviceId,out var supported) ? supported ? "支持批量传输" : "需要升级 Clip" : "等待设备连接";
+    internal string Capability(TrustedPeer peer) => remote is not null ? remote.State.Transfers!.Capabilities.GetValueOrDefault(peer.Hello.DeviceId,"等待设备连接") : capabilities.TryGetValue(peer.Hello.DeviceId,out var supported) ? supported ? "支持批量传输" : "需要升级 Clip" : "等待设备连接";
     internal void ObserveVersion(string peer,bool v2) => capabilities[peer]=v2;
     internal bool Supported(TrustedPeer peer) => capabilities.GetValueOrDefault(peer.Hello.DeviceId);
     internal string Offer(BatchScan scan, TrustedPeer peer, string? retryOf=null)
     {
+        if(remote is not null) return remote.Call<string>("batch.offer",new OfferBatch(scan,peer.Hello.DeviceId,retryOf));
         if (!Supported(peer)) throw new IOException(Capability(peer));
         if (scan.Errors.Length>0) throw new IOException(string.Join("\n",scan.Errors));
         if(lifetime.IsCancellationRequested || !repository.Peers().Any(p=>p.Hello.DeviceId==peer.Hello.DeviceId)) throw new IOException("LAN 已关闭或设备已取消配对。");
@@ -70,6 +71,7 @@ internal sealed class LanBatchManager
     }
     internal BatchScan RetryScan(BatchStatus row)
     {
+        if(remote is not null) return remote.Call<BatchScan>("batch.retry",row.Task.Id);
         if(!sources.TryGetValue(row.Task.Id,out var original)) throw new IOException("来源授权不可用，请重新选择文件。");
         var failed=Details(row.Task.Id).Where(r=>r.State!="saved").Select(r=>r.Id).ToHashSet();
         var keep=original.Items.Where(i=>failed.Contains(i.Id)).Select(i=>i.Path).ToHashSet();
@@ -87,17 +89,20 @@ internal sealed class LanBatchManager
     }
     internal BatchResult[] Details(string id)
     {
+        if(remote is not null) return remote.Call<BatchResult[]>("batch.details",id);
         var results=Server.Snapshot().Any(x=>x.Task.Id==id)?Server.Results(id):details.GetValueOrDefault(id)??[];
         return results.Select(x=>savedPaths.TryGetValue(id+"/"+x.Id,out var path)?x with{SavedPath=path}:x).ToArray();
     }
-    internal BatchItem[] Items(string id) => manifests.GetValueOrDefault(id) ?? Server.Items(id);
+    internal BatchItem[] Items(string id) => remote is not null ? remote.Call<BatchItem[]>("batch.items",id) : manifests.GetValueOrDefault(id) ?? Server.Items(id);
     internal double Speed(string id)
     {
+        if(remote is not null) return remote.Call<double>("batch.speed",id);
         var now=Environment.TickCount64;var total=Details(id).Sum(x=>x.Bytes);
         return rates.AddOrUpdate(id,(now,total,0),(_,old)=>now-old.Time<150?old:(now,total,Math.Max(0,(total-old.Bytes)*1000d/(now-old.Time)))).Speed;
     }
     internal async Task Load(BatchStatus row)
     {
+        if(remote is not null) { await remote.CallAsync<bool>("batch.load",row.Task.Id); return; }
         if (Server.Snapshot().Any(x=>x.Task.Id==row.Task.Id)) { manifests[row.Task.Id]=Server.Items(row.Task.Id); return; }
         if(manifests.ContainsKey(row.Task.Id) && (BatchContract.Terminal(row.State)||active.ContainsKey(row.Task.Id))) return;
         var peer=repository.Peers().Single(p=>p.Hello.DeviceId==row.Sender);
@@ -166,6 +171,7 @@ internal sealed class LanBatchManager
     }
     internal async Task Decide(BatchStatus row,string action,string? directory=null)
     {
+        if(remote is not null) { await remote.CallAsync<bool>("batch.decide",new TransferDecision(row.Task.Id,action,directory)); return; }
         var id=row.Task.Id;
         if(action=="cancel"&&active.TryGetValue(id,out var operation)) lock(operation) operation.Cancel();
         if(!incoming.ContainsKey(id))

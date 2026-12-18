@@ -4,10 +4,57 @@ import Security
 import UniformTypeIdentifiers
 import ClipCore
 
+// Only render known messages and numeric codes. System error descriptions may contain URLs.
+enum PairDiagnostic: Error {
+    case detail(String)
+    case http(Int)
+    case keychain(String, OSStatus)
+
+    static func describe(_ error: Error) -> String {
+        if let diagnostic = error as? Self {
+            switch diagnostic {
+            case .detail(let message): return message
+            case .keychain(let operation, let status):
+                return "钥匙串\(operation)失败（OSStatus \(status)）。请检查重签后的钥匙串权限。"
+            case .http(let status):
+                let hint = switch status {
+                case 400: "请求无效或已有配对会话，请在电脑上停止等待后重新开启配对。"
+                case 403: "电脑拒绝请求，请检查配对倒计时、局域网地址和身份验证。"
+                case 404: "未找到配对接口，请检查端口和电脑端版本。"
+                default: "服务器未接受请求。"
+                }
+                return "HTTP \(status) · \(hint)"
+            }
+        }
+        if let network = error as? URLError {
+            let hint = switch network.code {
+            case .timedOut: "连接超时，请检查地址和防火墙。"
+            case .cannotFindHost, .dnsLookupFailed: "主机名解析失败，请改用局域网 IP。"
+            case .cannotConnectToHost: "无法连接电脑，请检查端口和 LAN 监听。"
+            case .notConnectedToInternet: "网络不可用，请检查 Wi-Fi 和本地网络权限。"
+            case .secureConnectionFailed: "TLS 握手失败。"
+            case .serverCertificateUntrusted: "系统未信任服务器证书。"
+            case .appTransportSecurityRequiresSecureConnection: "系统传输安全策略阻止了连接。"
+            case .cancelled, .userCancelledAuthentication: "连接或身份验证被取消。"
+            default: "网络请求失败。"
+            }
+            let info = (network as NSError).userInfo
+            let underlying = info[NSUnderlyingErrorKey] as? NSError
+            let code = underlying.map { " · 底层错误 \($0.code)" } ?? ""
+            return "\(hint)\nNSURLError \(network.errorCode)\(code)"
+        }
+        if error is DecodingError { return "电脑响应格式不符合 LAN v1 协议。" }
+        if error is ClipError { return "配对数据校验未通过或会话已超时，请在电脑上重新开启配对。" }
+        return "操作失败（错误码 \((error as NSError).code)）。"
+    }
+}
+
 final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var key: String?
     private var rejected = false
+    private var result = "尚未收到服务器证书回调"
+    var tlsResult: String { lock.withLock { result } }
     var pin: String? { lock.withLock { key } }
     var rejectedKey: Bool { lock.withLock { rejected } }
 
@@ -15,17 +62,28 @@ final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust,
+        func reject(_ reason: String) {
+            lock.withLock { result = reason }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+            reject("收到非服务器证书认证请求"); return
+        }
+        guard let trust = challenge.protectionSpace.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leaf = chain.first, let publicKey = SecCertificateCopyKey(leaf),
-              let raw = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
-              let candidate = try? P256.Signing.PublicKey(x963Representation: raw)
-        else { completionHandler(.cancelAuthenticationChallenge, nil); return }
+              let leaf = chain.first else { reject("无法读取服务器证书链"); return }
+        guard let publicKey = SecCertificateCopyKey(leaf),
+              let raw = SecKeyCopyExternalRepresentation(publicKey, nil) as Data? else {
+            reject("无法导出证书公钥"); return
+        }
+        guard let candidate = try? P256.Signing.PublicKey(x963Representation: raw) else {
+            reject("证书公钥不是有效的 P-256 密钥"); return
+        }
         let presented = candidate.derRepresentation.base64EncodedString()
         let allowed = lock.withLock {
             if key == nil { key = presented }
             rejected = key != presented
+            result = rejected ? "证书公钥与固定值不符" : "已接受并固定证书公钥"
             return !rejected
         }
         if allowed { completionHandler(.useCredential, URLCredential(trust: trust)) }
@@ -54,6 +112,13 @@ final class LAN {
     private(set) var session: URLSession
     private var pair: Pairing?
     private(set) var code = ""
+    private var stage = "建立连接"
+
+    static func failure(_ error: Error, link: LAN?) -> String {
+        let step = link?.stage ?? "检查地址与本机身份"
+        let tls = link.map { "\nTLS · " + $0.candidate.tlsResult } ?? ""
+        return "配对失败 · \(step)\n" + PairDiagnostic.describe(error) + tls
+    }
 
     init(_ address: String, identity: String? = nil, trusted: Peer? = nil) throws {
         self.trusted = trusted
@@ -71,7 +136,9 @@ final class LAN {
         client = Peer(publicKey: key.publicKey.derRepresentation, id: identity)
         guard let url = URL(string: address), url.scheme == "https", url.host != nil,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              url.path.isEmpty || url.path == "/" else { throw ClipError.pairing }
+              url.path.isEmpty || url.path == "/" else {
+            throw PairDiagnostic.detail("请输入完整的 HTTPS 地址和端口，例如 https://192.168.1.10:47381")
+        }
         base = url
         session = Self.connect(candidate)
     }
@@ -99,10 +166,11 @@ final class LAN {
         request.httpBody = data
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (bytes, response) = try await session.bytes(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ClipError.pairing }
+        guard let http = response as? HTTPURLResponse else { throw PairDiagnostic.detail("没有收到 HTTP 响应。") }
+        guard http.statusCode == 200 else { throw PairDiagnostic.http(http.statusCode) }
         var result = Data()
         for try await byte in bytes {
-            guard result.count < 4_194_304 else { throw ClipError.pairing }
+            guard result.count < 4_194_304 else { throw PairDiagnostic.detail("响应超过 4 MiB 限制。") }
             result.append(byte)
         }
         return result
@@ -115,18 +183,24 @@ final class LAN {
     }
 
     private func step<T: Decodable>(_ action: String, _ p: Pairing, _ value: String) async throws -> T {
+        stage = "签名并请求 \(action)"
         let body = try JSONEncoder().encode(["sessionId": p.session, "value": value])
         return try await signed(action, p, String(decoding: body, as: UTF8.self), p.session)
     }
 
     func start() async throws {
         guard trusted == nil else { throw ClipError.pairing }
+        stage = "发起请求 pair-start"
         let start: Start = try await call("pair-start", client)
-        guard let pin = candidate.pin else { throw ClipError.pairing }
+        stage = "核验电脑身份 pair-start"
+        guard let pin = candidate.pin else { throw PairDiagnostic.detail("未取得 TLS 公钥。") }
+        guard pin == start.server.publicKey else { throw PairDiagnostic.detail("电脑声明的公钥与证书不符。") }
         var p = try Pairing(session: start.sessionId, server: start.server, client: client, pin: pin)
         let commit: Commit = try await step("pair-commit", p, p.commitment)
+        stage = "校验承诺值 pair-commit"
         let nonce = try p.reveal(after: commit.commitment)
         let reveal: Reveal = try await step("pair-reveal", p, nonce)
+        stage = "核验随机数并生成核对码 pair-reveal"
         code = try p.code(serverNonce: reveal.nonce)
         pair = p
     }
@@ -174,7 +248,8 @@ enum Vault {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw ClipError.storage }
+        guard status == errSecSuccess else { throw PairDiagnostic.keychain("读取", status) }
+        guard let data = result as? Data else { throw ClipError.storage }
         return data
     }
 
@@ -186,7 +261,7 @@ enum Vault {
         if status == errSecItemNotFound {
             status = SecItemAdd(q.merging(attributes) { _, new in new } as CFDictionary, nil)
         }
-        guard status == errSecSuccess else { throw ClipError.storage }
+        guard status == errSecSuccess else { throw PairDiagnostic.keychain("保存", status) }
     }
 }
 

@@ -223,7 +223,10 @@ struct PairView: View {
                     Button("获取核对码") { run(nil) }.disabled(job != nil || model.computers.count >= 16)
                 }
                 if job != nil || session != nil { Button("取消", role: .cancel) { stop() } }
-                Text(message)
+                if !message.isEmpty {
+                    Text(message).font(.callout).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .navigationTitle("配对电脑")
@@ -242,6 +245,7 @@ struct PairView: View {
     private func run(_ candidate: LAN?) {
         message = candidate == nil ? "连接中…" : "等待电脑确认…"
         job = Task {
+            var diagnosticLink = candidate
             defer { if !Task.isCancelled { job = nil } }
             do {
                 if let candidate {
@@ -251,6 +255,7 @@ struct PairView: View {
                     dismiss()
                 } else {
                     let link = try LAN(address, identity: model.history.deviceID)
+                    diagnosticLink = link
                     defer { if session == nil { link.close() } }
                     try await link.start()
                     try Task.checkCancellation()
@@ -258,7 +263,10 @@ struct PairView: View {
                     message = ""
                 }
             } catch {
-                if !Task.isCancelled { stop(); message = ClipError.pairing.localizedDescription }
+                if !Task.isCancelled {
+                    stop()
+                    message = LAN.failure(error, link: diagnosticLink)
+                }
             }
         }
     }

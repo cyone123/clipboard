@@ -62,8 +62,18 @@ final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        authenticate(challenge, source: "Session", completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        authenticate(challenge, source: "Task", completionHandler: completionHandler)
+    }
+
+    private func authenticate(_ challenge: URLAuthenticationChallenge, source: String,
+                              completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         func reject(_ reason: String) {
-            lock.withLock { result = reason }
+            lock.withLock { result = "\(source) · \(reason)" }
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
@@ -83,7 +93,7 @@ final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         let allowed = lock.withLock {
             if key == nil { key = presented }
             rejected = key != presented
-            result = rejected ? "证书公钥与固定值不符" : "已接受并固定证书公钥"
+            result = source + (rejected ? " · 证书公钥与固定值不符" : " · 已接受并固定证书公钥")
             return !rejected
         }
         if allowed { completionHandler(.useCredential, URLCredential(trust: trust)) }
@@ -165,7 +175,12 @@ final class LAN {
         request.httpMethod = "POST"
         request.httpBody = data
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let (bytes, response) = try await session.bytes(for: request)
+        // The diagnostic probe replaces the session to test an intentionally wrong pin.
+        // Always use the active session's verifier, never the original pairing candidate.
+        guard let verifier = session.delegate as? PinDelegate else {
+            throw PairDiagnostic.detail("LAN 会话缺少证书验证代理。")
+        }
+        let (bytes, response) = try await session.bytes(for: request, delegate: verifier)
         guard let http = response as? HTTPURLResponse else { throw PairDiagnostic.detail("没有收到 HTTP 响应。") }
         guard http.statusCode == 200 else { throw PairDiagnostic.http(http.statusCode) }
         var result = Data()

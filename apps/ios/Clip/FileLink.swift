@@ -86,6 +86,16 @@ final class FileStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         } onCancel: { task.cancel() }
     }
 
+    // File progress requires its own task delegate. Keep the session's TLS pin for binary requests.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let verifier = session.delegate as? PinDelegate else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        verifier.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)

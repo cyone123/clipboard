@@ -9,7 +9,7 @@ use gpui_kit::{App, WindowId};
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DwmGetWindowAttribute},
-    UI::WindowsAndMessaging::{IsWindow, IsWindowVisible},
+    UI::WindowsAndMessaging::*,
 };
 
 #[derive(Default)]
@@ -22,7 +22,7 @@ pub struct Smoke {
 impl Smoke {
     pub fn advance(&mut self, cx: &mut App, tray: &native::Tray, db: &Store, tx: &Sender<Command>) {
         let windows = cx.windows();
-        assert!(tray.hotkey, "Ctrl+Alt+B registration failed");
+        assert!(tray.hotkey, "Hotkey registration failed");
         if self.step == 3 {
             assert!(windows.is_empty());
             assert_eq!(unsafe { IsWindow(self.initial.unwrap().1) }, 0);
@@ -32,6 +32,10 @@ impl Smoke {
             let id = windows[0];
             let hwnd = id.update(cx, |_, window, _| native::hwnd(window)).unwrap();
             assert_eq!(unsafe { IsWindowVisible(hwnd) } != 0, self.step != 1);
+            let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            assert_ne!(style & WS_EX_TOOLWINDOW, 0);
+            assert_eq!(style & WS_EX_APPWINDOW, 0);
+            assert_eq!(style & WS_EX_TOPMOST != 0, self.step != 1);
             let identity = (id.window_id(), hwnd);
             match self.step {
                 0 => {

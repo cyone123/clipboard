@@ -371,8 +371,7 @@ mod tests {
                 panic!("no record")
             };
             write(a, Payload::Text("替换内容".into())).unwrap();
-            let crate::Command::Written(_, false, seq) = run(crate::Job::Write(id, false, None))
-            else {
+            let crate::Command::Written(Ok(seq)) = run(crate::Job::Write(id)) else {
                 panic!("no write")
             };
             assert!(owns(b, seq));

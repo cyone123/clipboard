@@ -17,7 +17,8 @@ enum Command {
     Capture(u32),
     Recorded(i64),
     Write(i64, bool),
-    Written(Option<native::Target>, bool, u32),
+    Written(Result<u32, ()>),
+    Deactivated,
     Status(String),
     Hide,
     FinishHide(usize),
@@ -37,7 +38,7 @@ fn database_path() -> std::io::Result<PathBuf> {
 
 enum Job {
     Read(u32),
-    Write(i64, bool, Option<native::Target>),
+    Write(i64),
 }
 
 fn worker(
@@ -64,14 +65,12 @@ fn worker(
                     Err(_) => Command::Status("剪贴板忙或图片格式不受支持".into()),
                 }
             }
-            Job::Write(id, paste, target) => match db
-                .payload(id)
-                .map_err(std::io::Error::other)
-                .and_then(|data| clipboard::write(owner, data))
-            {
-                Ok(seq) => Command::Written(target, paste, seq),
-                Err(_) => Command::Status("写入剪贴板失败，请重试".into()),
-            },
+            Job::Write(id) => Command::Written(
+                db.payload(id)
+                    .map_err(std::io::Error::other)
+                    .and_then(|data| clipboard::write(owner, data))
+                    .map_err(|_| ()),
+            ),
         };
         if tx.try_send(result).is_err() {
             break;
@@ -139,7 +138,10 @@ fn main() {
                 let mut handle: Option<(AnyWindowHandle, Entity<panel::Panel>)> = None;
                 let mut generation = 0usize;
                 let mut shown = false;
-                while let Ok(command) = rx.recv().await {
+                // A pending write belongs to one showing of the panel only.
+                let mut pending = None;
+                let mut target: Option<native::Target> = None;
+                while let Ok(mut command) = rx.recv().await {
                     if matches!(command, Command::Quit) {
                         break;
                     }
@@ -155,51 +157,95 @@ fn main() {
                             continue;
                         }
                         Command::Write(record, paste) => {
-                            if !smoke_mode {
-                                let _ = jobs.try_send(Job::Write(
-                                    record,
-                                    paste,
-                                    native::Target::current(),
-                                ));
+                            if shown
+                                && !smoke_mode
+                                && pending.is_none()
+                                && jobs.try_send(Job::Write(record)).is_ok()
+                            {
+                                pending = Some((generation, paste));
                             }
                             continue;
                         }
-                        Command::Written(target, paste, seq) => {
-                            let mut sent = false;
-                            if paste
-                                && shown
-                                && target == native::Target::current()
-                                && let Some(target) = target
-                                && handle.as_ref().is_some_and(|(id, _)| {
-                                    cx.update(|cx| {
-                                        id.update(cx, |_, w, _| w.is_window_active())
-                                            .unwrap_or(false)
-                                    })
-                                })
-                                && clipboard::owns(tray.owner(), seq)
-                                && target.activate()
-                            {
-                                for _ in 0..20 {
-                                    cx.background_executor()
-                                        .timer(std::time::Duration::from_millis(15))
-                                        .await;
-                                    if target.ready() {
-                                        sent = clipboard::owns(tray.owner(), seq) && target.paste();
-                                        break;
-                                    }
-                                }
-                            }
-                            let next = if sent {
-                                Command::Hide
-                            } else if !clipboard::owns(tray.owner(), seq) {
-                                Command::Status("剪贴板已变化，请重试".into())
-                            } else if paste {
-                                Command::Status("已复制，未能自动粘贴，请按 Ctrl+V".into())
-                            } else {
-                                Command::Status("已复制".into())
+                        Command::Written(result) => {
+                            let Some((token, paste)) = pending.take() else {
+                                continue;
                             };
-                            let _ = tx.try_send(next);
-                            continue;
+                            if !shown || token != generation {
+                                continue;
+                            }
+                            let Some((id, view)) = &handle else { continue };
+                            let seq = match result {
+                                Ok(seq) => seq,
+                                Err(()) => {
+                                    cx.update(|cx| {
+                                        view.update(cx, |p, cx| {
+                                            p.status("写入剪贴板失败，请重试".into(), cx)
+                                        })
+                                    });
+                                    continue;
+                                }
+                            };
+                            let owned = clipboard::owns(tray.owner(), seq);
+                            if !owned || !paste {
+                                let msg = if owned {
+                                    "已复制"
+                                } else {
+                                    "剪贴板已变化，请重试"
+                                };
+                                cx.update(|cx| view.update(cx, |p, cx| p.status(msg.into(), cx)));
+                                continue;
+                            }
+                            // Never raise the old editor after a deliberate focus change.
+                            let hidden = cx.update(|cx| {
+                                id.update(cx, |_, w, _| {
+                                    if !native::foreground(w) {
+                                        return false;
+                                    }
+                                    native::visible(w, false);
+                                    true
+                                })
+                                .unwrap_or(false)
+                            });
+                            if !hidden {
+                                continue;
+                            }
+                            shown = false;
+                            let sent = if let Some(editor) = target
+                                && editor.activate()
+                            {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(80))
+                                    .await;
+                                clipboard::owns(tray.owner(), seq) && editor.paste()
+                            } else {
+                                false
+                            };
+                            if !sent {
+                                let message = if clipboard::owns(tray.owner(), seq) {
+                                    "内容已复制，未能自动粘贴，请手动 Ctrl+V。"
+                                } else {
+                                    "剪贴板已变化，请重试。"
+                                };
+                                cx.update(|cx| {
+                                    let _ = id.update(cx, |_, w, cx| {
+                                        view.update(cx, |p, cx| p.status(message.into(), cx));
+                                        native::visible(w, true);
+                                    });
+                                });
+                                shown = true;
+                                continue;
+                            }
+                            // Already hidden. Only the optional release is left.
+                            if !db.enabled("release").unwrap_or(false) {
+                                continue;
+                            }
+                            command = Command::Release;
+                        }
+                        Command::Deactivated => {
+                            // WM_ACTIVATEAPP is queued, so foreground changes can settle first.
+                            if !shown || native::app_active() {
+                                continue;
+                            }
                         }
                         Command::Status(msg) => {
                             if let Some((_, view)) = &handle {
@@ -209,20 +255,10 @@ fn main() {
                         }
                         _ => {}
                     }
-                    if matches!(command, Command::Toggle) {
-                        if !smoke_mode
-                            && shown
-                            && let Some((id, _)) = &handle
-                            && cx.update(|cx| {
-                                id.update(cx, |_, w, _| !w.is_window_active())
-                                    .unwrap_or(false)
-                            })
-                        {
-                            shown = false;
-                        }
-                        if !shown {
-                            native::Target::remember_foreground();
-                        }
+                    // A second toggle can interrupt the 90 ms hide animation
+                    // while Clip still owns focus. Keep the original editor then.
+                    if matches!(command, Command::Toggle) && !shown && !native::app_active() {
+                        target = native::Target::foreground();
                     }
                     if matches!(command, Command::Appearance) {
                         if let Some((id, view)) = &handle {
@@ -247,6 +283,8 @@ fn main() {
                         let open = cx.update(|cx| {
                             let bounds = Bounds::centered(None, size(px(480.), px(680.)), cx);
                             let options = WindowOptions {
+                                // Windows creates PopUp as WS_EX_TOOLWINDOW from the first frame.
+                                kind: WindowKind::PopUp,
                                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                                 titlebar: Some(TitlebarOptions {
                                     title: Some("Clip · Rust 原型".into()),
@@ -274,7 +312,8 @@ fn main() {
                                         view.update(cx, |panel, cx| panel.check_multi_select(cx));
                                     }
                                     let _ = id.update(cx, |_, window, cx| {
-                                        native::track_target(window);
+                                        native::watch_activation(window);
+                                        native::visible(window, true);
                                         base::Root::update(window, cx, |root, _, cx| {
                                             root.style().background =
                                                 Some(transparent_black().into());
@@ -316,6 +355,7 @@ fn main() {
                         let result = cx.update(|cx| {
                             id.update(cx, |_, window, cx| {
                                 if release {
+                                    native::visible(window, false);
                                     window.remove_window();
                                 } else {
                                     if show {

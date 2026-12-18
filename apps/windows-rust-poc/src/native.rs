@@ -102,8 +102,12 @@ impl Tray {
             if hwnd.is_null() {
                 return Err(std::io::Error::last_os_error());
             }
-            let hotkey =
-                RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'B' as u32) != 0;
+            let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+            let hotkey = RegisterHotKey(hwnd, 1, modifiers, b'B' as u32) != 0
+                || (!listen && {
+                    eprintln!("Ctrl+Alt+B in use, testing with Ctrl+Alt+Shift+B");
+                    RegisterHotKey(hwnd, 1, modifiers | MOD_SHIFT, b'B' as u32) != 0
+                });
             // The project's single-entry ICO contains one PNG at the directory offset.
             let ico = include_bytes!("../../windows/Clipboard.App/Assets/Clip.ico");
             let offset = u32::from_le_bytes(ico[18..22].try_into().unwrap()) as usize;
@@ -188,11 +192,28 @@ pub fn hwnd(window: &gpui_kit::Window) -> HWND {
 }
 
 pub fn visible(window: &gpui_kit::Window, show: bool) {
+    let panel = hwnd(window);
     unsafe {
-        ShowWindow(hwnd(window), if show { SW_SHOW } else { SW_HIDE });
+        let flags = SWP_NOMOVE | SWP_NOSIZE;
+        if show {
+            SetWindowPos(panel, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
+            SetForegroundWindow(panel);
+        } else {
+            ShowWindow(panel, SW_HIDE);
+            SetWindowPos(panel, HWND_NOTOPMOST, 0, 0, 0, 0, flags | SWP_NOACTIVATE);
+        }
     }
-    if show {
-        window.activate_window();
+}
+
+pub fn foreground(window: &gpui_kit::Window) -> bool {
+    unsafe { GetForegroundWindow() == hwnd(window) }
+}
+
+pub fn app_active() -> bool {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        pid == GetCurrentProcessId()
     }
 }
 
@@ -207,10 +228,6 @@ pub fn error(message: &str) {
 pub struct Target {
     window: usize,
     pid: u32,
-}
-
-thread_local! {
-    static TARGET: std::cell::Cell<Option<Target>> = const {std::cell::Cell::new(None)};
 }
 
 impl Target {
@@ -244,12 +261,8 @@ impl Target {
         }
     }
 
-    pub fn remember_foreground() {
-        TARGET.set(Self::external(unsafe { GetForegroundWindow() }));
-    }
-
-    pub fn current() -> Option<Self> {
-        TARGET.get()
+    pub fn foreground() -> Option<Self> {
+        Self::external(unsafe { GetForegroundWindow() })
     }
 
     pub fn activate(self) -> bool {
@@ -260,47 +273,84 @@ impl Target {
         unsafe { SetForegroundWindow(hwnd) != 0 || GetForegroundWindow() == hwnd }
     }
 
-    pub fn ready(self) -> bool {
-        unsafe {
-            GetForegroundWindow() as usize == self.window
-                && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
-                    .iter()
-                    .all(|key| GetAsyncKeyState(*key as i32) >= 0)
-        }
-    }
-
     pub fn paste(self) -> bool {
-        if !self.ready() {
+        if Self::foreground() != Some(self) {
             return false;
         }
-        let key = |vk, flags| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        };
-        let events = [
-            key(VK_CONTROL, 0),
-            key(b'V' as u16, 0),
-            key(b'V' as u16, KEYEVENTF_KEYUP),
-            key(VK_CONTROL, KEYEVENTF_KEYUP),
-        ];
+        let held: Vec<_> = MODIFIERS
+            .into_iter()
+            .filter(|vk| unsafe { GetAsyncKeyState(*vk as i32) < 0 })
+            .collect();
+        let events = paste_keys(&held, false);
+        // Recheck after sampling modifiers, immediately before injecting.
+        if Self::foreground() != Some(self) {
+            return false;
+        }
         unsafe {
-            let sent = SendInput(4, events.as_ptr(), size_of::<INPUT>() as i32);
-            if sent > 0 && sent < 4 {
-                SendInput(2, events[2..].as_ptr(), size_of::<INPUT>() as i32);
+            let sent = SendInput(
+                events.len() as u32,
+                events.as_ptr(),
+                size_of::<INPUT>() as i32,
+            ) as usize;
+            if sent > 0 && sent < events.len() {
+                let recovery = paste_keys(&held, true);
+                SendInput(
+                    recovery.len() as u32,
+                    recovery.as_ptr(),
+                    size_of::<INPUT>() as i32,
+                );
             }
-            sent == 4
+            sent == events.len()
         }
     }
 }
 
-// A visible panel may be reactivated by mouse after the user changes editors.
-pub fn track_target(window: &gpui_kit::Window) {
+// Match PasteInput.cs: release Alt before Ctrl, then restore in reverse order.
+const MODIFIERS: [u16; 8] = [
+    VK_LMENU,
+    VK_RMENU,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LWIN,
+    VK_RWIN,
+    VK_LCONTROL,
+    VK_RCONTROL,
+];
+
+fn paste_keys(held: &[u16], recover: bool) -> Vec<INPUT> {
+    let key = |vk, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags
+                    | if matches!(vk, VK_RMENU | VK_RCONTROL | VK_LWIN | VK_RWIN) {
+                        KEYEVENTF_EXTENDEDKEY
+                    } else {
+                        0
+                    },
+                ..Default::default()
+            },
+        },
+    };
+    let mut events = Vec::with_capacity(4 + held.len() * 2);
+    if recover {
+        events.push(key(b'V' as u16, KEYEVENTF_KEYUP));
+        events.extend(MODIFIERS.map(|vk| key(vk, KEYEVENTF_KEYUP)));
+    } else {
+        events.extend(held.iter().map(|&vk| key(vk, KEYEVENTF_KEYUP)));
+        events.extend([
+            key(VK_LCONTROL, 0),
+            key(b'V' as u16, 0),
+            key(b'V' as u16, KEYEVENTF_KEYUP),
+            key(VK_LCONTROL, KEYEVENTF_KEYUP),
+        ]);
+    }
+    events.extend(held.iter().rev().map(|&vk| key(vk, 0)));
+    events
+}
+
+pub fn watch_activation(window: &gpui_kit::Window) {
     unsafe extern "system" fn proc(
         hwnd: HWND,
         msg: u32,
@@ -310,8 +360,8 @@ pub fn track_target(window: &gpui_kit::Window) {
         _: usize,
     ) -> LRESULT {
         unsafe {
-            if msg == WM_ACTIVATE && wp & 0xffff != WA_INACTIVE as usize {
-                TARGET.set(Target::external(lp as HWND));
+            if msg == WM_ACTIVATEAPP && wp == 0 {
+                send(Command::Deactivated);
             }
             if msg == WM_NCDESTROY {
                 RemoveWindowSubclass(hwnd, Some(proc), id);
@@ -321,5 +371,37 @@ pub fn track_target(window: &gpui_kit::Window) {
     }
     unsafe {
         SetWindowSubclass(hwnd(window), Some(proc), 1, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paste_restores_held_modifiers() {
+        let held = [VK_RMENU, VK_LCONTROL];
+        let events = paste_keys(&held, false);
+        let keys: Vec<_> = events
+            .iter()
+            .map(|e| unsafe { (e.Anonymous.ki.wVk, e.Anonymous.ki.dwFlags) })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (VK_RMENU, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+                (VK_LCONTROL, KEYEVENTF_KEYUP),
+                (VK_LCONTROL, 0),
+                (86, 0),
+                (86, KEYEVENTF_KEYUP),
+                (VK_LCONTROL, KEYEVENTF_KEYUP),
+                (VK_LCONTROL, 0),
+                (VK_RMENU, KEYEVENTF_EXTENDEDKEY)
+            ]
+        );
+        assert_eq!(paste_keys(&[], false).len(), 4);
+        assert_eq!(
+            paste_keys(&held, true).len(),
+            1 + MODIFIERS.len() + held.len()
+        );
     }
 }

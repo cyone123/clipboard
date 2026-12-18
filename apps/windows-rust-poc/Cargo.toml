@@ -20,3 +20,7 @@ incremental = false
 
 [dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops","Win32_Security"] }
+
+[patch.crates-io]
+# UI Automation may ask for bounds after the popup HWND has been destroyed.
+accesskit_windows = { path = "vendor/accesskit_windows" }

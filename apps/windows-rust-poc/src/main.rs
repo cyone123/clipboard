@@ -79,8 +79,9 @@ fn worker(
 }
 
 fn main() {
-    let smoke_mode = std::env::args().any(|arg| arg == "--smoke-test");
-    let mut check = smoke_mode.then(smoke::Smoke::default);
+    let cycle = std::env::args().any(|arg| arg == "--hotkey-test");
+    let smoke_mode = cycle || std::env::args().any(|arg| arg == "--smoke-test");
+    let mut check = (smoke_mode && !cycle).then(smoke::Smoke::default);
     let path = if smoke_mode {
         PathBuf::from(":memory:")
     } else {
@@ -131,6 +132,7 @@ fn main() {
                 let notify = tx.clone();
                 Some(std::thread::spawn(move || worker(db, owner, work, notify)))
             };
+            let mut stress = cycle.then(|| smoke::HotkeyTest::start(cx, &db, owner, tx.clone()));
             tx.try_send(Command::Toggle).unwrap();
             // Serialize commands, including those received during asynchronous window creation.
             cx.spawn(async move |cx| {
@@ -142,6 +144,9 @@ fn main() {
                 let mut pending = None;
                 let mut target: Option<native::Target> = None;
                 while let Ok(mut command) = rx.recv().await {
+                    if let Some(test) = &mut stress {
+                        test.observe(&command, handle.is_none());
+                    }
                     if matches!(command, Command::Quit) {
                         break;
                     }
@@ -308,7 +313,7 @@ fn main() {
                         match open.await {
                             Ok((id, view)) => {
                                 cx.update(|cx| {
-                                    if smoke_mode {
+                                    if smoke_mode && !cycle {
                                         view.update(cx, |panel, cx| panel.check_multi_select(cx));
                                     }
                                     let _ = id.update(cx, |_, window, cx| {

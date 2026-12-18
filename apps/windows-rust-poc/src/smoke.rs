@@ -129,3 +129,58 @@ fn hit_test(hwnd: HWND) -> (isize, isize) {
         (probe(rect.right / 2), probe(rect.right * 438 / 480))
     }
 }
+
+#[derive(Default)]
+pub struct HotkeyTest {
+    toggles: usize,
+    foreground: usize,
+    reopened: usize,
+}
+
+impl HotkeyTest {
+    // Exercise both sides of the 90 ms hide animation.
+    const DELAYS: [u64; 8] = [220, 125, 105, 95, 75, 40, 10, 150];
+    const REPEATS: usize = 12;
+
+    pub fn start(cx: &mut App, db: &Store, owner: usize, tx: Sender<Command>) -> Self {
+        use std::time::Duration;
+        db.set("release", true).unwrap();
+        cx.spawn(async move |cx| {
+            for delay in Self::DELAYS {
+                for _ in 0..Self::REPEATS {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(delay))
+                        .await;
+                    unsafe {
+                        assert_ne!(PostMessageW(owner as HWND, WM_HOTKEY, 1, 0), 0);
+                    }
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            tx.try_send(Command::Quit).unwrap();
+        })
+        .detach();
+        Self::default()
+    }
+
+    pub fn observe(&mut self, command: &Command, closed: bool) {
+        match command {
+            Command::Toggle => {
+                self.foreground += usize::from(native::app_active());
+                self.reopened += usize::from(closed && self.toggles > 0);
+                self.toggles += 1;
+            }
+            Command::Quit => {
+                assert_eq!(self.toggles, Self::DELAYS.len() * Self::REPEATS + 1);
+                assert!(self.reopened > 0);
+                eprintln!(
+                    "PASS: {} toggles, {} recreations, {} toggles while active",
+                    self.toggles, self.reopened, self.foreground
+                );
+            }
+            _ => {}
+        }
+    }
+}

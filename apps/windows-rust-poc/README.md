@@ -42,3 +42,9 @@ rustup toolchain install 1.100.1 --profile minimal
 窗口自检禁用监听，验证工具窗口、置顶和隐藏状态、原生标题栏命中区域及关闭按钮，渲染多选操作栏，依次请求四种材质，在支持回读时核对 DWM 的实际属性。日志会显示请求和实际模式，便于识别纯色回退。自检还创建真实托盘图标并注册快捷键，向本进程发送 Win32 快捷键与托盘点击消息，检查隐藏、原窗口复用、销毁和新窗口创建。结果写入 `target\smoke.log`。仅自检在 Ctrl + Alt + B 被占用时尝试 Ctrl + Alt + Shift + B。自检不模拟物理按键，也不操作系统托盘菜单。
 
 本阶段使用开发构建，仅验证功能。尚未执行第二阶段内存、延迟或与 WinUI 3 的对照测量。
+
+## 连续显隐回归
+
+单独运行 `cmd /c "target\debug\clip-poc.exe --hotkey-test 2>target\hotkey-test.log"`。约 11 秒内窗口会反复显示和销毁，使用内存数据库且不监听剪贴板。启动显示后发送 96 次 WM_HOTKEY，间隔跨过 90 毫秒隐藏动画边界。检查日志中的 PASS、重建次数和前台切换次数。前台次数为零时仅覆盖了后台路径。此测试不模拟物理键盘，也不保证每次都会触发辅助功能查询。
+
+[AccessKit 本地补丁](vendor/accesskit_windows/PATCH.md)处理窗口销毁后到达的 UI Automation 查询，避免无效句柄导致整个托盘进程退出。

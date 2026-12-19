@@ -48,15 +48,7 @@ impl Capture {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
-        db.execute_batch("PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS history(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB UNIQUE NOT NULL,
-            title TEXT NOT NULL, source TEXT NOT NULL, detail TEXT NOT NULL,
-            captured INTEGER NOT NULL, revision INTEGER NOT NULL,
-            favorite INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
-            thumb BLOB, body TEXT, png BLOB);
-            CREATE INDEX IF NOT EXISTS recent ON history(revision DESC);
-            CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY, enabled INTEGER NOT NULL);")?;
+        db.execute_batch(include_str!("history.sql"))?;
         Ok(Self { db })
     }
 

@@ -5,7 +5,7 @@ import WindowsSupport
 import CryptoKit
 #endif
 
-private let fm = FileManager.default
+private var fm: FileManager { FileManager.default }
 
 private func checkPath(_ url: URL) throws {
     #if os(iOS)

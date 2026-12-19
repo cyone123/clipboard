@@ -7,9 +7,25 @@ struct Computer: Codable, Identifiable {
     let address: String
 }
 
-enum SyncFailure: LocalizedError {
-    case offline(String)
-    var errorDescription: String? { switch self { case .offline(let detail): detail } }
+enum PeerConnection: Equatable {
+    case checking, online, offline(String), syncFailed
+
+    var label: String {
+        switch self {
+        case .checking: "正在连接…"
+        case .online: "已连接"
+        case .offline: "未连接"
+        case .syncFailed: "已连接 · 同步失败"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .checking: .secondary
+        case .online: .green
+        case .offline, .syncFailed: .orange
+        }
+    }
 }
 
 enum Mode: String { case off = "关闭", lan = "LAN", dav = "WebDAV" }
@@ -23,6 +39,7 @@ final class SyncModel: ObservableObject {
     @Published var status = ""
     @Published var last: Date?
     @Published var refresh = 0
+    @Published private(set) var connections = [String:PeerConnection]()
     private var loop: Task<Void,Never>?
     private var active = false
 
@@ -50,12 +67,14 @@ final class SyncModel: ObservableObject {
     func foreground(_ enabled: Bool) {
         guard active != enabled else { return }
         active = enabled
+        connections.removeAll()
         files.configure(active && mode == .lan ? computers : [])
         restart()
     }
 
     func switchTo(_ next: Mode) {
         mode = next
+        connections.removeAll()
         files.configure(active && mode == .lan ? computers : [])
         UserDefaults.standard.set(next.rawValue, forKey: "mode")
         last = nil
@@ -66,17 +85,23 @@ final class SyncModel: ObservableObject {
     func restart() {
         let old = loop
         old?.cancel()
-        status = mode == .off ? "已关闭，保留本机历史" : ""
+        if mode == .off { status = "已关闭，保留本机历史" }
+        if mode == .lan && connections.isEmpty { status = "正在连接已配对的电脑…" }
         loop = Task {
             await old?.value
             while active && mode != .off && !Task.isCancelled {
+                if mode == .lan {
+                    await synchronizeLAN()
+                    try? await Task.sleep(for: .seconds(5))
+                    continue
+                }
                 status = "同步中…"
                 do {
-                    let failures = try await synchronize()
+                    let account = try Account.load()
+                    let sync = try DavSync(account.connect(), history: history)
+                    let failures = try await sync.run(repository: account.repository) { @MainActor in self.refresh += 1 }
                     try Task.checkCancellation()
-                    last = Date()
-                    UserDefaults.standard.set(last, forKey: "lastSync")
-                    status = failures == 0 ? "已同步" : "有 \(failures) 项正文待重试"
+                    synced(failures)
                 } catch DavError.identity {
                     if Task.isCancelled { return }
                     switchTo(.off)
@@ -91,28 +116,50 @@ final class SyncModel: ObservableObject {
         }
     }
 
-    private func synchronize() async throws -> Int {
-        if mode == .dav {
-            let account = try Account.load()
-            let sync = try DavSync(account.connect(), history: history)
-            return try await sync.run(repository: account.repository) { @MainActor in self.refresh += 1 }
-        }
+    private func synced(_ failures: Int) {
+        last = Date()
+        UserDefaults.standard.set(last, forKey: "lastSync")
+        status = failures == 0 ? "已同步" : "有 \(failures) 项正文待重试"
+    }
+
+    private func synchronizeLAN() async {
         var failures = 0
-        var failed = [String]()
         for computer in computers {
-            try Task.checkCancellation()
+            if Task.isCancelled { return }
+            let id = computer.id
+            var authenticated = false
             do {
                 let link = try LAN(computer.address, identity: history.deviceID, trusted: computer.peer)
                 defer { link.close() }
-                failures += try await link.sync(history) { self.refresh += 1 }
-            } catch { failed.append(computer.peer.name) }
+                failures += try await link.sync(history, connected: {
+                    authenticated = true
+                    if connections[id] != .online {
+                        connections[id] = .online
+                        status = "已连接，正在同步…"
+                    }
+                }) { self.refresh += 1 }
+            } catch {
+                if Task.isCancelled { return }
+                switch error {
+                case PairDiagnostic.http(403), ClipError.pairing:
+                    connections[id] = .offline("身份验证失败，请检查电脑端配对。")
+                case let network as URLError:
+                    let hint = PairDiagnostic.describe(network).components(separatedBy: "\n")[0]
+                    connections[id] = .offline(hint)
+                default:
+                    connections[id] = authenticated ? .syncFailed : .offline("请检查电脑端 LAN 设置和配对。")
+                }
+            }
         }
-        try Task.checkCancellation()
-        if !failed.isEmpty {
-            status = "连接失败：" + failed.joined(separator: "、")
-            throw SyncFailure.offline(status)
+        if Task.isCancelled { return }
+        let count = connections.values.filter { $0 == .online }.count
+        if count == computers.count {
+            synced(failures)
+        } else if count == 0 {
+            status = connections.values.contains(.syncFailed) ? "同步失败，将自动重试" : "未连接，将自动重试"
+        } else {
+            status = "\(count)/\(computers.count) 台电脑已同步，其余将自动重试"
         }
-        return failures
     }
 }
 
@@ -170,9 +217,22 @@ struct SyncView: View {
                 Section { NavigationLink("WebDAV 仓库") { DavView(model: model) } }
                 Section("LAN · 已配对的电脑") {
                     ForEach(model.computers) { computer in
-                        VStack(alignment: .leading) {
-                            Text(computer.peer.name)
+                        VStack(alignment: .leading, spacing: 5) {
+                            let connection = model.connections[computer.id] ?? .checking
+                            HStack {
+                                Text(computer.peer.name)
+                                Spacer()
+                                if model.mode == .lan {
+                                    Label(connection.label, systemImage: "circle.fill")
+                                        .font(.caption).foregroundStyle(connection.color)
+                                } else {
+                                    Text("LAN 已关闭").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Text(computer.address).font(.caption).foregroundStyle(.secondary)
+                            if case .offline(let reason) = connection {
+                                Text(reason).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         .swipeActions {
                             Button("撤销", role: .destructive) {

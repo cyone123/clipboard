@@ -240,7 +240,14 @@ struct TransferView: View {
                                 if !files.v2.contains(computer.id) {
                                     Text("电脑仅支持单文件，请升级后使用批量传输。").font(.caption)
                                 }
-                            } else { Text("等待连接或电脑未启用文件传输…").foregroundStyle(.secondary) }
+                            } else {
+                                switch model.connections[computer.id] ?? .checking {
+                                case .checking: Text("正在连接…").foregroundStyle(.secondary)
+                                case .offline: Text("未连接，将自动重试").foregroundStyle(.orange)
+                                case .online, .syncFailed:
+                                    Text("电脑已连接，文件传输暂不可用").foregroundStyle(.secondary)
+                                }
+                            }
                             ForEach(files.batches[computer.id] ?? []) { row in
                                 batchEntry(row, computer.id)
                             }

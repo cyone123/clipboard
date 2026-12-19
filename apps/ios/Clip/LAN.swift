@@ -172,6 +172,7 @@ final class LAN {
     func post(_ path: String, _ data: Data) async throws -> Data {
         try Task.checkCancellation()
         var request = URLRequest(url: base.appending(path: path))
+        if path == "v1/hello" || path == "v1/challenge" { request.timeoutInterval = 5 }
         request.httpMethod = "POST"
         request.httpBody = data
         if path.hasPrefix("file-transfer/") { request.setValue("1,2", forHTTPHeaderField: "X-Clip-File-Versions") }
@@ -340,7 +341,7 @@ extension LAN {
         try await history.install(body, for: asset, peer: trusted?.deviceId)
     }
 
-    func sync(_ history: History, refresh: () -> Void) async throws -> Int {
+    func sync(_ history: History, connected: () -> Void, refresh: () -> Void) async throws -> Int {
         try await verify()
         guard let id = trusted?.deviceId else { throw ClipError.pairing }
         var outgoing = [Change]()
@@ -349,6 +350,8 @@ extension LAN {
         repeat {
             let request = Request(cursors: try await history.cursors(), changes: outgoing)
             let page = try ExchangePage(await send("exchange", request))
+            try Task.checkCancellation()
+            if previousRemote == nil { connected() }
             try await history.receive(page.changes, peer: id)
             if !page.changes.isEmpty { refresh() }
             for asset in page.missing { uploads[asset.contentId] = asset }
@@ -362,10 +365,12 @@ extension LAN {
         var failures = 0
         for asset in uploads.values {
             do { try await upload(asset, history) }
+            catch let error as URLError { throw error }
             catch { try Task.checkCancellation(); failures += 1 }
         }
         for asset in try await history.missing() {
             do { try await download(asset, history); refresh() }
+            catch let error as URLError { throw error }
             catch { try Task.checkCancellation(); failures += 1 }
         }
         for hash in try await history.acknowledgements(id) {

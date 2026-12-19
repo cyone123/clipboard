@@ -64,11 +64,14 @@ struct HistoryView: View {
                         }
                     }
                     .swipeActions(edge: .leading) { favoriteButton(item) }
-                    .swipeActions(allowsFullSwipe: false) { deleteButton(item) }
+                    .swipeActions(allowsFullSwipe: false) {
+                        // A destructive swipe removes the row before the alert is answered.
+                        Button("删除", systemImage: "trash") { deleting = item }.tint(.red)
+                    }
                     .contextMenu {
                         copyButton(item)
                         favoriteButton(item)
-                        deleteButton(item)
+                        Button("删除", systemImage: "trash", role: .destructive) { deleting = item }
                     }
                 }
             }
@@ -114,7 +117,12 @@ struct HistoryView: View {
             .alert("删除这条历史？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                    presenting: deleting) { item in
                 Button("取消", role: .cancel) {}
-                Button("删除", role: .destructive) { perform { try await history.delete(item) } }
+                Button("删除", role: .destructive) {
+                    perform {
+                        try await history.delete(item)
+                        withAnimation { items.removeAll { $0.id == item.id } }
+                    }
+                }
             }
         }
         .alert("操作未完成", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
@@ -149,10 +157,6 @@ struct HistoryView: View {
             perform { try await history.setFavorite(!item.favorite, for: item) }
         }.tint(.orange)
     }
-
-    private func deleteButton(_ item: Item) -> some View {
-        Button("删除", systemImage: "trash", role: .destructive) { deleting = item }
-    }
 }
 
 private struct PictureView: View {
@@ -184,14 +188,19 @@ private struct Preview: View {
     @State private var text = ""
 
     var body: some View {
-        ScrollView {
+        Group {
             if item.isText {
-                Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding().task {
-                        if let bytes = try? await history.body(for: item) { text = String(decoding: bytes, as: UTF8.self) }
-                        else { text = "无法读取正文" }
-                    }
-            } else { PictureView(history: history, item: item, pixels: 2048) }
+                ScrollView {
+                    Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding().task {
+                            if let bytes = try? await history.body(for: item) { text = String(decoding: bytes, as: UTF8.self) }
+                            else { text = "无法读取正文" }
+                        }
+                }
+            } else {
+                PictureView(history: history, item: item, pixels: 2048)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
         }.navigationTitle(item.isText ? "文本" : "图片").navigationBarTitleDisplayMode(.inline)
     }
 }

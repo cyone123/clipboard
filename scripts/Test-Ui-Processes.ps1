@@ -2,7 +2,8 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\artifacts\Clip-Windows-processes'),
     [switch]$SkipPublish,
     [switch]$RealTimeout,
-    [switch]$MeasureMemory
+    [switch]$MeasureMemory,
+    [switch]$TraceStartup
 )
 $ErrorActionPreference = 'Stop'
 if (-not $SkipPublish) { & (Join-Path $PSScriptRoot 'Publish-Windows.ps1') -OutputDirectory $OutputDirectory }
@@ -16,6 +17,11 @@ $arguments = @('--smoke-test', '--process-lifecycle-test')
 if ($RealTimeout) { $arguments += '--process-real-timeout' }
 $sampler = $null
 $previousMeasureDirectory = $env:CLIP_PROCESS_MEASURE_DIR
+$previousStartupTrace = $env:CLIP_UI_STARTUP_TRACE
+if ($TraceStartup) {
+    $env:CLIP_UI_STARTUP_TRACE = Join-Path $directory ("startup-traces-" + [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Path $env:CLIP_UI_STARTUP_TRACE -Force | Out-Null
+}
 if ($MeasureMemory) {
     Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess = $PID" | Out-Null
     $env:CLIP_PROCESS_MEASURE_DIR = Join-Path $directory ("memory-processes-" + [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))
@@ -46,5 +52,6 @@ try {
     }
     if ($sampler) { $sampler | Wait-Job | Receive-Job; $sampler | Remove-Job }
     $env:CLIP_PROCESS_MEASURE_DIR = $previousMeasureDirectory
+    $env:CLIP_UI_STARTUP_TRACE = $previousStartupTrace
     $process.Dispose()
 }

@@ -41,6 +41,7 @@ internal sealed class Native : IDisposable
     private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private static uint HotkeyModifiers => App.IsSmokeTest ? 0x400fu : 0x4003u;
     internal static readonly uint ActivateMessage = RegisterWindowMessage("Clip.Desktop.Activate");
+    internal static readonly uint UiNavigateMessage = RegisterWindowMessage("Clip.Desktop.UiNavigate");
 
     internal Native(DesktopRuntime runtime, bool uiOnly=false)
     {
@@ -174,6 +175,7 @@ internal sealed class Native : IDisposable
     }
     private nint PanelProcedure(nint hwnd, uint message, nuint wparam, nint lparam)
     {
+        if(uiOnly && message==UiNavigateMessage) { runtime.RequestUiRefresh(); return 0; }
         var result = CallWindowProc(panelPrevious, hwnd, message, wparam, lparam);
         if (message == 0x24)
         {

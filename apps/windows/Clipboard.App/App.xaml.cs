@@ -17,12 +17,16 @@ public partial class App : Application
     internal void EnsureUiResources()
     {
         if (uiResourcesLoaded) return;
+        UiStartupTrace.Mark("controls-start");
         Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+        UiStartupTrace.Mark("controls-ready");
         uiResourcesLoaded = true;
     }
     public App()
     {
+        UiStartupTrace.Mark("app-constructor");
         InitializeComponent();
+        UiStartupTrace.Mark("app-initialized");
         if (IsSmokeTest)
         {
             UnhandledException += (_, e) => File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "smoke-result.json"),
@@ -35,6 +39,7 @@ public partial class App : Application
     {
         try
         {
+            UiStartupTrace.Mark("launched");
             DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
             if (IsUiProcess)
             {
@@ -42,9 +47,11 @@ public partial class App : Application
                 var parent=int.Parse(Environment.GetEnvironmentVariable("CLIP_UI_PARENT")!);
                 var client=new DesktopPipeClient(name,parent,null!);
                 var state=await client.CallAsync<DesktopState>("state");
+                UiStartupTrace.Mark("initial-state");
                 if(state.Protocol!=1 || state.ParentId!=parent) throw new InvalidOperationException("后台协议版本不匹配。");
                 client.State=state;
                 runtime=new DesktopRuntime(client);
+                UiStartupTrace.Mark("ui-runtime");
                 await runtime.StartUiAsync();
                 return;
             }

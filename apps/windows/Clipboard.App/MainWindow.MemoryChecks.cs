@@ -7,11 +7,12 @@ public sealed partial class MainWindow
 {
     internal async Task WaitForPanelReadyAsync()
     {
-        await RefreshAsync();
+        await panelRefresh;
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             Root.UpdateLayout();
+            UiStartupTrace.Mark("history-layout-ready");
             complete.SetResult();
         });
         await complete.Task;

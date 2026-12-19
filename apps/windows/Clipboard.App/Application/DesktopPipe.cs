@@ -7,7 +7,12 @@ namespace Clip;
 
 internal static class DesktopPipe
 {
-    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { IncludeFields = true };
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        IncludeFields = true,
+        TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(
+            DesktopJsonContext.Default, new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver())
+    };
     private const int Limit = 32 * 1024 * 1024;
     internal static async Task WriteAsync<T>(Stream stream, T value, CancellationToken token)
     {

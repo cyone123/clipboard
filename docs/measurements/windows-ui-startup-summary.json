@@ -1,0 +1,50 @@
+{
+  "BaseCommit": "32cada1",
+  "BaselineSamples": 12,
+  "CandidateSamples": 19,
+  "Baseline": "artifacts\\Clip-Windows-startup-baseline",
+  "Candidate": "artifacts\\Clip-Windows-startup-final",
+  "CandidateTraces": "artifacts\\Clip-Windows-startup-final\\startup-traces-20261219-000742",
+  "Metrics": {
+    "app-constructor": {
+      "BaselineMedianMs": 169.9,
+      "CandidateMedianMs": 109.44,
+      "CandidateMatchedMedianMs": 112.43,
+      "ReductionPercent": 35.6
+    },
+    "initial-state": {
+      "BaselineMedianMs": 275.2,
+      "CandidateMedianMs": 184.44,
+      "CandidateMatchedMedianMs": 188.08,
+      "ReductionPercent": 33.0
+    },
+    "panel-visible": {
+      "BaselineMedianMs": 579.98,
+      "CandidateMedianMs": 447.69,
+      "CandidateMatchedMedianMs": 449.64,
+      "ReductionPercent": 22.8
+    },
+    "history-bound": {
+      "BaselineMedianMs": 593.39,
+      "CandidateMedianMs": 457.77,
+      "CandidateMatchedMedianMs": 459.45,
+      "ReductionPercent": 22.9
+    },
+    "root-loaded": {
+      "BaselineMedianMs": 691.06,
+      "CandidateMedianMs": 539.18,
+      "CandidateMatchedMedianMs": 541.92,
+      "ReductionPercent": 22.0
+    },
+    "history-layout-ready": {
+      "BaselineMedianMs": 737.23,
+      "CandidateMedianMs": 601.28,
+      "CandidateMatchedMedianMs": 606.57,
+      "ReductionPercent": 18.4
+    }
+  },
+  "ReuseMilliseconds": [
+    59.2977
+  ],
+  "CandidateAssemblySha256": "451927892ad2597c7f0a0f055783464d59e3c911b1bc91b1ffd8ac758a5cc444"
+}

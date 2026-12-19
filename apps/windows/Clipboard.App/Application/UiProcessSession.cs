@@ -31,7 +31,7 @@ internal sealed class UiProcessSession : IAsyncDisposable
         navigation=new(navigation.Sequence+1,page,message,notice);
         Trace($"open {navigation.Sequence} {page} pid={ProcessId} retiring={retiring}");
         if(retiring) { reopen=true; return; }
-        if(ProcessId != 0) { Native.AllowSetForegroundWindow((uint)ProcessId); return; }
+        if(ProcessId != 0) { Native.AllowSetForegroundWindow((uint)ProcessId); Notify(); return; }
         var start=new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute=false,CreateNoWindow=true };
         start.ArgumentList.Add("--ui");
         if(App.IsSmokeTest) start.ArgumentList.Add("--smoke-test");
@@ -39,6 +39,7 @@ internal sealed class UiProcessSession : IAsyncDisposable
         start.Environment["CLIP_UI_PARENT"]=Environment.ProcessId.ToString();
         start.Environment["CLIP_UI_DATA"]=HistoryRepository.DataDirectory;
         if(TestIdleLifetime is { } idle) start.Environment["CLIP_UI_IDLE_MS"]=idle.TotalMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        start.Environment["CLIP_UI_START_TIMESTAMP"]=Stopwatch.GetTimestamp().ToString();
         process=Process.Start(start) ?? throw new InvalidOperationException("无法启动界面进程。");
         Volatile.Write(ref processId,process.Id);
         var launched=process;
@@ -57,8 +58,10 @@ internal sealed class UiProcessSession : IAsyncDisposable
         exited.Dispose();
         if(requested && !runtime.Quitting) Open(navigation.Page,navigation.Message,navigation.FromNotice);
     }
+    private void Notify()
+    { if(Hwnd!=0) Native.PostMessage((nint)Hwnd,Native.UiNavigateMessage,0,0); }
     internal void Presence(UiPresence presence)
-    { Trace($"presence {presence.Sequence} visible={presence.Visible} busy={presence.Busy}"); acknowledged=presence.Sequence; Hwnd=presence.Hwnd; Visible=presence.Visible; Busy=presence.Busy; SettingsOpen=presence.SettingsOpen; }
+    { Trace($"presence {presence.Sequence} visible={presence.Visible} busy={presence.Busy}"); acknowledged=presence.Sequence; Hwnd=presence.Hwnd; Visible=presence.Visible; Busy=presence.Busy; SettingsOpen=presence.SettingsOpen; if(acknowledged<navigation.Sequence) Notify(); }
     internal void Retire(long sequence)
     { acknowledged=sequence; retiring=true; if(navigation.Sequence>sequence) reopen=true; }
     internal Task<bool?> ConfirmCollectionAsync()
@@ -75,7 +78,7 @@ internal sealed class UiProcessSession : IAsyncDisposable
     internal async Task StopAsync()
     {
         if(process is not { HasExited:false } child) return;
-        navigation=new(navigation.Sequence+1,"quit");
+        navigation=new(navigation.Sequence+1,"quit"); Notify();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try { await child.WaitForExitAsync(timeout.Token); }
         catch(OperationCanceledException) { if(!child.HasExited) child.Kill(entireProcessTree:true); await child.WaitForExitAsync(); }

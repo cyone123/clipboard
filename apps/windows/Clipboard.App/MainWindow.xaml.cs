@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
     private readonly WebDavManager? webdav;
     private readonly ThumbnailPresenter thumbnails;
     private int searchVersion;
+    private Task panelRefresh = Task.CompletedTask;
     private const int PageSize = 100;
     private const int MaxResidentRows = 300;
     private int nextOffset;
@@ -51,6 +52,7 @@ public sealed partial class MainWindow : Window
 
     internal MainWindow(DesktopRuntime runtime)
     {
+        UiStartupTrace.Mark("window-start");
         this.runtime = runtime;
         host = runtime.Host;
         clipboard = runtime.Clipboard;
@@ -58,6 +60,7 @@ public sealed partial class MainWindow : Window
         lan = runtime.Lan;
         webdav = runtime.WebDav;
         InitializeComponent();
+        UiStartupTrace.Mark("window-xaml");
         idleReleaseTimer = DispatcherQueue.CreateTimer();
         idleReleaseTimer.Interval = TimeSpan.FromSeconds(15);
         idleReleaseTimer.IsRepeating = false;
@@ -74,6 +77,7 @@ public sealed partial class MainWindow : Window
         ocr.SetEnabled(service.Settings.OcrEnabled);
         thumbnails = new ThumbnailPresenter((hash, bytes) => Task.Run(() => service.EnsureDisplayImageAsync(hash, bytes)));
         ApplyAppearance();
+        UiStartupTrace.Mark("window-appearance");
         runtime.Changed += RuntimeChanged;
         runtime.TransfersChanged += UpdateTransfers;
         runtime.StatusChanged += ShowStatus;
@@ -87,8 +91,8 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += Panel_Closing;
         Activated += Panel_Activated;
         ready = true;
-        _ = RefreshAsync();
         if (runtime.Status is { } status) ShowStatus(status);
+        UiStartupTrace.Mark("window-ready");
     }
     private void IdleRelease_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => ReleaseHiddenRows();
     private void Panel_Closing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -148,6 +152,7 @@ public sealed partial class MainWindow : Window
             EmptyState.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             var filtered = query.Length > 0 || kind.Length > 0 || since.HasValue || hideFavorites;
             EmptyTitle.Text = filtered ? "未找到匹配内容" : onlyFavorites ? "暂无收藏内容" : "暂无历史记录";
+            UiStartupTrace.Mark("history-bound");
             EmptyDescription.Text = filtered ? "请调整搜索关键词或筛选条件。"
                 : onlyFavorites ? "点击记录右侧的星形按钮即可添加收藏。"
                 : service.Paused ? "捕获已暂停，可在设置中恢复。"
@@ -215,7 +220,8 @@ public sealed partial class MainWindow : Window
         ClampBounds();
         Activate();
         host.BringPanelToFront();
-        _ = RefreshAsync();
+        UiStartupTrace.Mark("panel-visible");
+        panelRefresh = RefreshAsync();
         if (settingsPage is null) FocusCurrentList();
         else settingsPage.FocusBack();
         DispatcherQueue.TryEnqueue(RefreshRealizedThumbnails);
@@ -247,6 +253,7 @@ public sealed partial class MainWindow : Window
     private void Thumbnail_Loaded(object sender, RoutedEventArgs e) => UpdateThumbnailVisibility((Image)sender);
     private void Root_Loaded(object sender, RoutedEventArgs e)
     {
+        UiStartupTrace.Mark("root-loaded");
         Root.Loaded -= Root_Loaded;
         Root.XamlRoot.Changed += XamlRoot_Changed;
         RefreshRealizedThumbnails();

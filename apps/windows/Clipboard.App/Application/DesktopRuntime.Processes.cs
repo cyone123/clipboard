@@ -9,6 +9,13 @@ internal sealed partial class DesktopRuntime
     private readonly DesktopPipeClient? peer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer? peerTimer;
     private bool polling;
+    private bool navigationPending;
+    internal void RequestUiRefresh()
+    {
+        if(peer is null || Quitting) return;
+        navigationPending=true;
+        _=PollPeerAsync();
+    }
     private long navigationSequence;
     private long revision;
     private PairingClient? outgoingPair;
@@ -62,6 +69,7 @@ internal sealed partial class DesktopRuntime
     {
         if(polling || Quitting || releasing) return;
         polling=true;
+        navigationPending=false;
         try
         {
             var previous=peer!.State;
@@ -77,7 +85,11 @@ internal sealed partial class DesktopRuntime
         }
         catch(Exception error) when(error is IOException or TimeoutException or OperationCanceledException)
         { Diagnostics.Log("ui-disconnected",error); _=QuitUiAsync(); }
-        finally { polling=false; }
+        finally
+        {
+            polling=false;
+            if(navigationPending && !Quitting && !releasing) _=PollPeerAsync();
+        }
     }
     private UiPresence Presence()=>new(navigationSequence,Window is null ? 0 : (long)Host.Hwnd,
         Window?.AppWindow.IsVisible==true, Window?.CommandsBlocked==true,Window?.SettingsOpen==true);
@@ -94,12 +106,15 @@ internal sealed partial class DesktopRuntime
                 await peer!.CallAsync<bool>("ui.retire",navigationSequence);
                 Quitting=true; peerTimer?.Stop(); Application.Current.Exit();
             }
-            else HidePanel();
+            else { HidePanel(); await peer!.CallAsync<bool>("ui.presence",Presence()); }
             return;
         }
-        if(navigation.Page=="toggle" && Window?.AppWindow.IsVisible==true && Host.IsPanelForeground) { HidePanel(); return; }
+        if(navigation.Page=="toggle" && Window?.AppWindow.IsVisible==true && Host.IsPanelForeground)
+        { HidePanel(); await peer!.CallAsync<bool>("ui.presence",Presence()); return; }
         ShowPanel();
+        await peer!.CallAsync<bool>("ui.presence",Presence());
         await Window!.WaitForPanelReadyAsync();
+        if(navigation.Sequence!=navigationSequence || Quitting) return;
         if(navigation.Page=="process-check" && App.IsSmokeTest)
         {
             var first=Service.Repository.SearchSummaries().First();
@@ -156,11 +171,12 @@ internal sealed partial class DesktopRuntime
     }
     internal Task<object?> HandleUiRequestAsync(UiRequest request)=>DispatchUiAsync(async()=>
     {
-        if(Quitting && request.Operation is not ("state" or "ui.retire" or "queue.confirm"))
+        if(Quitting && request.Operation is not ("state" or "ui.presence" or "ui.retire" or "queue.confirm"))
             throw new InvalidOperationException("后台正在退出。");
         T Get<T>()=>request.Value.Deserialize<T>(DesktopPipe.Json)!;
         switch(request.Operation)
         {
+            case "ui.presence": uiProcess!.Presence(Get<UiPresence>()); return true;
             case "state": if(request.Value.ValueKind!=JsonValueKind.Null) uiProcess!.Presence(Get<UiPresence>()); return Snapshot();
             case "ui.retire": uiProcess!.Retire(Get<long>()); return true;
             case "queue.view":

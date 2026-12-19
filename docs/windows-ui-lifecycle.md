@@ -15,14 +15,14 @@ Windows 端使用同一可执行文件的两种进程角色。普通启动只运
 
 ## 进程间接口
 
-`DesktopPipe` 使用当前用户专用的随机命名管道。双方核验操作系统报告的对端 PID，后台只接受自己启动的 UI 子进程。消息为带长度前缀的 JSON，单条上限 32 MiB；命令由显式操作表分发，不暴露任意数据库/方法调用。UI 每 400 ms 获取状态与导航序列，写操作不自动重试，避免重复执行。只在状态中传递界面需要的领域数据，不传设备私钥或已保存的 WebDAV 密码。
+`DesktopPipe` 使用当前用户专用的随机命名管道。双方核验操作系统报告的对端 PID，后台只接受自己启动的 UI 子进程。消息为带长度前缀的 JSON，单条上限 32 MiB；命令由显式操作表分发，不暴露任意数据库/方法调用。后台通过无载荷 Win32 消息通知现有 UI 立即读取导航；UI 显示、隐藏时立即回报可见状态，400 ms 轮询继续负责普通状态与兜底刷新。处理请求期间收到的新通知会在当前请求结束后补读，写操作不自动重试，避免重复执行。只在状态中传递界面需要的领域数据，不传设备私钥或已保存的 WebDAV 密码。
 
 后台仍由 WinUI Application 承载，以 `OnExplicitShutdown` 维持消息循环；分进程不等于后台完全不加载 Windows App SDK。内存收益主要来自整个 UI 进程退出后的系统回收，打开 UI 时应同时计算两个进程的占用。
 
 ## 自检与测量
 
 ```powershell
-scripts/Test-Ui-Processes.ps1 -RealTimeout -MeasureMemory
+scripts/Test-Ui-Processes.ps1 -RealTimeout -MeasureMemory -TraceStartup
 # 复用发布目录
 scripts/Test-Ui-Processes.ps1 -SkipPublish -RealTimeout -MeasureMemory
 ```
@@ -32,3 +32,9 @@ scripts/Test-Ui-Processes.ps1 -SkipPublish -RealTimeout -MeasureMemory
 测量不强制 GC、不裁剪工作集。`process-lifecycle-result.json` 包含阶段时间、后台/子进程/合计专用提交、后台句柄及唤出耗时。`memory-processes-*/samples.csv` 由外部采样脚本记录后台专用工作集、提交和句柄；工作集含共享页，不能直接与专用提交混用。
 
 原 `Test-Window-Lifecycle.ps1` 保留为进程内 UI/设置/传输及历史单进程生命周期诊断。它的窗口弱引用/原生缓存指标不能代替分进程退出检查。历史单进程测量见 [2026-12-14 验证记录](windows-ui-lifecycle-validation-2026-12-14.md)，当前结果见 [分进程验证记录](windows-ui-process-validation.md)。真实双端长期同步、人工热键粘贴、OCR 大模型和实际数据负载仍需单独验收。
+
+## 唤出速度
+
+Release 发布默认启用 ReadyToRun 预编译，减少 UI 进程重建时的 JIT 开销；首次构建会还原 SDK 对应的 crossgen2 工具。内部启动消息的 JSON 元数据由源生成器提供，其他命令继续使用原有序列化约定。首次历史查询只由 ShowPanel 发起，布局等待复用同一加载任务。
+
+这些优化不保留待机 UI 进程、不延长 60 秒期限，也不提前创建 XAML 窗口。`-TraceStartup` 仅在隔离自检中记录从进程启动到窗口/数据/布局就绪的阶段；正式运行不写启动诊断文件。实测与包体积、提交内存的代价见 [启动优化验证](windows-ui-startup-optimization.md)。

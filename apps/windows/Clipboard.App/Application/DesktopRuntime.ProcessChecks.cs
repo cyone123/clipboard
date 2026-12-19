@@ -98,8 +98,10 @@ internal sealed partial class DesktopRuntime
             if(cycle==1)
             {
                 Require(uiProcess.ProcessId==pid,"UI exited before the reuse interval");
+                var reopening=Stopwatch.StartNew();
                 uiProcess.Open("history");
                 await WaitAsync(()=>uiProcess.Visible,"Hidden UI did not reopen");
+                samples.Add(new {Phase="reuse-latency",Cycle=cycle,Milliseconds=reopening.Elapsed.TotalMilliseconds});
                 Require(uiProcess.ProcessId==pid,"Hidden UI was not reused");
                 uiProcess.Open("hide");
                 await WaitAsync(()=>!uiProcess.Visible,"Reopened UI did not hide");

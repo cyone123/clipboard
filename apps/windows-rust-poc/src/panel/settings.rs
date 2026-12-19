@@ -119,7 +119,7 @@ impl Panel {
             } else {
                 "快捷键已占用，请使用托盘图标。"
             })
-            .child("文本和图片历史仅保存在本机。")
+            .child("默认仅保存在本机，可开启局域网同步。")
             .child("单击或按 Enter 粘贴，右键可复制、预览。");
         let details = if p.motion {
             details
@@ -229,7 +229,13 @@ impl Panel {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("窗口与快捷键"),
                     )
-                    .child(behavior),
+                    .child(behavior)
+                    .child(
+                        self.button("局域网同步", "", false, w, cx)
+                            .on_click(cx.listener(|this, _, _, _| {
+                                let _ = this.tx.try_send(Command::Lan(true));
+                            })),
+                    ),
             )
             .child(
                 bar()

@@ -7,6 +7,7 @@ internal sealed class LanManager : IAsyncDisposable
     private readonly HistoryService service;
     private readonly string dataDirectory;
     private readonly bool isolated;
+    private readonly bool transfers;
     internal DeviceIdentity Identity { get; }
     internal SyncEndpoint Endpoint { get; }
     internal LanFileTransferManager Files { get; }
@@ -39,9 +40,10 @@ internal sealed class LanManager : IAsyncDisposable
     internal bool HasContentErrors => contentFailed || Endpoint.HasContentFailures;
     internal bool IsConnected(string id) => Enabled && (Endpoint.RecentlyConnected(id) || successfulConnections.TryGetValue(id, out var at) && Environment.TickCount64 - at < 45000);
     internal int Port => int.TryParse(service.Repository.GetSetting("lan.port"), out var value) ? Math.Clamp(value, 1024, 65535) : Protocol.Port;
-    internal LanManager(HistoryService service,string? directory=null,bool isolated=false)
+    internal LanManager(HistoryService service,string? directory=null,bool isolated=false, bool autoStart=true, bool transfers=true)
     {
         this.service = service;
+        this.transfers = transfers;
         dataDirectory=directory??HistoryRepository.DataDirectory; this.isolated=isolated;
         Identity = DeviceIdentity.LoadWindows(dataDirectory);
         Endpoint = new(Identity, service.Repository, Path.Combine(dataDirectory, "lan-incoming"), service.InstallLanAsync);
@@ -52,7 +54,7 @@ internal sealed class LanManager : IAsyncDisposable
         Endpoint.Realtime.Accepted += message => { if (message.OriginDeviceId != Identity.Hello.DeviceId) _ = ReceiveLive(message); };
         service.Changed += () => { if (service.Paused != wasPaused) { wasPaused = service.Paused; Endpoint.Realtime.Clear(); realtimePeers.Clear(); } };
         var selected=service.Repository.GetSetting("sync.channel");
-        if (selected=="Lan" || selected is null && service.Repository.GetSetting("lan.running")=="true") _ = Enable();
+        if (autoStart && (selected=="Lan" || selected is null && service.Repository.GetSetting("lan.running")=="true")) _ = Enable();
     }
     private void Notify() => Changed?.Invoke();
     internal async Task Enable(int? port = null)
@@ -79,13 +81,17 @@ internal sealed class LanManager : IAsyncDisposable
                 var response = await Endpoint.Dispatch(action, body, token);
                 if (action == "exchange") await service.MutateAsync(_ => { });
                 return response;
-            }, isolated?0:selected,isolated, Files.Server, Endpoint.Authenticate, Files.Batch.Server);
+            }, isolated?0:selected,isolated, transfers ? Files.Server : null, Endpoint.Authenticate, transfers ? Files.Batch.Server : null);
             if(isolated) Identity.SetListenPort(host.Address.Port);
             discovery.Changed -= Notify; discovery.Dispose(); discovery = new(); discovery.Changed += Notify;
             try { if(!isolated) { discovery.Start(Identity.Hello.DeviceId, selected); discovery.Browse(); } }
             catch { Problem = "设备发现暂不可用，可手动填写地址连接"; }
             lifetime = new(); service.Repository.SetSetting("lan.running", "true");
-            Files.Server.Start(); Files.Batch.Server.Start(); fileWorker = Task.WhenAll(Files.Run(lifetime.Token),Files.Batch.Run(lifetime.Token));
+            if (transfers)
+            {
+                Files.Server.Start(); Files.Batch.Server.Start();
+                fileWorker = Task.WhenAll(Files.Run(lifetime.Token),Files.Batch.Run(lifetime.Token));
+            }
             worker = Run(lifetime.Token); Status = "LAN 已开启 · 等待可信设备"; Notify();
         }
         catch { if (host is not null) await host.DisposeAsync(); host = null; Problem = Status = "LAN 启动失败：检查端口占用或网络权限"; Notify(); throw; }

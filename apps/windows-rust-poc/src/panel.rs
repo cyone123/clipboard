@@ -218,6 +218,20 @@ impl Panel {
         self.page_epoch += 1;
         self.close(w, cx);
     }
+    pub fn synced(&mut self, cx: &mut Context<Self>) {
+        self.queue.retain(|id| self.db.item(*id).is_ok());
+        let selected = std::mem::take(&mut self.selection.ids);
+        let multi = self.selection.multi;
+        self.refresh(false, cx);
+        if multi {
+            self.selection.multi = true;
+            self.selection.ids = selected
+                .into_iter()
+                .filter(|id| self.ids.contains(id))
+                .collect();
+        }
+    }
+
     pub fn recorded(&mut self, id: i64, cx: &mut Context<Self>) {
         if self.tab == Filter::Queue {
             return;

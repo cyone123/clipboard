@@ -7,15 +7,9 @@ namespace Clip;
 
 internal sealed partial class HistoryRepository : IHistoryRepository
 {
-#if CLIP_RUST_HOST
-    internal static string DataDirectory { get; } = Program.DataDirectory;
-    private const string DatabaseFile = "history.sqlite3";
-#else
     internal static string DataDirectory { get; } = Environment.GetCommandLineArgs().Contains("--smoke-test")
         ? Path.Combine(Path.GetTempPath(), "ClipSmokeTest", Environment.ProcessId.ToString())
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Clip");
-    private const string DatabaseFile = "history.db";
-#endif
     private readonly string connectionString;
     private readonly object gate = new();
     // Monotonic admission time of the last successfully stored automatic external copy.
@@ -26,7 +20,7 @@ internal sealed partial class HistoryRepository : IHistoryRepository
     {
         var root = directory ?? DataDirectory;
         Directory.CreateDirectory(root);
-        connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, DatabaseFile), Pooling = true }.ToString();
+        connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "history.db"), Pooling = true }.ToString();
         using var db = Open();
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA user_version";

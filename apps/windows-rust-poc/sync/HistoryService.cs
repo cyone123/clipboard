@@ -8,6 +8,7 @@ internal sealed class HistoryService
 {
     internal HistoryRepository Repository { get; } = new();
     internal ImageStore Images { get; } = new();
+    internal AppSettings Settings { get; } = new();
     internal bool Paused => false;
     internal event Action? Changed;
     internal event Action<string>? ExternalCaptured;
@@ -60,12 +61,12 @@ internal sealed class HistoryService
                     }
                 }
                 Repository.Export(db, seq, content, op, at, star, text, image);
-                if (live && op == "copy" && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-at < 15000 && (text != null || image != null)) ExternalCaptured?.Invoke(content);
+                if (live && op == "copy" && (text != null || image != null)) ExternalCaptured?.Invoke(content);
             }
             var changed = false;
             while (true)
             {
-                using var next = Command(db, null, "SELECT content FROM rust_in ORDER BY rowid LIMIT 1");
+                using var next = Command(db, null, "SELECT content FROM rust_in LIMIT 1");
                 if (next.ExecuteScalar() is not string content) break;
                 var item = Repository.ActiveLanItem(content);
                 byte[]? png = null, thumb = null;
@@ -115,13 +116,11 @@ internal sealed partial class HistoryRepository
                 LocalProperty(db, tx, content, op == "star" ? star : null);
             else if (image != null || text != null)
                 LocalCapture(db, tx, content, text, at, image?.Mime, image?.Bytes ?? 0, image?.Width ?? 0, image?.Height ?? 0, favorite: star);
-            if (image != null && Project(db,tx,content)?.Asset is Change asset)
-                InstallLanImage(db,tx,asset,image);
-            else
-                MaterializeText(db, tx, content);
+            MaterializeText(db, tx, content);
             using var done = Command(db, tx, "DELETE FROM rust_out WHERE seq=$seq", ("$seq", seq));
             done.ExecuteNonQuery();
             tx.Commit();
+            if (image != null && ActiveLanAsset(content) is Change asset) InstallLanImage(asset, image);
         }
     }
 
@@ -143,7 +142,6 @@ internal sealed partial class HistoryRepository
             }
             else
             {
-                if (item.BlobId != null && png == null && LocalId(content) == null) return false;
                 var title = item.Text is string body ? string.Concat(body.EnumerateRunes().Take(200)).Replace('\n',' ').Replace('\r',' ') : "图片";
                 using var upsert = Command(db, tx, """
                     INSERT INTO history(digest,title,source,detail,captured,revision,favorite,thumb,body,png)

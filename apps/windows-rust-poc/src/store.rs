@@ -52,17 +52,6 @@ impl Store {
         Ok(Self { db })
     }
 
-    pub fn lan_enabled(&self) -> bool {
-        // The helper creates the protocol tables only on first use.
-        self.db
-            .query_row(
-                "SELECT value='true' FROM settings WHERE key='lan.running'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(false)
-    }
-
     pub fn capture(&self, capture: Capture, source: &str) -> Result<i64> {
         use sha2::{Digest, Sha256};
         let (body, png, title, digest) = match capture.data {

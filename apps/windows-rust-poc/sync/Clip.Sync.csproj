@@ -16,6 +16,6 @@
     <None Update="Bridge.sql" CopyToOutputDirectory="PreserveNewest"/>
     <None Include="../src/history.sql" Link="history.sql" CopyToOutputDirectory="PreserveNewest"/>
     <ProjectReference Include="../../windows/Clipboard.Lan/Clipboard.Lan.csproj"/>
-    <Compile Include="$(Shared)/Application/Lan*Manager.cs;$(Shared)/Storage/HistoryRepository*.cs;$(Shared)/Storage/PasteQueueRepository.cs;$(Shared)/Storage/ImageStore.cs;$(Shared)/Platform/DibCodec.cs;$(Shared)/Domain/*.cs" LinkBase="Shared"/>
+    <Compile Include="$(Shared)/Application/*Manager.cs;$(Shared)/Storage/HistoryRepository*.cs;$(Shared)/Storage/PasteQueueRepository.cs;$(Shared)/Storage/ImageStore.cs;$(Shared)/Platform/DibCodec.cs;$(Shared)/Domain/*.cs" LinkBase="Shared"/>
   </ItemGroup>
 </Project>

@@ -2,7 +2,6 @@
 
 mod appearance;
 mod clipboard;
-mod lan;
 mod native;
 mod panel;
 mod smoke;
@@ -15,9 +14,6 @@ use store::Store;
 #[derive(Debug)]
 enum Command {
     Toggle,
-    Lan(bool),
-    Synced,
-    Live(i64),
     Capture(u32),
     Recorded(i64),
     Write(i64, bool),
@@ -42,7 +38,6 @@ fn database_path() -> std::io::Result<PathBuf> {
 
 enum Job {
     Read(u32),
-    Live(i64),
     Write(i64),
 }
 
@@ -69,17 +64,6 @@ fn worker(
                     Ok(None) => continue,
                     Err(_) => Command::Status("剪贴板忙或图片格式不受支持".into()),
                 }
-            }
-            Job::Live(id) => {
-                if db
-                    .payload(id)
-                    .map_err(std::io::Error::other)
-                    .and_then(|data| clipboard::write(owner, data))
-                    .is_ok()
-                {
-                    continue;
-                }
-                Command::Status("实时剪贴板更新失败，请从历史手动复制".into())
             }
             Job::Write(id) => Command::Written(
                 db.payload(id)
@@ -150,10 +134,6 @@ fn main() {
             };
             let mut stress = cycle.then(|| smoke::HotkeyTest::start(cx, &db, owner, tx.clone()));
             tx.try_send(Command::Toggle).unwrap();
-            let mut lan = lan::Lan::default();
-            if !smoke_mode && db.lan_enabled() {
-                tx.try_send(Command::Lan(false)).unwrap();
-            }
             // Serialize commands, including those received during asynchronous window creation.
             cx.spawn(async move |cx| {
                 let hotkey = tray.hotkey;
@@ -171,26 +151,6 @@ fn main() {
                         break;
                     }
                     match command {
-                        Command::Lan(show) => {
-                            if !smoke_mode && lan.start(show, tx.clone()).is_err() {
-                                let _ = tx.try_send(Command::Status(
-                                    "无法启动同步服务，请重新运行 build.cmd".into(),
-                                ));
-                            }
-                            continue;
-                        }
-                        Command::Synced => {
-                            if let Some((_, view)) = &handle {
-                                cx.update(|cx| view.update(cx, |p, cx| p.synced(cx)));
-                            }
-                            continue;
-                        }
-                        Command::Live(id) => {
-                            if pending.is_none() {
-                                let _ = jobs.try_send(Job::Live(id));
-                            }
-                            continue;
-                        }
                         Command::Capture(seq) => {
                             let _ = jobs.try_send(Job::Read(seq));
                             continue;
@@ -423,9 +383,6 @@ fn main() {
                         cx.update(|cx| check.advance(cx, &tray, &db, &tx));
                     }
                 }
-                cx.background_executor()
-                    .spawn(async move { lan.stop() })
-                    .await;
                 drop(jobs);
                 if let Some(worker) = background {
                     let _ = cx

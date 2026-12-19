@@ -2,7 +2,7 @@ use rusqlite::{Connection, Result, params};
 use std::path::Path;
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]

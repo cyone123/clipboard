@@ -2,6 +2,7 @@
 
 mod appearance;
 mod clipboard;
+mod lan;
 mod native;
 mod panel;
 mod smoke;
@@ -14,6 +15,10 @@ use store::Store;
 #[derive(Debug)]
 enum Command {
     Toggle,
+    Lan(lan::Action),
+    LanView(Box<lan::View>),
+    Synced,
+    Live(i64, std::time::Instant),
     Capture(u32),
     Recorded(i64),
     Write(i64, bool),
@@ -38,6 +43,7 @@ fn database_path() -> std::io::Result<PathBuf> {
 
 enum Job {
     Read(u32),
+    Live(i64, std::time::Instant),
     Write(i64),
 }
 
@@ -64,6 +70,22 @@ fn worker(
                     Ok(None) => continue,
                     Err(_) => Command::Status("剪贴板忙或图片格式不受支持".into()),
                 }
+            }
+            Job::Live(id, expires) => {
+                if std::time::Instant::now() >= expires
+                    || !db.enabled("lan_receive").unwrap_or(false)
+                {
+                    continue;
+                }
+                if db
+                    .payload(id)
+                    .map_err(std::io::Error::other)
+                    .and_then(|data| clipboard::write(owner, data))
+                    .is_ok()
+                {
+                    continue;
+                }
+                Command::Status("实时剪贴板更新失败，请从历史手动复制".into())
             }
             Job::Write(id) => Command::Written(
                 db.payload(id)
@@ -134,12 +156,21 @@ fn main() {
             };
             let mut stress = cycle.then(|| smoke::HotkeyTest::start(cx, &db, owner, tx.clone()));
             tx.try_send(Command::Toggle).unwrap();
+            let mut service = lan::Service::default();
+            let mut network = lan::View::default();
+            if !smoke_mode && db.enabled("lan_enabled").unwrap_or(false) {
+                tx.try_send(Command::Lan(lan::Action::Enable(
+                    db.option("lan_port", 47381, 65536) as u16,
+                )))
+                .unwrap();
+            }
             // Serialize commands, including those received during asynchronous window creation.
             cx.spawn(async move |cx| {
                 let hotkey = tray.hotkey;
                 let mut handle: Option<(AnyWindowHandle, Entity<panel::Panel>)> = None;
                 let mut generation = 0usize;
                 let mut shown = false;
+                let mut smoke_reopen = false;
                 // A pending write belongs to one showing of the panel only.
                 let mut pending = None;
                 let mut target: Option<native::Target> = None;
@@ -151,6 +182,45 @@ fn main() {
                         break;
                     }
                     match command {
+                        Command::Lan(action) => {
+                            if smoke_mode {
+                                continue;
+                            }
+                            if matches!(action, lan::Action::Disable) {
+                                let _ = db.set("lan_enabled", false);
+                                let _ = tx.try_send(Command::LanView(Box::default()));
+                            }
+                            if service.act(action, &path, tx.clone()).is_err() {
+                                let _ = tx.try_send(Command::Status(
+                                    "无法启动局域网同步，请检查端口".into(),
+                                ));
+                            }
+                            continue;
+                        }
+                        Command::LanView(state) => {
+                            network = *state;
+                            if let Some((_, view)) = &handle {
+                                cx.update(|cx| {
+                                    view.update(cx, |p, cx| {
+                                        p.network = network.clone();
+                                        cx.notify()
+                                    })
+                                });
+                            }
+                            continue;
+                        }
+                        Command::Synced => {
+                            if let Some((_, view)) = &handle {
+                                cx.update(|cx| view.update(cx, |p, cx| p.synced(cx)));
+                            }
+                            continue;
+                        }
+                        Command::Live(id, expires) => {
+                            if pending.is_none() && network.enabled {
+                                let _ = jobs.try_send(Job::Live(id, expires));
+                            }
+                            continue;
+                        }
                         Command::Capture(seq) => {
                             let _ = jobs.try_send(Job::Read(seq));
                             continue;
@@ -313,10 +383,17 @@ fn main() {
                         match open.await {
                             Ok((id, view)) => {
                                 cx.update(|cx| {
-                                    if smoke_mode && !cycle {
+                                    view.update(cx, |p, _| p.network = network.clone());
+                                    if smoke_mode && !cycle && !smoke_reopen {
                                         view.update(cx, |panel, cx| panel.check_multi_select(cx));
                                     }
                                     let _ = id.update(cx, |_, window, cx| {
+                                        if smoke_mode && !cycle {
+                                            if smoke_reopen {
+                                                view.update(cx, |p, cx| p.check_lan(window, cx));
+                                            }
+                                            smoke_reopen = true;
+                                        }
                                         native::watch_activation(window);
                                         native::visible(window, true);
                                         base::Root::update(window, cx, |root, _, cx| {
@@ -383,6 +460,7 @@ fn main() {
                         cx.update(|cx| check.advance(cx, &tray, &db, &tx));
                     }
                 }
+                service.stop();
                 drop(jobs);
                 if let Some(worker) = background {
                     let _ = cx

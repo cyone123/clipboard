@@ -1,6 +1,6 @@
 # Windows Rust 版功能补齐计划
 
-对照基线为同一 worktree 内的 [WinUI 3 应用](../apps/windows/Clipboard.App/)、[Windows 使用说明](windows-mvp-user-guide.md)和 [Rust 原型](../apps/windows-rust-poc/README.md)（5d96e9e）。以下均为待办。每阶段单独验证、提交，并在本文勾选已验收项目。
+对照基线为同一 worktree 内的 [WinUI 3 应用](../apps/windows/Clipboard.App/)、[Windows 使用说明](windows-mvp-user-guide.md)和 [Rust 原型](../apps/windows-rust-poc/README.md)（5d96e9e）。以下按实际进度更新。每阶段单独验证、提交，并在本文勾选已验收项目。
 
 ## 当前可以用到哪一步
 
@@ -48,7 +48,8 @@
 
 ### 6. 同步与传输，分开交付
 
-- [ ] 先用共享 schema 和 fixtures 校验内容哈希、生命周期、收藏冲突、墓碑和重放。接入 [LAN v1](../protocol/README.md) 发现、配对、证书固定和断线补齐。
+- [x] 在 Rust 主进程实现 [LAN v1](../protocol/README.md) 设备发现、配对、TLS 公钥固定、历史与实时剪贴板同步，管理界面使用 GPUI Kit。已验证 Rust 双端回环、Rust 客户端连接原 Windows 隔离测试服务，以及 Android Robolectric 客户端直连 Rust。
+- [ ] 按[原型说明](../apps/windows-rust-poc/README.md)验收局域网发现、设备间实时写回、断线补齐与撤销信任。
 - [ ] 接入 [WebDAV v1](../protocol/webdav-v1.md) 凭证保护、冻结批次、提交恢复、手动和定时同步。关闭、LAN、WebDAV 互斥，默认关闭。
 - [ ] 单独落实 [文件传输 v1](../protocol/file-transfer-v1.md) 与 [批量和目录 v2](../protocol/file-transfer-v2.md)，含设备选择、接收确认、保存位置、进度、取消和失败清理。
 - **验收**　加入 Rust 与原版、Android 的互操作测试。验证离线重连、重复回放、传输中断和拒收。同步不改系统剪贴板，不上传本机队列、文件历史、来源或设置。

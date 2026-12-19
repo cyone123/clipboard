@@ -1,5 +1,6 @@
 mod controls;
 mod history;
+mod lan;
 mod settings;
 use crate::{
     Command,
@@ -60,6 +61,9 @@ pub struct Panel {
     filters: Filters,
     ids: Vec<i64>,
     scroll: ListState,
+    lan_fields: Option<(Entity<InputState>, Entity<InputState>)>,
+    confirm_lan: Option<String>,
+    pub network: crate::lan::View,
     settings: bool,
     release: bool,
     expanded: bool,
@@ -138,6 +142,9 @@ impl Panel {
             filters: Filters::default(),
             ids: vec![],
             scroll: ListState::new(0, ListAlignment::Top, px(40.)),
+            lan_fields: None,
+            confirm_lan: None,
+            network: Default::default(),
             settings: false,
             release,
             expanded: false,
@@ -171,6 +178,15 @@ impl Panel {
         self.selection.multi = true;
         self.selection.ids.extend(&self.ids[..2]);
         cx.notify();
+    }
+
+    pub fn check_lan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.network.enabled = true;
+        self.network.addresses = "https://127.0.0.1:47381/".into();
+        self.network
+            .peers
+            .push(("a".repeat(32), "Test".into(), true));
+        self.open_lan(w, cx);
     }
 
     pub fn appearance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -213,11 +229,27 @@ impl Panel {
     }
     fn navigate(&mut self, settings: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.settings = settings;
+        self.lan_fields = None;
+        self.confirm_lan = None;
         self.hover = None;
         self.hovered_row = None;
         self.page_epoch += 1;
         self.close(w, cx);
     }
+    pub fn synced(&mut self, cx: &mut Context<Self>) {
+        self.queue.retain(|id| self.db.item(*id).is_ok());
+        let selected = std::mem::take(&mut self.selection.ids);
+        let multi = self.selection.multi;
+        self.refresh(false, cx);
+        if multi {
+            self.selection.multi = true;
+            self.selection.ids = selected
+                .into_iter()
+                .filter(|id| self.ids.contains(id))
+                .collect();
+        }
+    }
+
     pub fn recorded(&mut self, id: i64, cx: &mut Context<Self>) {
         if self.tab == Filter::Queue {
             return;
@@ -376,7 +408,9 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let page = if self.settings {
+        let page = if self.lan_fields.is_some() {
+            self.lan_page(w, cx)
+        } else if self.settings {
             self.preferences(w, cx)
         } else {
             self.history(w, cx)

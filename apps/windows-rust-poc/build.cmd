@@ -12,6 +12,11 @@ call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -no_logo
 if errorlevel 1 exit /b 1
 :build
 set "CARGO_TARGET_DIR=%CD%\target"
+if /i "%~1"=="test-binary" (
+    cargo +1.100.1 test --locked -j 6 --no-run --message-format=json
+    if errorlevel 1 exit /b 1
+    exit /b 0
+)
 cargo +1.100.1 build --locked -j 6
 if errorlevel 1 exit /b 1
 if /i "%~1"=="verify" (

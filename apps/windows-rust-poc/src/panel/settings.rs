@@ -10,7 +10,7 @@ fn choices(key: &str) -> &'static [&'static str] {
         _ => unreachable!(),
     }
 }
-fn group(p: Palette) -> Div {
+pub(super) fn group(p: Palette) -> Div {
     stack()
         .rounded(px(10.))
         .border_1()
@@ -119,7 +119,7 @@ impl Panel {
             } else {
                 "快捷键已占用，请使用托盘图标。"
             })
-            .child("文本和图片历史仅保存在本机。")
+            .child("默认仅在本机保存，可按需开启局域网同步。")
             .child("单击或按 Enter 粘贴，右键可复制、预览。");
         let details = if p.motion {
             details
@@ -229,7 +229,11 @@ impl Panel {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("窗口与快捷键"),
                     )
-                    .child(behavior),
+                    .child(behavior)
+                    .child(
+                        self.button("局域网同步", "\u{e895}", false, w, cx)
+                            .on_click(cx.listener(|this, _, w, cx| this.open_lan(w, cx))),
+                    ),
             )
             .child(
                 bar()

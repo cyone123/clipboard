@@ -93,14 +93,21 @@ extension LAN {
     }
 }
 
-// URLSession reads the file directly. Re-read in bounded chunks to compare with the receiver's receipt.
+// LANTransport reads the file directly. Re-read in bounded chunks to compare with the receiver's receipt.
 func uploadBatchFile(_ item: BatchItem, root: URL, source: BatchSource, request: URLRequest,
-                     session: URLSession, progress: @escaping @Sendable (Int) -> Void) async throws -> (Int,String) {
+                     session: LANTransport, progress: @escaping @Sendable (Int) -> Void) async throws -> (Int,String) {
     guard root.startAccessingSecurityScopedResource() else { throw BatchError.changed }
     defer { root.stopAccessingSecurityScopedResource() }
     let url = try source.openLocation(root, item: item)
-    let (_, response) = try await session.upload(for: request, fromFile: url, delegate: FileStream(progress: progress))
-    guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw BatchError.interrupted }
+    let size: Int
+    if let known = item.size { size = known }
+    else {
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        guard let measured = Int(exactly: try input.seekToEnd()) else { throw BatchError.changed }
+        size = measured
+    }
+    try await session.upload(request, file: url, length: size, progress: progress)
     let file = try FileHandle(forReadingFrom: source.openLocation(root, item: item))
     defer { try? file.close() }
     var hash = SHA256(), count = 0

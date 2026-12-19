@@ -26,7 +26,7 @@
 | 本地历史 | SQLite 保存历史、生命周期、收藏、事件、游标、正文状态和传输回执，按版本迁移。正文按 SHA-256 存在私有目录，缩略图按需生成。容量清理保留收藏，不产生同步删除 |
 | 系统交互 | 用 [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol) 接收用户粘贴，用 UIPasteboard 执行复制。保留文本原始 UTF-8 和受支持图片原始字节，导入其他可解码图片时先转换为 PNG 再计算哈希。远端正文不转码 |
 | 同步核心 | 用 Swift actor 串行管理同步模式和任务生命周期。两种传输共用事件合并、正文校验和事务，不共用认证或同步进度。切换时先停止旧任务和文件流 |
-| LAN | Network.framework 浏览 `_clip-sync._tcp`，支持手输地址。URLSession 独立处理配对和已配对连接，CryptoKit 处理 P-256 与 SHA-256，Keychain 保存私钥和凭据。声明本地网络用途和 Bonjour 类型，拒绝授权时提供恢复指引，见 [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) |
+| LAN | Network.framework 浏览 `_clip-sync._tcp`，支持手输地址。NWConnection 通过 TLS 1.2+ 和 HTTP/1.1 处理配对、同步和文件流，按设备固定公钥，CryptoKit 处理 P-256 与 SHA-256，Keychain 保存私钥和凭据。声明本地网络用途和 Bonjour 类型，拒绝授权时提供恢复指引，见 [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) |
 | WebDAV | 独立 URLSession 使用系统 HTTPS 信任和 Basic 应用凭据，禁止重定向，限制 href 在配置根目录内，禁用 XML 外部实体。设置页说明仓库无端到端加密 |
 | 文件 | 用[系统文档选择器](https://developer.apple.com/documentation/uikit/providing-access-to-directories)获取目录和文件授权，按需打开来源，流式读写。接收前检查可写性及临时文件发布能力，不满足时提示改选本地目录 |
 

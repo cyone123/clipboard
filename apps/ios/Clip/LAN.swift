@@ -49,63 +49,6 @@ enum PairDiagnostic: Error {
     }
 }
 
-final class PinDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private var key: String?
-    private var rejected = false
-    private var result = "尚未收到服务器证书回调"
-    var tlsResult: String { lock.withLock { result } }
-    var pin: String? { lock.withLock { key } }
-    var rejectedKey: Bool { lock.withLock { rejected } }
-
-    init(expected: String?) { key = expected }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        authenticate(challenge, source: "Session", completionHandler: completionHandler)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        authenticate(challenge, source: "Task", completionHandler: completionHandler)
-    }
-
-    private func authenticate(_ challenge: URLAuthenticationChallenge, source: String,
-                              completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        func reject(_ reason: String) {
-            lock.withLock { result = "\(source) · \(reason)" }
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
-            reject("收到非服务器证书认证请求"); return
-        }
-        guard let trust = challenge.protectionSpace.serverTrust,
-              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leaf = chain.first else { reject("无法读取服务器证书链"); return }
-        guard let publicKey = SecCertificateCopyKey(leaf),
-              let raw = SecKeyCopyExternalRepresentation(publicKey, nil) as Data? else {
-            reject("无法导出证书公钥"); return
-        }
-        guard let candidate = try? P256.Signing.PublicKey(x963Representation: raw) else {
-            reject("证书公钥不是有效的 P-256 密钥"); return
-        }
-        let presented = candidate.derRepresentation.base64EncodedString()
-        let allowed = lock.withLock {
-            if key == nil { key = presented }
-            rejected = key != presented
-            result = source + (rejected ? " · 证书公钥与固定值不符" : " · 已接受并固定证书公钥")
-            return !rejected
-        }
-        if allowed { completionHandler(.useCredential, URLCredential(trust: trust)) }
-        else { completionHandler(.cancelAuthenticationChallenge, nil) }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 @MainActor
 final class LAN {
     struct Start: Decodable { let sessionId: String; let server: Peer }
@@ -117,9 +60,9 @@ final class LAN {
     let base: URL
     let key: P256.Signing.PrivateKey
     let client: Peer
-    let candidate: PinDelegate
+    let candidate: LANPin
     let trusted: Peer?
-    private(set) var session: URLSession
+    private(set) var session: LANTransport
     private var pair: Pairing?
     private(set) var code = ""
     private var stage = "建立连接"
@@ -132,7 +75,7 @@ final class LAN {
 
     init(_ address: String, identity: String? = nil, trusted: Peer? = nil) throws {
         self.trusted = trusted
-        candidate = PinDelegate(expected: trusted?.publicKey)
+        candidate = LANPin(expected: trusted?.publicKey)
         if let identity {
             let account = "lan-" + identity
             if let data = try Vault.read(account) {
@@ -150,20 +93,10 @@ final class LAN {
             throw PairDiagnostic.detail("请输入完整的 HTTPS 地址和端口，例如 https://192.168.1.10:47381")
         }
         base = url
-        session = Self.connect(candidate)
+        session = LANTransport(candidate)
     }
 
-    private static func connect(_ delegate: PinDelegate) -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 35
-        config.tlsMinimumSupportedProtocolVersion = .TLSv12
-        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-    }
-
-    func close() { session.invalidateAndCancel() }
+    func close() { session.close() }
 
     private func call<T: Decodable>(_ action: String, _ body: some Encodable) async throws -> T {
         try JSONDecoder().decode(T.self, from: await post("v1/" + action, JSONEncoder().encode(body)))
@@ -172,25 +105,12 @@ final class LAN {
     func post(_ path: String, _ data: Data) async throws -> Data {
         try Task.checkCancellation()
         var request = URLRequest(url: base.appending(path: path))
-        if path == "v1/hello" || path == "v1/challenge" { request.timeoutInterval = 5 }
+        request.timeoutInterval = (path == "v1/hello" || path == "v1/challenge") ? 5 : 35
         request.httpMethod = "POST"
         request.httpBody = data
         if path.hasPrefix("file-transfer/") { request.setValue("1,2", forHTTPHeaderField: "X-Clip-File-Versions") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // The diagnostic probe replaces the session to test an intentionally wrong pin.
-        // Always use the active session's verifier, never the original pairing candidate.
-        guard let verifier = session.delegate as? PinDelegate else {
-            throw PairDiagnostic.detail("LAN 会话缺少证书验证代理。")
-        }
-        let (bytes, response) = try await session.bytes(for: request, delegate: verifier)
-        guard let http = response as? HTTPURLResponse else { throw PairDiagnostic.detail("没有收到 HTTP 响应。") }
-        guard http.statusCode == 200 else { throw PairDiagnostic.http(http.statusCode) }
-        var result = Data()
-        for try await byte in bytes {
-            guard result.count < 4_194_304 else { throw PairDiagnostic.detail("响应超过 4 MiB 限制。") }
-            result.append(byte)
-        }
-        return result
+        return try await session.post(request)
     }
 
     private func signed<T: Decodable>(_ action: String, _ p: Pairing, _ body: String, _ nonce: String) async throws -> T {
@@ -236,9 +156,9 @@ final class LAN {
     func probe() async throws {
         let _ = try await confirm()
         guard let pair else { throw ClipError.pairing }
-        // A failed connection alone is insufficient. The delegate must see and reject the actual key.
-        let wrong = PinDelegate(expected: pair.client.publicKey)
-        session = Self.connect(wrong)
+        // A failed connection alone is insufficient. The verifier must see and reject the actual key.
+        let wrong = LANPin(expected: pair.client.publicKey)
+        session = LANTransport(wrong)
         do {
             let _: String = try await call("challenge", pair.client.deviceId)
             throw ClipError.pairing
@@ -246,7 +166,7 @@ final class LAN {
             guard wrong.rejectedKey else { throw ClipError.pairing }
         }
         close()
-        session = Self.connect(PinDelegate(expected: pair.server.publicKey))
+        session = LANTransport(LANPin(expected: pair.server.publicKey))
         let nonce: String = try await call("challenge", pair.client.deviceId)
         let _: Exchange = try await signed("exchange", pair, #"{"cursors":{},"changes":[],"wait":false}"#, nonce)
     }

@@ -1,0 +1,361 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import ClipCore
+
+@MainActor
+final class Transfers: ObservableObject {
+    let history: History
+    @Published var rows = [String:[Transfer]]()
+    @Published var ready = Set<String>()
+    @Published var progress = [String:Int]()
+    @Published var note = [String:String]()
+    @Published var message = ""
+    @Published var v2 = Set<String>()
+    @Published var batches = [String:[BatchStatus]]()
+    @Published var proposal: BatchPlan?
+    @Published var batchJobs = [String:Task<Void,Never>]()
+    @Published var batchBytes = [String:[String:Int]]()
+    @Published var completed = [String:Int]()
+    @Published var scanning = false
+    var outgoing = [String:BatchPlan]()
+    private var monitors = [Task<Void,Never>]()
+    var links = [String:LAN]()
+    private var sources = [String:URL]()
+    private var jobs = [String:Task<Void,Never>]()
+    var controls = [Task<Void,Never>]()
+
+    init(_ history: History) { self.history = history }
+
+    func configure(_ computers: [Computer]) {
+        for job in batchJobs.values { job.cancel() }
+        batchJobs.removeAll()
+        batchBytes.removeAll()
+        completed.removeAll()
+        outgoing.removeAll()
+        batches.removeAll()
+        v2.removeAll()
+        proposal = nil
+        scanning = false
+        for monitor in monitors { monitor.cancel() }
+        for job in jobs.values { job.cancel() }
+        for control in controls { control.cancel() }
+        for link in links.values { link.close() }
+        monitors.removeAll()
+        links.removeAll()
+        jobs.removeAll()
+        controls.removeAll()
+        sources.removeAll()
+        progress.removeAll()
+        rows.removeAll()
+        ready.removeAll()
+        message = ""
+        for computer in computers {
+            monitors.append(Task { await monitor(computer) })
+        }
+    }
+
+    private func monitor(_ computer: Computer) async {
+        let peer = computer.id
+        while !Task.isCancelled {
+            do {
+                let link = try LAN(computer.address, identity: history.deviceID, trusted: computer.peer)
+                links[peer] = link
+                defer {
+                    if links[peer] === link {
+                        ready.remove(peer)
+                        for key in jobs.keys.filter({ $0.hasPrefix(peer) }) {
+                            jobs.removeValue(forKey: key)?.cancel()
+                            progress[key] = nil
+                            sources[key] = nil
+                        }
+                        links[peer] = nil
+                    }
+                    link.close()
+                }
+                try await link.verify()
+                let capable = try await link.negotiateFiles()
+                try Task.checkCancellation()
+                ready.insert(peer)
+                let polling: Task<Void,Never>? = capable ? Task { await self.pollBatches(peer, link) } : nil
+                defer {
+                    polling?.cancel()
+                    if links[peer] === link {
+                        v2.remove(peer)
+                        for key in batchJobs.keys.filter({ $0.hasPrefix(peer) }) {
+                            batchJobs.removeValue(forKey: key)?.cancel()
+                        }
+                    }
+                }
+                if capable { v2.insert(peer) }
+                var revision: String?
+                while !Task.isCancelled {
+                    let result = try await link.list(revision)
+                    try Task.checkCancellation()
+                    revision = result.revision
+                    rows[peer] = result.transfers.reversed()
+                    for row in result.transfers {
+                        let key = peer + row.id
+                        if row.terminal {
+                            sources[key] = nil
+                            if row.state != "saved" { jobs[key]?.cancel() }
+                        } else if row.sender == history.deviceID && row.state == "accepted",
+                                  let source = sources[key], jobs[key] == nil {
+                            run(row, peer: peer, source: source, folder: nil)
+                        }
+                    }
+                    for id in try await history.pendingReceipts(peer) {
+                        try Task.checkCancellation()
+                        if jobs[peer+id] == nil { await receipt(link, peer, id) }
+                    }
+                }
+            } catch {
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private func receipt(_ link: LAN, _ peer: String, _ id: String) async {
+        do {
+            let row = try await link.decide("saved", id)
+            guard row.state == "saved" else { throw ClipError.unavailable }
+            try await history.confirmReceipt(peer, id)
+            note[peer+id] = "已保存并确认"
+        } catch { note[peer+id] = "已保存，等待补发回执" }
+    }
+
+    func offer(_ url: URL, peer: String) {
+        guard let link = links[peer] else { return }
+        message = ""
+        controls.append(Task {
+            do {
+                guard url.startAccessingSecurityScopedResource() else { throw ClipError.storage }
+                defer { url.stopAccessingSecurityScopedResource() }
+                let values = try url.resourceValues(forKeys: [.fileSizeKey,.isRegularFileKey,.isDirectoryKey,.isSymbolicLinkKey])
+                if values.isDirectory == true || (values.fileSize ?? 0) > Invite.limit {
+                    prepareBatch([url], peer: peer)
+                    return
+                }
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { throw ClipError.invalidPayload }
+                let file = try Invite(name: url.lastPathComponent, size: values.fileSize)
+                sources[peer+file.id] = url
+                do { _ = try await link.offer(file) }
+                catch { sources[peer+file.id] = nil; throw error }
+            } catch {
+                if !Task.isCancelled { message = "发送邀请失败，请检查文件权限、文件名和大小（最大 1 GiB）。" }
+            }
+        })
+    }
+
+    func decide(_ action: String, _ row: Transfer, peer: String) {
+        guard let link = links[peer] else { return }
+        let key = peer + row.id
+        jobs[key]?.cancel()
+        sources[key] = nil
+        controls.append(Task {
+            do { try await link.decide(action, row.id) }
+            catch { if !Task.isCancelled { message = "操作失败，请检查连接并刷新传输状态。" } }
+        })
+    }
+
+    func run(_ row: Transfer, peer: String, source: URL?, folder: URL?) {
+        let key = peer + row.id
+        guard let link = links[peer], jobs[key] == nil else { return }
+        progress[key] = 0
+        let report: @Sendable (Int) -> Void = { [weak self] value in
+            Task { @MainActor in
+                if self?.jobs[key] != nil { self?.progress[key] = value }
+            }
+        }
+        jobs[key] = Task {
+            defer {
+                if links[peer] === link {
+                    jobs[key] = nil
+                    progress[key] = nil
+                    sources[key] = nil
+                }
+            }
+            var accepted = false
+            do {
+                if let source {
+                    accepted = true
+                    let request = try await link.binary("upload", row.file)
+                    try await sendFile(source, file: row.file, session: link.session, request: request, progress: report)
+                } else if let folder {
+                    guard folder.startAccessingSecurityScopedResource() else { throw ClipError.storage }
+                    defer { folder.stopAccessingSecurityScopedResource() }
+                    let sink = try IncomingFile(row.file, in: folder)
+                    defer { sink.discard() }
+                    let result = try await link.decide("accept", row.id)
+                    accepted = true
+                    guard result.state == "accepted", result.file == row.file else { throw ClipError.conflict }
+                    let request = try await link.binary("download", row.file)
+                    try await FileStream(sink: sink, progress: report).receive(link.session, request)
+                    try Task.checkCancellation()
+                    let name = try sink.publish()
+                    note[key] = "已保存为 " + name
+                    do { try await history.recordReceipt(peer, row.id) }
+                    catch { message = "已保存，但无法记录回执，请检查空间。" }
+                    await receipt(link, peer, row.id)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if accepted {
+                    note[key] = "传输中断，请重新发送邀请"
+                    _ = try? await link.decide("fail", row.id)
+                } else { message = "无法准备接收，请检查权限和连接或改选本地目录。" }
+            }
+        }
+    }
+}
+
+struct TransferView: View {
+    @ObservedObject var model: SyncModel
+    @ObservedObject var files: Transfers
+    @State private var peer = ""
+    @State private var incoming: Transfer?
+    @State private var incomingBatch: BatchStatus?
+    @State private var folders = false
+    @State private var picking = false
+    private var sending: Bool { incoming == nil && incomingBatch == nil }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if model.mode != .lan {
+                    Text("请先在设置中启用 LAN 并配对 Windows 电脑。")
+                } else {
+                    Text("支持多文件、文件夹和大文件。传输期间请保持 Clip 在前台。").font(.footnote)
+                    if files.scanning { ProgressView("正在检查文件…") }
+                    if !files.message.isEmpty { Text(files.message).foregroundStyle(.orange) }
+                    ForEach(model.computers) { computer in
+                        Section(computer.peer.name) {
+                            if files.ready.contains(computer.id) {
+                                Button("选择文件", systemImage: "doc.on.doc") {
+                                    choose(computer.id, folders: false)
+                                }.disabled(files.scanning)
+                                Button("选择文件夹", systemImage: "folder") {
+                                    choose(computer.id, folders: true)
+                                }.disabled(files.scanning)
+                                if !files.v2.contains(computer.id) {
+                                    Text("电脑仅支持单文件，请升级后使用批量传输。").font(.caption)
+                                }
+                            } else {
+                                switch model.connections[computer.id] ?? .checking {
+                                case .checking: Text("正在连接…").foregroundStyle(.secondary)
+                                case .offline: Text("未连接，将自动重试").foregroundStyle(.orange)
+                                case .online, .syncFailed:
+                                    Text("电脑已连接，文件传输暂不可用").foregroundStyle(.secondary)
+                                }
+                            }
+                            ForEach(files.batches[computer.id] ?? []) { row in
+                                batchEntry(row, computer.id)
+                            }
+                            ForEach(files.rows[computer.id] ?? []) { row in
+                                entry(row, computer.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("传输")
+            .fileImporter(isPresented: $picking, allowedContentTypes: folders || !sending ? [.folder] : [.data],
+                          allowsMultipleSelection: sending) { result in
+                guard let urls = try? result.get(), let first = urls.first else { return }
+                if let incoming { files.run(incoming, peer: peer, source: nil, folder: first) }
+                else if let incomingBatch { files.startBatch(incomingBatch, peer: peer, plan: nil, folder: first) }
+                else if urls.count == 1 && !folders { files.offer(first, peer: peer) }
+                else { files.prepareBatch(urls, peer: peer) }
+            }
+            .alert("确认发送", isPresented: Binding(get: { files.proposal != nil }, set: {
+                if !$0 { files.proposal = nil }
+            }), presenting: files.proposal) { plan in
+                Button("取消", role: .cancel) {}
+                Button("发送") { files.offerBatch(plan) }
+            } message: { plan in
+                let summary = plan.manifest.summary
+                let hint = summary.retryOf == nil ? "" : "仅重试未成功的条目和必要父目录，内容以当前文件为准。\n"
+                Text(hint + describe(summary) + "\n" + summary.roots.joined(separator: "、"))
+            }
+        }
+    }
+
+    private func choose(_ id: String, folders: Bool) {
+        peer = id
+        incoming = nil
+        incomingBatch = nil
+        self.folders = folders
+        picking = true
+    }
+
+    private func describe(_ task: BatchSummary) -> String {
+        let unknown = task.unknownFiles == 0 ? "" : "，另有 \(task.unknownFiles) 个文件大小未知"
+        return "\(task.files) 个文件、\(task.directories) 个目录 · " + format(task.knownBytes) + unknown
+    }
+
+    private func batchEntry(_ row: BatchStatus, _ id: String) -> some View {
+        let key = id + row.id
+        let active = files.batchJobs[key] != nil
+        let states = ["pending":"等待接受","accepted":"传输中","saved":"已保存","partial":"部分成功",
+                      "cancelled":"已取消","failed":"失败","rejected":"已拒绝","expired":"已过期","interrupted":"已中断"]
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(row.task.roots.joined(separator: "、"), systemImage: row.sender == id ? "arrow.down.circle" : "arrow.up.circle")
+                .lineLimit(3)
+            Text(describe(row.task)).font(.caption)
+            Text(states[row.state] ?? row.state).foregroundStyle(.secondary)
+            if active {
+                let bytes = files.batchBytes[key]?.values.reduce(Int64(0)) { $0 + Int64($1) } ?? 0
+                if row.task.unknownFiles > 0 || row.task.knownBytes == 0 {
+                    ProgressView(value: Double(files.completed[key] ?? 0), total: Double(row.task.count))
+                } else { ProgressView(value: Double(bytes), total: Double(row.task.knownBytes)) }
+                Text("\(files.completed[key] ?? 0) 项已处理 · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                    .font(.caption.monospacedDigit())
+            }
+            if let note = files.note[key] { Text(note).font(.caption) }
+            if files.v2.contains(id) {
+                if row.state == "pending" && row.sender == id && !active {
+                    HStack {
+                        Button("拒绝", role: .destructive) { files.decideBatch("reject", row: row, peer: id) }
+                        Spacer()
+                        Button("选择目录并接收") { peer = id; incoming = nil; incomingBatch = row; picking = true }
+                    }
+                } else if !row.terminal {
+                    Button("取消传输", role: .destructive) { files.decideBatch("cancel", row: row, peer: id) }
+                } else if row.sender != id && ["partial","failed","interrupted","cancelled"].contains(row.state) && !active {
+                    Button("重试未成功的条目") { files.retry(row, peer: id) }.disabled(files.scanning)
+                }
+            }
+        }.buttonStyle(.borderless)
+    }
+
+    private func entry(_ row: Transfer, _ id: String) -> some View {
+        let key = id + row.id
+        let states = ["pending":"等待接受","accepted":"已接受","transferring":"传输中","delivered":"等待回执",
+                      "saved":"已保存","cancelled":"已取消","failed":"失败","rejected":"已拒绝","expired":"已过期"]
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(row.file.name, systemImage: row.sender == id ? "arrow.down.circle" : "arrow.up.circle")
+            Text((row.file.size.map { format($0) } ?? "大小未知") + " · " + (states[row.state] ?? row.state))
+                .font(.caption).foregroundStyle(.secondary)
+            if let note = files.note[key] { Text(note).font(.caption) }
+            if let count = files.progress[key] {
+                if let size = row.file.size, size > 0 { ProgressView(value: Double(count), total: Double(size)) }
+                Text(format(count)).font(.caption.monospacedDigit())
+            }
+            if !row.terminal && files.ready.contains(id) {
+                if row.state == "pending" && row.sender == id && files.progress[key] == nil {
+                    HStack {
+                        Button("拒绝", role: .destructive) { files.decide("reject", row, peer: id) }
+                        Spacer()
+                        Button("选择目录并接收") { peer = id; incomingBatch = nil; incoming = row; picking = true }
+                    }
+                } else if row.state != "delivered" {
+                    Button("取消传输", role: .destructive) { files.decide("cancel", row, peer: id) }
+                }
+            }
+        }.buttonStyle(.borderless)
+    }
+
+    private func format(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+}

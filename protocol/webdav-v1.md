@@ -1,4 +1,6 @@
-# WebDAV storage protocol v1
+# WebDAV storage protocol v1（已弃用，各端待迁移）
+
+> 本规范冻结，保留用于旧客户端兼容、维护和迁移。后续设计见 [WebDAV v2](webdav-v2.md)。当前客户端仍使用 v1，迁移前请保留原目录，禁止混写。
 
 HTTPS with system trust, Basic application credentials, no redirects. Required methods: PROPFIND/MKCOL/GET/PUT/MOVE/DELETE. XML external entities forbidden. Hrefs must remain under configured root. No E2EE or remote GC.
 

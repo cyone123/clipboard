@@ -52,6 +52,7 @@
 - [ ] 按[原型说明](../apps/windows-rust-poc/README.md)验收局域网发现、设备间实时写回、断线补齐与撤销信任。
 - [x] 接入 [WebDAV v1](../protocol/webdav-v1.md) 凭证保护、冻结批次、提交恢复、手动和定时同步。关闭、LAN、WebDAV 互斥，默认关闭。Rust 进程内同步，GPUI 管理配置。
 - [ ] 按[原型说明](../apps/windows-rust-poc/README.md)验收真实 WebDAV 服务、跨设备同步和通道切换。
+- [ ] 按 [WebDAV v2 设计](../protocol/webdav-v2.md)实现批量内联文本、单次回读、限流恢复与跨端迁移。v1 已弃用，迁移前保留兼容。
 - [ ] 单独落实 [文件传输 v1](../protocol/file-transfer-v1.md) 与 [批量和目录 v2](../protocol/file-transfer-v2.md)，含设备选择、接收确认、保存位置、进度、取消和失败清理。
 - **验收**　加入 Rust 与原版、Android 的互操作测试。验证离线重连、重复回放、传输中断和拒收。同步不改系统剪贴板，不上传本机队列、文件历史、来源或设置。
 

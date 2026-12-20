@@ -60,7 +60,6 @@ impl Dav<'_> {
     pub(super) async fn probe_v2(&self) -> Result<bool> {
         self.db
             .execute("DELETE FROM dav_cap WHERE account=?", [&self.account])?;
-        self.reserve(14)?;
         let a = format!("probe-{}.tmp", random(16));
         let b = format!("probe-{}.tmp", random(16));
         let result = async {
@@ -134,16 +133,11 @@ impl Dav<'_> {
     // Some providers reject MOVE onto an existing Head. A conditional update
     // is safe only while the previous bytes and the provider's tag still agree.
     async fn conditional_replace(&self, path: &str, previous: &[u8], next: &[u8]) -> Result<()> {
+        // Match the Windows client: request all properties with an empty body.
         let r = self
-            .send(
-                self.request("PROPFIND", path)?
-                    .header("Depth", "0")
-                    .header("Content-Type", "application/xml")
-                    .body(r#"<propfind xmlns="DAV:"><prop><getetag/></prop></propfind>"#),
-                &[],
-            )
+            .send(self.request("PROPFIND", path)?.header("Depth", "0"), &[])
             .await?;
-        let xml = body(r, CHUNK).await?;
+        let xml = body(r, 1048576).await?;
         let doc = roxmltree::Document::parse(std::str::from_utf8(&xml)?)?;
         let tag = doc
             .descendants()

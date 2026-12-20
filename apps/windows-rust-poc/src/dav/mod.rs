@@ -30,7 +30,6 @@ enum Failure {
     Http(u16),
     Pause(i64),
     Server(u16, i64),
-    Budget(i64),
     Version,
     Unsupported,
     Conflict,
@@ -47,7 +46,6 @@ impl std::fmt::Display for Failure {
             Self::Password => write!(f, "请填写应用密码，修改账号或目录后需重新输入"),
             Self::Http(401 | 403) => write!(f, "账号、应用密码或目录权限无效，请检查后重试"),
             Self::Http(n) => write!(f, "WebDAV 返回 HTTP {n}，请检查服务地址和权限"),
-            Self::Budget(s) => write!(f, "本机请求预算不足，{} 分钟后重试", (s + 59) / 60),
             Self::Version => write!(f, "协议版本不匹配，请切换目录或升级其他设备"),
             Self::Unsupported => write!(f, "服务未提供可靠的禁止覆盖功能，已暂停写入"),
             Self::Migration => write!(f, "旧库已变化或迁移条件不满足，请重新检查 v1"),
@@ -105,26 +103,16 @@ impl View {
             LEFT JOIN dav_migration ON source=c.account",[],|r|Ok(Self{
             endpoint:r.get(0)?,directory:r.get(1)?,user:r.get(2)?,automatic:r.get(3)?,last:r.get(4)?,version:r.get(5)?,prepared:r.get(6)?,target:r.get(7)?,..Self::default()
         })).optional()?.unwrap_or_else(||Self{endpoint:"https://dav.jianguoyun.com/dav/".into(),directory:"clipboard/v2/".into(),version:2,..Self::default()});
-        if !v.user.is_empty() {
-            let root = http::root(&v.endpoint, &v.directory)?;
-            let quota = http::quota_key(&root, &v.user);
-            if root.host_str() == Some("dav.jianguoyun.com") {
-                let used:i64=db.query_row("SELECT count FROM dav_gate WHERE account=? AND unixepoch()-start BETWEEN 0 AND 1799",[quota],|r|r.get(0)).optional()?.unwrap_or(0);
-                v.usage = format!("本机预算 {used}/240 · 30 分钟");
-            }
-            if v.version == 2
-                && db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='dav_log')",
-                    [],
-                    |r| r.get::<_, bool>(0),
-                )?
-            {
-                let pending:i64=db.query_row("SELECT (SELECT count(*) FROM r_pending)+(SELECT count(*) FROM dav_log WHERE position>coalesce((SELECT position FROM dav2_out JOIN dav_library USING(repo) JOIN dav_config USING(account) JOIN r_identity ON id=writer),0))",[],|r|r.get(0))?;
-                if !v.usage.is_empty() {
-                    v.usage.push_str(" · ");
-                }
-                v.usage.push_str(&format!("待发布 {pending} 条"));
-            }
+        if !v.user.is_empty()
+            && v.version == 2
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='dav_log')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            let pending:i64=db.query_row("SELECT (SELECT count(*) FROM r_pending)+(SELECT count(*) FROM dav_log WHERE position>coalesce((SELECT position FROM dav2_out JOIN dav_library USING(repo) JOIN dav_config USING(account) JOIN r_identity ON id=writer),0))",[],|r|r.get(0))?;
+            v.usage = format!("待发布 {pending} 条");
         }
         v.enabled = store.enabled("dav_enabled")?;
         v.status = if v.enabled {
@@ -413,12 +401,7 @@ async fn run(
     let blocked = result.as_ref().is_err_and(|e| {
         !matches!(
             e.downcast_ref::<Failure>(),
-            Some(
-                Failure::Server(_, _)
-                    | Failure::Pause(_)
-                    | Failure::Budget(_)
-                    | Failure::Http(500..=599)
-            )
+            Some(Failure::Server(_, _) | Failure::Pause(_) | Failure::Http(500..=599))
         ) && !e.is::<reqwest::Error>()
     });
     db.execute("UPDATE dav_config SET blocked=?", [blocked])?;

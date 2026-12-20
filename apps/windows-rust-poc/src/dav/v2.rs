@@ -66,7 +66,67 @@ struct Pending {
     stop: i64,
 }
 
+// Old bridge databases can store a converted PNG under the original JPEG's digest.
+fn legacy_original(db: &Connection, digest: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let root = Path::new(db.path()?).parent()?.canonicalize().ok()?;
+    let path = root.join("blobs").join(digest).canonicalize().ok()?;
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    if !(1..=MAX_IMAGE as u64).contains(&size) {
+        return None;
+    }
+    let mut data = Vec::with_capacity(size as usize);
+    file.take(size).read_to_end(&mut data).ok()?;
+    if hash(&data) != digest {
+        return None;
+    }
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(&data))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    (u64::from(w) * u64::from(h) <= 40_000_000).then_some(data)
+}
+
+fn matches_event(c: &Change, data: &[u8]) -> bool {
+    data.len() == c.byte_size
+        && hash(data) == c.digest()
+        && if c.content_id.starts_with("image:") {
+            image::guess_format(data).ok().map(|f| f.to_mime_type()) == c.mime.as_deref()
+        } else {
+            std::str::from_utf8(data).is_ok()
+        }
+}
+
 impl Dav<'_> {
+    fn local_body(&self, c: &Change) -> Result<Option<Vec<u8>>> {
+        if c.byte_size > MAX_IMAGE {
+            return Ok(None);
+        }
+        let key = hex::decode(c.digest())?;
+        let Some(data)=self.db.query_row(
+            "SELECT coalesce(o.data,CAST(h.body AS BLOB),h.png) FROM history h LEFT JOIN r_original o USING(digest)
+             WHERE h.digest=? AND h.removed=0",
+            [&key],|r|r.get::<_,Vec<u8>>(0)).optional()? else{return Ok(None)};
+        if matches_event(c, &data) {
+            return Ok(Some(data));
+        }
+        if !c.content_id.starts_with("image:") || hash(&data) == c.digest() {
+            return Ok(None);
+        }
+        drop(data);
+        let Some(original) = legacy_original(self.db, c.digest()) else {
+            return Ok(None);
+        };
+        self.db.execute("INSERT OR REPLACE INTO r_original(digest,data) SELECT digest,? FROM history WHERE digest=? AND removed=0",params![original,key])?;
+        // An older upsert may describe the PNG. Keep its event identity and metadata intact.
+        Ok(matches_event(c, &original).then_some(original))
+    }
+
     pub(super) fn receive_v2(
         &self,
         repo: &str,
@@ -107,10 +167,9 @@ impl Dav<'_> {
             return Ok(Payload::Missing {});
         }
         if c.content_id.starts_with("text:") && c.byte_size < CHUNK {
-            let Some(bytes) = replica::read(self.db, c.digest(), 0, CHUNK)? else {
+            let Some(bytes) = self.local_body(c)? else {
                 return Ok(Payload::Missing {});
             };
-            ensure!(bytes.len() == c.byte_size && hash(&bytes) == c.digest());
             return Ok(Payload::Inline {
                 text: String::from_utf8(bytes)?,
             });
@@ -124,7 +183,6 @@ impl Dav<'_> {
         writer: &str,
         seq: u64,
         position: i64,
-        direct: bool,
     ) -> Result<Option<Pending>> {
         let tx = rusqlite::Transaction::new_unchecked(
             self.db,
@@ -146,8 +204,6 @@ impl Dav<'_> {
         let mut size = serde_json::to_vec(&pack)?.len();
         let mut stop = position;
         let mut pinned = 0;
-        let mut cost = if direct { 5 } else { 6 };
-        let budget = self.remaining()?;
         for (pos, s) in entries {
             let event: Value = serde_json::from_str(&s)?;
             let c = Change::read(event.clone())?;
@@ -166,8 +222,7 @@ impl Dav<'_> {
                 ensure!(size + extra <= CHUNK);
             }
             if matches!(row.payload, Payload::Blob {}) && !self.confirmed(repo, c.digest())? {
-                let next = cost + if direct { 2 } else { 3 };
-                if !pack.records.is_empty() && (next > budget || pinned + c.byte_size > MAX_IMAGE) {
+                if !pack.records.is_empty() && pinned + c.byte_size > MAX_IMAGE {
                     break;
                 }
                 // A deletion during upload must not make the frozen batch unrecoverable.
@@ -175,7 +230,6 @@ impl Dav<'_> {
                     FROM history h LEFT JOIN r_original o USING(digest) WHERE h.digest=?4 AND removed=0",
                     params![repo,writer,c.digest(),hex::decode(c.digest())?])?;
                 if n > 0 {
-                    cost = next;
                     pinned += c.byte_size
                 }
             }
@@ -196,6 +250,50 @@ impl Dav<'_> {
         tx.commit()?;
         Ok(Some(Pending { data, head, stop }))
     }
+    fn pinned_body(&self, repo: &str, writer: &str, c: &Change) -> Result<Option<Vec<u8>>> {
+        let pin: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT data FROM dav2_pin WHERE repo=? AND writer=? AND hash=?",
+                params![repo, writer, c.digest()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if pin.as_ref().is_some_and(|data| matches_event(c, data)) {
+            return Ok(pin);
+        }
+        drop(pin);
+        let Some(bytes) = self.local_body(c)? else {
+            return Ok(None);
+        };
+        self.db.execute(
+            "INSERT OR REPLACE INTO dav2_pin VALUES(?,?,?,?)",
+            params![repo, writer, c.digest(), bytes],
+        )?;
+        Ok(Some(bytes))
+    }
+
+    // A bad local pin prevents first publication. On resume we only reach this
+    // path after checking both the old Head and a 404 for the batch itself.
+    fn refreeze_missing(&self, pack: &mut Pack, pending: &mut Pending) -> Result<()> {
+        let previous = hash(&pending.data);
+        pending.data = serde_json::to_vec(&pack)?;
+        // "missing" is longer than "blob". Defer overflow to the next batch.
+        while pending.data.len() > CHUNK {
+            pack.records.pop();
+            let last = pack.records.last().context("empty batch")?;
+            pending.stop = self.db.query_row(
+                "SELECT position FROM dav_log WHERE op=?",
+                [field(&last.event, "opId")?],
+                |r| r.get(0),
+            )?;
+            pending.data = serde_json::to_vec(&pack)?;
+        }
+        ensure!(self.db.execute("UPDATE dav2_out SET frozen=?,checksum=?,stop=? WHERE repo=? AND writer=? AND seq=? AND checksum=?",
+            params![pending.data,hash(&pending.data),pending.stop,pack.repository_id,pack.writer_id,pack.seq-1,previous])?==1);
+        Ok(())
+    }
+
     fn confirmed(&self, repo: &str, digest: &str) -> Result<bool> {
         Ok(self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM dav_ack WHERE repo=? AND hash=?)",
@@ -248,14 +346,14 @@ impl Dav<'_> {
             let seq = published + 1;
             let resume = frozen.is_some();
             ensure!(remote == published || (resume && remote == seq));
-            let pending = match frozen {
+            let mut pending = match frozen {
                 Some(p) => p,
-                None => match self.freeze_v2(repo, writer, seq, pos, direct)? {
+                None => match self.freeze_v2(repo, writer, seq, pos)? {
                     Some(p) => p,
                     None => break,
                 },
             };
-            let pack = Pack::decode(&pending.data, repo, writer, seq)?;
+            let mut pack = Pack::decode(&pending.data, repo, writer, seq)?;
             let head: Head = serde_json::from_slice(&pending.head)?;
             ensure!(
                 head.seq == seq
@@ -278,7 +376,8 @@ impl Dav<'_> {
                 ensure!(existing)
             } else {
                 if !existing {
-                    for r in &pack.records {
+                    let mut changed = false;
+                    for r in &mut pack.records {
                         if !matches!(r.payload, Payload::Blob {}) {
                             continue;
                         }
@@ -287,23 +386,23 @@ impl Dav<'_> {
                             continue;
                         }
                         let digest = c.digest();
-                        let bytes: Vec<u8> = self.db.query_row(
-                            "SELECT data FROM dav2_pin WHERE repo=? AND writer=? AND hash=?",
-                            params![repo, writer, digest],
-                            |r| r.get(0),
-                        )?;
-                        ensure!(bytes.len() == c.byte_size && hash(&bytes) == digest);
+                        let Some(bytes) = self.pinned_body(repo, writer, &c)? else {
+                            r.payload = Payload::Missing {};
+                            changed = true;
+                            continue;
+                        };
                         if !resume || !self.matches(&blob(digest), bytes.len(), digest).await? {
                             self.immutable(&blob(digest), bytes, direct, None).await?;
                         }
                         self.ack(&self.scope(repo), digest)?;
                     }
+                    if changed {
+                        self.refreeze_missing(&mut pack, &mut pending)?;
+                    }
                     self.ensure_dir(path.rsplit_once('/').unwrap().0).await?;
-                    self.reserve(if direct { 5 } else { 6 })?;
                     self.immutable(&path, pending.data, direct, Some((repo, writer, published)))
                         .await?;
                 }
-                self.reserve(3)?;
                 self.replace_head(
                     &head_path(writer),
                     pending.head.clone(),
@@ -330,18 +429,10 @@ impl Dav<'_> {
                 if c.byte_size > MAX_IMAGE || replica::id(self.db, &digest)?.is_none() {
                     continue;
                 }
-                let mut data = Vec::with_capacity(c.byte_size);
-                while data.len() < c.byte_size {
-                    let Some(part) = replica::read(self.db, &digest, data.len() as u64, CHUNK)?
-                    else {
-                        break;
-                    };
-                    data.extend(part);
-                }
-                if data.len() != c.byte_size || hash(&data) != digest {
+                let Some(data) = self.local_body(&c)? else {
                     failed += 1;
                     continue;
-                }
+                };
                 self.immutable(&blob(&digest), data, self.capability().await?, None)
                     .await?;
                 self.ack(&self.scope(repo), &digest)?;

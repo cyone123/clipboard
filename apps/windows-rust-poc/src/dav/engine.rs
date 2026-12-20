@@ -471,11 +471,6 @@ fn fatal(e: &anyhow::Error) -> bool {
         || e.is::<rusqlite::Error>()
         || matches!(
             e.downcast_ref::<Failure>(),
-            Some(
-                Failure::Server(_, _)
-                    | Failure::Pause(_)
-                    | Failure::Budget(_)
-                    | Failure::Http(401 | 403 | 500..=599)
-            )
+            Some(Failure::Server(_, _) | Failure::Pause(_) | Failure::Http(401 | 403 | 500..=599))
         )
 }

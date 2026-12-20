@@ -48,8 +48,8 @@ impl<'a> Dav<'a> {
         let client = Self::builder().build()?;
         let account = hash(format!("{root}\n{user}"));
         let quota = quota_key(&root, &user);
-        // Carry the existing directory's window forward when upgrading.
-        db.execute("INSERT OR IGNORE INTO dav_gate SELECT ?1,start,count,until FROM dav_gate WHERE account=?2",params![quota,account])?;
+        // Preserve any active server cooldown from older directory-scoped profiles.
+        db.execute("INSERT OR IGNORE INTO dav_gate SELECT ?1,0,0,until FROM dav_gate WHERE account=?2 AND until>unixepoch()",params![quota,account])?;
         Ok(Self {
             db,
             version: 1,
@@ -85,55 +85,26 @@ impl<'a> Dav<'a> {
             repo.into()
         }
     }
-    pub fn remaining(&self) -> Result<i64> {
-        if self.root.host_str() != Some("dav.jianguoyun.com") {
-            return Ok(i64::MAX);
-        }
-        Ok(self.db.query_row("SELECT 240-count FROM dav_gate WHERE account=? AND unixepoch()-start BETWEEN 0 AND 1799",[&self.quota],|r|r.get(0)).optional()?.unwrap_or(240))
-    }
-    pub fn reserve(&self, needed: i64) -> Result<()> {
-        if self.remaining()? < needed {
-            let seconds = self.db.query_row(
-                "SELECT start+1800-unixepoch() FROM dav_gate WHERE account=?",
-                [&self.quota],
-                |r| r.get(0),
-            )?;
-            return Err(Failure::Budget(seconds).into());
-        }
-        Ok(())
-    }
-    fn gate(&self) -> Result<()> {
-        let (start, count, until): (i64, i64, i64) = self
+    pub(super) fn check_cooldown(&self) -> Result<()> {
+        // Older databases also contain local request counters. Only server
+        // responses set the cooldown deadline.
+        let until: i64 = self
             .db
             .query_row(
-                "SELECT start,count,until FROM dav_gate WHERE account=?",
+                "SELECT until FROM dav_gate WHERE account=?",
                 [&self.quota],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| r.get(0),
             )
             .optional()?
             .unwrap_or_default();
-        let now = now();
-        if until > now {
-            return Err(Failure::Pause(until - now).into());
-        }
-        if self.root.host_str() == Some("dav.jianguoyun.com") {
-            let (start, count) = if (0..1800).contains(&(now - start)) {
-                (start, count)
-            } else {
-                (now, 0)
-            };
-            if count >= 240 {
-                return Err(Failure::Budget(start + 1800 - now).into());
-            }
-            self.db.execute(
-                "INSERT OR REPLACE INTO dav_gate VALUES(?,?,?,0)",
-                params![self.quota, start, count + 1],
-            )?;
+        let wait = until - now();
+        if wait > 0 {
+            return Err(Failure::Pause(wait).into());
         }
         Ok(())
     }
     async fn send(&self, b: RequestBuilder, allowed: &[u16]) -> Result<Response> {
-        self.gate()?;
+        self.check_cooldown()?;
         #[cfg(test)]
         self.requests.set(self.requests.get() + 1);
         let r = b

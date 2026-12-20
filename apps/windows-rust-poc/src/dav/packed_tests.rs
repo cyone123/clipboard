@@ -89,7 +89,7 @@ fn byte_and_record_boundaries() -> Result<()> {
     let mut pos = 0;
     for (i, count) in [64, 1, 1].into_iter().enumerate() {
         let seq = i as u64 + 1;
-        let frozen = d.freeze_v2(&repo, &w, seq, pos, true)?.unwrap();
+        let frozen = d.freeze_v2(&repo, &w, seq, pos)?.unwrap();
         let pack = Pack::decode(&frozen.data, &repo, &w, seq)?;
         assert_eq!(pack.records.len(), count);
         if i == 2 {
@@ -102,7 +102,7 @@ fn byte_and_record_boundaries() -> Result<()> {
 }
 
 #[test]
-fn account_budget_and_legacy_selection() -> Result<()> {
+fn legacy_counts_are_ignored_but_server_cooldown_is_shared() -> Result<()> {
     let s = store()?;
     let endpoint = "https://dav.jianguoyun.com/dav/";
     s.db.execute(
@@ -124,13 +124,18 @@ fn account_budget_and_legacy_selection() -> Result<()> {
     )?;
     assert_eq!(v1.quota, v2.quota);
     s.db.execute(
-        "INSERT INTO dav_gate VALUES(?,unixepoch(),238,0)",
+        "INSERT INTO dav_gate VALUES(?,unixepoch(),240,0)",
         [&v1.quota],
     )?;
-    assert_eq!(v2.remaining()?, 2);
+    v1.check_cooldown()?;
+    v2.check_cooldown()?;
+    s.db.execute(
+        "UPDATE dav_gate SET until=unixepoch()+60 WHERE account=?",
+        [&v1.quota],
+    )?;
     assert!(matches!(
-        v2.reserve(5).unwrap_err().downcast_ref(),
-        Some(Failure::Budget(_))
+        v2.check_cooldown().unwrap_err().downcast_ref(),
+        Some(Failure::Pause(_))
     ));
     Ok(())
 }
@@ -172,6 +177,15 @@ async fn respond(
             {
                 412
             }
+            "PUT"
+                if s.conflict
+                    && s.files.contains_key(&path)
+                    && !p.headers.contains_key("if-none-match")
+                    && p.headers.get("if-match").and_then(|v| v.to_str().ok())
+                        != Some("provider-tag") =>
+            {
+                412
+            }
             "PUT" => {
                 s.files.insert(path, data);
                 201
@@ -182,7 +196,12 @@ async fn respond(
             }
             "MKCOL" => 201,
             "PROPFIND" => {
-                out=Bytes::from_static(br#"<multistatus xmlns="DAV:"><response><propstat><prop><getetag>"old"</getetag></prop></propstat></response></multistatus>"#);
+                // Model a provider exposing its unquoted ETag only for an empty Depth: 0 request.
+                if data.is_empty() && p.headers.get("depth").is_some_and(|v| v == "0") {
+                    out=Bytes::from_static(br#"<multistatus xmlns="DAV:"><response><propstat><prop><getetag>provider-tag</getetag></prop></propstat></response></multistatus>"#);
+                } else {
+                    out = Bytes::from_static(br#"<multistatus xmlns="DAV:"/>"#);
+                }
                 207
             }
             "MOVE" => {
@@ -304,9 +323,18 @@ async fn publication_budget_and_recovery() -> Result<()> {
     d.push_v2(&repo, &w, &|_| {}).await?;
     assert_eq!(d.requests.get(), 1 + 6);
     state.lock().unwrap().conflict = true;
+    d.probe().await?;
     a.capture(Capture::text("conditional".into()), "test")?;
     replica::merge(&a.db, &w, &[])?;
     d.push_v2(&repo, &w, &|_| {}).await?;
+    assert_eq!(d.head(&repo, &w).await?, 4);
+    let result = d
+        .replace_head(&head_path(&w), b"unexpected".to_vec(), Some(b"stale"))
+        .await;
+    assert!(matches!(
+        result.unwrap_err().downcast_ref(),
+        Some(Failure::Conflict)
+    ));
     assert_eq!(d.head(&repo, &w).await?, 4);
     let path = blob(&hash("shared"));
     d.immutable(&path, b"shared".to_vec(), false, None).await?;
@@ -326,5 +354,125 @@ async fn publication_budget_and_recovery() -> Result<()> {
         ));
         assert!(d.get("test").await.is_err());
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn resume_legacy_png_pin_and_recover_jpeg() -> Result<()> {
+    use std::{fs, io::Cursor};
+    let dir = std::env::temp_dir().join(format!("clip-v2-{}", random(16)));
+    fs::create_dir(&dir)?;
+    fs::create_dir(dir.join("blobs"))?;
+    let db_path = dir.join("history.sqlite3");
+    let img = image::DynamicImage::new_rgb8(4, 3);
+    let encode = |fmt| -> Result<Vec<u8>> {
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, fmt)?;
+        Ok(out.into_inner())
+    };
+    let jpeg = encode(image::ImageFormat::Jpeg)?;
+    let png = encode(image::ImageFormat::Png)?;
+    let digest = hash(&jpeg);
+    let original = dir.join("blobs").join(&digest);
+    fs::write(&original, &jpeg)?;
+    let (root, http, _) = server().await?;
+    let repo = random(16);
+    let writer = {
+        let a = Store::open(&db_path)?;
+        a.db.execute_batch(include_str!("schema.sql"))?;
+        let w = init(&a.db)?;
+        let mut d = client(&a)?;
+        d.root = root.clone();
+        d.client = http.clone();
+        for i in 0..64 {
+            a.capture(Capture::text(format!("first {i}")), "test")?;
+        }
+        replica::merge(&a.db, &w, &[])?;
+        d.push_v2(&repo, &w, &|_| {}).await?;
+        for i in 0..33 {
+            a.capture(Capture::text(format!("second {i}")), "test")?;
+        }
+        a.db.execute(
+            "INSERT INTO history(digest,title,source,detail,captured,revision,png)
+            VALUES(?,'legacy','test','',1,98,?)",
+            params![hex::decode(&digest)?, png],
+        )?;
+        for i in 0..30 {
+            a.capture(Capture::text(format!("after {i}")), "test")?;
+        }
+        replica::merge(&a.db, &w, &[])?;
+        let frozen = d.freeze_v2(&repo, &w, 2, 64)?.unwrap();
+        let pack = Pack::decode(&frozen.data, &repo, &w, 2)?;
+        assert_eq!(pack.records.len(), 64);
+        let mut correct = Change::read(pack.records[33].event.clone())?;
+        assert_eq!(correct.mime.as_deref(), Some("image/png"));
+        correct.origin_device_id = random(16);
+        correct.seq = 1;
+        correct.logical_counter += 100;
+        correct.op_id = random(16);
+        correct.lifecycles = vec![random(16)];
+        correct.mime = Some("image/jpeg".into());
+        correct.byte_size = jpeg.len();
+        replica::merge(&a.db, &w, &[serde_json::to_value(correct)?])?;
+        w
+    };
+    {
+        let a = Store::open(&db_path)?;
+        let mut d = client(&a)?;
+        d.root = root.clone();
+        d.client = http.clone();
+        d.push_v2(&repo, &writer, &|_| {}).await?;
+        assert_eq!(d.head(&repo, &writer).await?, 3);
+        let second = d.get(&batch_path(&writer, 2)).await?.unwrap();
+        let pack = Pack::decode(&second, &repo, &writer, 2)?;
+        assert!(matches!(pack.records[33].payload, Payload::Missing {}));
+        assert_eq!(d.repair_v2(&repo).await?, 0);
+        assert_eq!(d.get(&blob(&digest)).await?.unwrap(), jpeg);
+        assert_eq!(replica::read(&a.db, &digest, 0, CHUNK)?.unwrap(), jpeg);
+        let b = store()?;
+        let other = init(&b.db)?;
+        let mut reader = client(&b)?;
+        reader.root = root;
+        reader.client = http;
+        reader.pull(&repo, &writer, &other, &|_| {}).await?;
+        assert_eq!(reader.bodies(&reader.scope(&repo)).await?, 0);
+        assert_eq!(replica::read(&b.db, &digest, 0, CHUNK)?.unwrap(), jpeg);
+        assert!(replica::id(&b.db, &hash("after 29"))?.is_some());
+    }
+    fs::remove_file(original)?;
+    fs::remove_file(db_path)?;
+    fs::remove_dir(dir.join("blobs"))?;
+    fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn invalid_body_never_blocks_later_records() -> Result<()> {
+    let a = store()?;
+    let writer = init(&a.db)?;
+    let repo = random(16);
+    let bad = "x".repeat(CHUNK + 1);
+    let id = a.capture(Capture::text(bad.clone()), "test")?;
+    a.capture(Capture::text("next".into()), "test")?;
+    replica::merge(&a.db, &writer, &[])?;
+    a.db.execute("UPDATE history SET body='broken' WHERE id=?", [id])?;
+    let (root, http, _) = server().await?;
+    let mut d = client(&a)?;
+    d.root = root;
+    d.client = http;
+    d.push_v2(&repo, &writer, &|_| {}).await?;
+    let data = d.get(&batch_path(&writer, 1)).await?.unwrap();
+    let pack = Pack::decode(&data, &repo, &writer, 1)?;
+    assert!(matches!(pack.records[0].payload, Payload::Missing {}));
+    assert!(matches!(&pack.records[1].payload,Payload::Inline{text} if text=="next"));
+    assert!(d.get(&blob(&hash(&bad))).await?.is_none());
+    assert_eq!(d.repair_v2(&repo).await?, 1);
+    a.db.execute("UPDATE history SET body=? WHERE id=?", params![bad, id])?;
+    assert_eq!(d.repair_v2(&repo).await?, 0);
+    assert!(
+        d.matches(&blob(&hash(&bad)), bad.len(), &hash(&bad))
+            .await?
+    );
+    assert_eq!(d.get(&batch_path(&writer, 1)).await?.unwrap(), data);
     Ok(())
 }

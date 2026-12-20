@@ -279,11 +279,16 @@ impl Store {
             .execute("UPDATE history SET favorite=1 WHERE id=?", [id])?;
         Ok(())
     }
-    pub fn toggle(&self, id: i64) -> Result<()> {
-        self.db
-            .execute("UPDATE history SET favorite=NOT favorite WHERE id=?", [id])?;
-        self.trim()?;
-        Ok(())
+    pub fn toggle(&self, id: i64) -> Result<usize> {
+        let tx = self.db.unchecked_transaction()?;
+        let favorite: bool = tx.query_row(
+            "UPDATE history SET favorite=NOT favorite WHERE id=? AND removed=0 RETURNING favorite",
+            [id],
+            |r| r.get(0),
+        )?;
+        let dropped = if favorite { 0 } else { self.trim_in()? };
+        tx.commit()?;
+        Ok(dropped)
     }
 
     pub fn option(&self, key: &str, default: usize, count: usize) -> usize {

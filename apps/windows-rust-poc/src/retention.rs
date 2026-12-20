@@ -47,7 +47,13 @@ impl Store {
         FIELDS.map(|(key, default, max)| self.option(key, default, max + 1))
     }
     pub fn usage(&self) -> Result<Usage> {
-        let (count,stars,images,pinned)=self.db.query_row("SELECT count(*),total(favorite),coalesce(sum(length(png)),0),coalesce(sum(length(png)) FILTER(WHERE favorite),0) FROM history JOIN content USING(digest) WHERE removed=0",[],|r|Ok((r.get(0)?,r.get::<_,f64>(1)? as usize,r.get(2)?,r.get(3)?)))?;
+        let (count, stars, images, pinned) = self.db.query_row(
+            "SELECT count(*),count(*) FILTER(WHERE favorite),coalesce(sum(length(png)),0),
+             coalesce(sum(length(png)) FILTER(WHERE favorite),0)
+             FROM history JOIN content USING(digest) WHERE removed=0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
         let queued = self.db.query_row(
             "SELECT coalesce(sum(length(png)),0) FROM snapshots JOIN content USING(digest)",
             [],
@@ -111,6 +117,20 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::{Capture, Payload};
+    #[test]
+    fn unpin_can_evict_a_different_record() -> Result<()> {
+        let s = Store::open(Path::new(":memory:"))?;
+        s.apply_limits([1, 1024, 25, 0])?;
+        let first = s.capture(Capture::text("first".into()), "test")?;
+        let second = s.capture(Capture::text("second".into()), "test")?;
+        assert!(s.payload(first).is_err());
+        s.toggle(second)?;
+        let third = s.capture(Capture::text("third".into()), "test")?;
+        s.db.execute("UPDATE history SET captured=1 WHERE id=?", [third])?;
+        assert_eq!(s.toggle(second)?, 1);
+        assert!(s.payload(third).is_err() && s.payload(second).is_ok());
+        Ok(())
+    }
     #[test]
     fn retention_and_pins() -> Result<()> {
         let s = Store::open(Path::new(":memory:"))?;

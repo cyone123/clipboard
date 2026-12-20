@@ -177,9 +177,11 @@ pub fn read(hwnd: HWND) -> io::Result<Option<(Capture, String)>> {
         DIBV5,
         DIB,
     ] {
-        if let Some(bytes) = open.bytes(format, MAX_IMAGE) {
+        let dib = format == DIB || format == DIBV5;
+        let ceiling = if dib { MAX_IMAGE } else { 100 * 1024 * 1024 };
+        if let Some(bytes) = open.bytes(format, ceiling) {
             drop(open);
-            return picture(bytes, format == DIB || format == DIBV5)
+            return picture(bytes, dib)
                 .map(|c| Some((c, source)))
                 .map_err(io::Error::other);
         }

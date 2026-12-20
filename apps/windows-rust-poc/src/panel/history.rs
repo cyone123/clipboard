@@ -181,12 +181,16 @@ impl Panel {
         self.open(Popup::Delete, w, cx);
     }
     fn favorite(&mut self, id: i64, cx: &mut Context<Self>) {
-        if let Err(e) = self.db.toggle(id) {
-            self.error = Some(e.to_string());
-            cx.notify();
-            return;
-        }
-        if self.tab == Filter::Favorites || self.filters.hide_stars || self.db.item(id).is_err() {
+        let dropped = match self.db.toggle(id) {
+            Ok(n) => n,
+            Err(e) => {
+                self.status(e.to_string(), cx);
+                return;
+            }
+        };
+        if dropped > 0 {
+            self.synced(cx);
+        } else if self.tab == Filter::Favorites || self.filters.hide_stars {
             let index = self.ids.iter().position(|x| *x == id).unwrap_or_default();
             self.refresh(false, cx);
             self.shift = Some((index, 106.));

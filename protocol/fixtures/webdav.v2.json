@@ -1,0 +1,264 @@
+[
+  {
+    "name": "inline",
+    "valid": true,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "byteSize": 24,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          },
+          "payload": {
+            "kind": "inline",
+            "text": "中文 🦀\\\\ \"quoted\"\r\n"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "blob",
+    "valid": true,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "byteSize": 24,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          },
+          "payload": {
+            "kind": "blob"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "absent",
+    "valid": true,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "byteSize": 24,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          },
+          "payload": {
+            "kind": "missing"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "wrong hash",
+    "valid": false,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "byteSize": 24,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          },
+          "payload": {
+            "kind": "inline",
+            "text": "中文 🦀\\\\ \"QUOTED\"\r\n"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "extra field",
+    "valid": false,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "byteSize": 24,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          },
+          "payload": {
+            "kind": "blob",
+            "text": "x"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "missing upsert payload",
+    "valid": false,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "byteSize": 24,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          },
+          "payload": {
+            "kind": "none"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown",
+    "valid": false,
+    "batch": {
+      "protocolVersion": 2,
+      "repositoryId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seq": 1,
+      "records": [
+        {
+          "event": {
+            "protocolVersion": 1,
+            "opId": "11111111111111111111111111111111",
+            "originDeviceId": "22222222222222222222222222222222",
+            "seq": 1,
+            "logicalCounter": 1,
+            "kind": "upsert",
+            "contentId": "text:60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "lifecycles": [
+              "33333333333333333333333333333333"
+            ],
+            "copiedAt": 0,
+            "favorite": false,
+            "payloadHash": "60498aea1bc52e09a2387dae17482b8043c73ff76b041c56a530922cb722ab1c",
+            "byteSize": 24,
+            "mime": "text/plain",
+            "width": 0,
+            "height": 0,
+            "representation": null
+          },
+          "payload": {
+            "kind": "file"
+          }
+        }
+      ]
+    }
+  }
+]

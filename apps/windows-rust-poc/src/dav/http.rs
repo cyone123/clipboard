@@ -1,4 +1,6 @@
 use super::*;
+#[path = "publication.rs"]
+mod publication;
 use hyper::body::Bytes;
 use reqwest::{Client, Method, RequestBuilder, Response, Url};
 use sha2::{Digest, Sha256};
@@ -24,8 +26,15 @@ pub fn root(endpoint: &str, directory: &str) -> Result<Url> {
     Ok(url)
 }
 
+pub fn quota_key(url: &Url, user: &str) -> String {
+    hash(format!("{}\n{}", url.origin().ascii_serialization(), user))
+}
 pub struct Dav<'a> {
     pub db: &'a Connection,
+    pub version: u8,
+    pub quota: String,
+    #[cfg(test)]
+    pub requests: std::cell::Cell<usize>,
     pub root: Url,
     pub client: Client,
     pub account: String,
@@ -38,8 +47,15 @@ impl<'a> Dav<'a> {
     pub fn new(db: &'a Connection, root: Url, user: String, password: String) -> Result<Self> {
         let client = Self::builder().build()?;
         let account = hash(format!("{root}\n{user}"));
+        let quota = quota_key(&root, &user);
+        // Carry the existing directory's window forward when upgrading.
+        db.execute("INSERT OR IGNORE INTO dav_gate SELECT ?1,start,count,until FROM dav_gate WHERE account=?2",params![quota,account])?;
         Ok(Self {
             db,
+            version: 1,
+            quota,
+            #[cfg(test)]
+            requests: std::cell::Cell::new(0),
             root,
             client,
             account,
@@ -62,12 +78,36 @@ impl<'a> Dav<'a> {
             .client
             .request(Method::from_bytes(method.as_bytes())?, url))
     }
+    pub fn scope(&self, repo: &str) -> String {
+        if self.version == 2 {
+            format!("v2:{repo}")
+        } else {
+            repo.into()
+        }
+    }
+    pub fn remaining(&self) -> Result<i64> {
+        if self.root.host_str() != Some("dav.jianguoyun.com") {
+            return Ok(i64::MAX);
+        }
+        Ok(self.db.query_row("SELECT 240-count FROM dav_gate WHERE account=? AND unixepoch()-start BETWEEN 0 AND 1799",[&self.quota],|r|r.get(0)).optional()?.unwrap_or(240))
+    }
+    pub fn reserve(&self, needed: i64) -> Result<()> {
+        if self.remaining()? < needed {
+            let seconds = self.db.query_row(
+                "SELECT start+1800-unixepoch() FROM dav_gate WHERE account=?",
+                [&self.quota],
+                |r| r.get(0),
+            )?;
+            return Err(Failure::Budget(seconds).into());
+        }
+        Ok(())
+    }
     fn gate(&self) -> Result<()> {
         let (start, count, until): (i64, i64, i64) = self
             .db
             .query_row(
                 "SELECT start,count,until FROM dav_gate WHERE account=?",
-                [&self.account],
+                [&self.quota],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
@@ -83,17 +123,19 @@ impl<'a> Dav<'a> {
                 (now, 0)
             };
             if count >= 240 {
-                return Err(Failure::Pause(start + 1800 - now).into());
+                return Err(Failure::Budget(start + 1800 - now).into());
             }
             self.db.execute(
                 "INSERT OR REPLACE INTO dav_gate VALUES(?,?,?,0)",
-                params![self.account, start, count + 1],
+                params![self.quota, start, count + 1],
             )?;
         }
         Ok(())
     }
     async fn send(&self, b: RequestBuilder, allowed: &[u16]) -> Result<Response> {
         self.gate()?;
+        #[cfg(test)]
+        self.requests.set(self.requests.get() + 1);
         let r = b
             .basic_auth(&self.user, Some(&self.password))
             .header("Cache-Control", "no-cache")
@@ -118,10 +160,15 @@ impl<'a> Dav<'a> {
                 })
                 .unwrap_or(1800)
                 .clamp(1, 86400) as i64;
-            self.db.execute("INSERT INTO dav_gate VALUES(?,0,0,?) ON CONFLICT(account) DO UPDATE SET until=excluded.until",params![self.account,now()+wait])?;
-            return Err(Failure::Pause(wait).into());
+            self.db.execute("INSERT INTO dav_gate VALUES(?,0,0,?) ON CONFLICT(account) DO UPDATE SET until=excluded.until",params![self.quota,now()+wait])?;
+            return Err(Failure::Server(code, wait).into());
         }
         if !r.status().is_success() && !allowed.contains(&code) {
+            if matches!(code, 404 | 409) && self.version == 2 {
+                self.db
+                    .execute("DELETE FROM dav_dirs WHERE account=?", [&self.account])?;
+                self.dirs.borrow_mut().clear();
+            }
             return Err(Failure::Http(code).into());
         }
         Ok(r)
@@ -182,7 +229,21 @@ impl<'a> Dav<'a> {
             path.push_str(part);
             path.push('/');
             if !self.dirs.borrow().contains(&path) {
-                self.mkdir(self.root.join(&path)?).await?;
+                if self.version != 2
+                    || !self.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM dav_dirs WHERE account=? AND path=?)",
+                        params![self.account, path],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    self.mkdir(self.root.join(&path)?).await?;
+                    if self.version == 2 {
+                        self.db.execute(
+                            "INSERT OR IGNORE INTO dav_dirs VALUES(?,?)",
+                            params![self.account, path],
+                        )?;
+                    }
+                }
                 self.dirs.borrow_mut().insert(path.clone());
             }
         }
@@ -197,7 +258,7 @@ impl<'a> Dav<'a> {
             .await?;
         listing(&self.root, &body(r, 1048576).await?)
     }
-    async fn matches(&self, path: &str, len: usize, digest: &str) -> Result<bool> {
+    pub async fn matches(&self, path: &str, len: usize, digest: &str) -> Result<bool> {
         let mut r = self.send(self.request("GET", path)?, &[404]).await?;
         if r.status() == 404 {
             return Ok(false);
@@ -243,6 +304,11 @@ impl<'a> Dav<'a> {
         result
     }
     pub async fn probe(&self) -> Result<()> {
+        if self.version == 2 {
+            self.initialize().await?;
+            self.probe_v2().await?;
+            return Ok(());
+        }
         self.initialize().await?;
         let path = format!("clip-probe-{}.tmp", random(16));
         self.publish(&path, b"Clip WebDAV".to_vec(), false).await?;

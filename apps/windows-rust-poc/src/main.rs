@@ -210,12 +210,13 @@ fn main() {
                             } else {
                                 cloud.act(*action, &db, &path, tx.clone());
                             }
-                            if let Some((_, view)) = &handle {
+                            if let Some((id, view)) = &handle {
                                 cx.update(|cx| {
-                                    view.update(cx, |p, cx| {
-                                        p.cloud = cloud.view.clone();
-                                        cx.notify()
-                                    })
+                                    let _ = id.update(cx, |_, window, cx| {
+                                        view.update(cx, |p, cx| {
+                                            p.update_cloud(cloud.view.clone(), window, cx)
+                                        })
+                                    });
                                 });
                             }
                             continue;

@@ -2,6 +2,8 @@ use super::*;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+#[path = "v2.rs"]
+mod v2;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -64,7 +66,21 @@ pub(super) fn init(db: &Connection) -> Result<String> {
 }
 
 impl Dav<'_> {
-    async fn library(&self) -> Result<String> {
+    pub(super) fn check_writers(&self, repo: &str, writers: &[String]) -> Result<()> {
+        let mut q = self
+            .db
+            .prepare("SELECT writer FROM dav_cursor WHERE repo=? AND seq>0")?;
+        for w in q.query_map([self.scope(repo)], |r| r.get::<_, String>(0))? {
+            if !writers.contains(&w?) {
+                return Err(Failure::Broken.into());
+            }
+        }
+        Ok(())
+    }
+    pub(super) async fn library(&self) -> Result<String> {
+        self.open_library(true).await
+    }
+    pub(super) async fn open_library(&self, create: bool) -> Result<String> {
         const META: &str = "metadata/protocol.json";
         let known: Option<String> = self
             .db
@@ -77,55 +93,107 @@ impl Dav<'_> {
         let bytes = match self.get(META).await? {
             Some(bytes) => bytes,
             None => {
-                if known.is_some() {
+                if !create || known.is_some() {
                     return Err(Failure::Library.into());
                 }
                 self.initialize().await?;
-                let candidate = Library {
-                    protocol_version: 1,
-                    repository_id: random(16),
-                };
-                let published = self
-                    .publish(META, serde_json::to_vec(&candidate)?, false)
-                    .await;
-                // Another device may have created this library first.
-                match self.get(META).await? {
-                    Some(bytes) => bytes,
-                    None => {
-                        published?;
-                        bail!("metadata")
+                if self.version == 2 {
+                    // Persist the initialization intent before creating metadata/.
+                    // A stopped upload can then resume without treating it as a foreign root.
+                    let pending: Option<String> = self
+                        .db
+                        .query_row(
+                            "SELECT candidate FROM dav2_init WHERE account=?",
+                            [&self.account],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    let repository_id = if let Some(id) = pending {
+                        id
+                    } else {
+                        self.require_empty().await?;
+                        let id = random(16);
+                        self.db.execute(
+                            "INSERT INTO dav2_init VALUES(?,?)",
+                            params![self.account, id],
+                        )?;
+                        id
+                    };
+                    let data = serde_json::to_vec(&Library {
+                        protocol_version: 2,
+                        repository_id,
+                    })?;
+                    let direct = self.capability().await?;
+                    match self.immutable(META, data.clone(), direct, None).await {
+                        Ok(()) => data,
+                        Err(error) if !fatal(&error) => self.get(META).await?.ok_or(error)?,
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    let candidate = Library {
+                        protocol_version: 1,
+                        repository_id: random(16),
+                    };
+                    let published = self
+                        .publish(META, serde_json::to_vec(&candidate)?, false)
+                        .await;
+                    match self.get(META).await? {
+                        Some(bytes) => bytes,
+                        None => {
+                            published?;
+                            bail!("metadata")
+                        }
                     }
                 }
             }
         };
         let lib: Library = serde_json::from_value(parse(&bytes)?)?;
         let repo = lib.repository_id;
-        if lib.protocol_version != 1 || !valid(&repo, 32) || known.is_some_and(|s| s != repo) {
+        if lib.protocol_version != self.version {
+            return Err(Failure::Version.into());
+        }
+        if !valid(&repo, 32) || known.is_some_and(|s| s != repo) {
             return Err(Failure::Library.into());
         }
         self.db.execute(
             "INSERT OR IGNORE INTO dav_library(account,repo) VALUES(?,?)",
             params![self.account, repo],
         )?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO dav_profile VALUES(?,?,?)",
+            params![self.account, self.version, self.quota],
+        )?;
+        self.db
+            .execute("DELETE FROM dav2_init WHERE account=?", [&self.account])?;
         Ok(repo)
     }
 
-    async fn head(&self, repo: &str, writer: &str) -> Result<u64> {
+    pub(super) async fn head(&self, repo: &str, writer: &str) -> Result<u64> {
+        Ok(self.head_bytes(repo, writer).await?.0)
+    }
+    pub(super) async fn head_bytes(
+        &self,
+        repo: &str,
+        writer: &str,
+    ) -> Result<(u64, Option<Vec<u8>>)> {
         let Some(data) = self.get(&head_path(writer)).await? else {
-            return Ok(0);
+            return Ok((0, None));
         };
         let h: Head = serde_json::from_value(parse(&data)?)?;
         ensure!(
-            h.protocol_version == 1
+            h.protocol_version == self.version
                 && h.repository_id == repo
                 && h.writer_id == writer
                 && h.seq <= LIMIT
         );
-        Ok(h.seq)
+        Ok((h.seq, Some(data)))
     }
 
     fn receive(&self, repo: &str, writer: &str, local: &str, seq: u64, data: &[u8]) -> Result<()> {
         ensure!(data.len() <= CHUNK);
+        if self.version == 2 {
+            return self.receive_v2(repo, writer, local, seq, data);
+        }
         let b: Batch = serde_json::from_value(parse(data)?)?;
         ensure!(
             b.protocol_version == 1
@@ -148,7 +216,7 @@ impl Dav<'_> {
         Ok(())
     }
 
-    async fn pull(
+    pub(super) async fn pull(
         &self,
         repo: &str,
         writer: &str,
@@ -160,7 +228,7 @@ impl Dav<'_> {
             .db
             .query_row(
                 "SELECT seq FROM dav_cursor WHERE repo=? AND writer=?",
-                params![repo, writer],
+                params![self.scope(repo), writer],
                 |r| r.get(0),
             )
             .optional()?
@@ -298,9 +366,13 @@ impl Dav<'_> {
         }
         Ok(())
     }
-    async fn bodies(&self, repo: &str) -> Result<usize> {
+    pub(super) async fn bodies(&self, repo: &str) -> Result<usize> {
         let mut failed = 0;
         let mut after = 0;
+        self.db.execute(
+            "DELETE FROM dav_retry WHERE repo=? AND hash NOT IN (SELECT hash FROM r_missing)",
+            [repo],
+        )?;
         loop {
             let rows=self.db.prepare("SELECT rowid,asset FROM r_missing WHERE rowid>? AND rejected=0 ORDER BY rowid LIMIT 32")?
                 .query_map([after],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -310,10 +382,17 @@ impl Dav<'_> {
             for (row, data) in rows {
                 after = row;
                 let asset: Change = serde_json::from_str(&data)?;
+                if self.version==2 && self.db.query_row("SELECT EXISTS(SELECT 1 FROM dav_retry WHERE repo=? AND hash=? AND until>unixepoch())",params![repo,asset.digest()],|r|r.get::<_,bool>(0))?{failed+=1;continue}
                 match self.download(&asset).await {
                     Ok(()) => self.ack(repo, asset.digest())?,
                     Err(e) if fatal(&e) => return Err(e),
                     Err(_error) => {
+                        if self.version == 2 {
+                            self.db.execute(
+                                "INSERT OR REPLACE INTO dav_retry VALUES(?,?,unixepoch()+900)",
+                                params![repo, asset.digest()],
+                            )?;
+                        }
                         #[cfg(test)]
                         eprintln!(
                             "fixture payload {:?} {}x{}: {_error:?}",
@@ -350,9 +429,13 @@ impl Dav<'_> {
         replica::merge(self.db, local, &[])?;
         progress("正在核对同步库".into());
         let repo = self.library().await?;
+        if self.version == 2 {
+            self.capability().await?;
+        }
         self.ensure_dir("streams").await?;
         let writers = self.writers().await?;
         ensure!(writers.len() < 256 || writers.iter().any(|w| w == local));
+        self.check_writers(&repo, &writers)?;
         let mut broken = false;
         for w in writers.iter().filter(|s| *s != local) {
             if let Err(e) = self.pull(&repo, w, local, &progress).await {
@@ -363,11 +446,16 @@ impl Dav<'_> {
             }
         }
         progress("正在补齐文本和图片".into());
-        let failed = self.bodies(&repo).await?;
+        let failed = self.bodies(&self.scope(&repo)).await?;
         replica::merge(self.db, local, &[])?;
         progress("正在检查本机记录".into());
-        self.push(&repo, local, &progress).await?;
-        let unavailable = self.repair(&repo).await?;
+        let unavailable = if self.version == 2 {
+            self.push_v2(&repo, local, &progress).await?;
+            self.repair_v2(&repo).await?
+        } else {
+            self.push(&repo, local, &progress).await?;
+            self.repair(&repo).await?
+        };
         if broken {
             return Err(Failure::Broken.into());
         }
@@ -383,6 +471,11 @@ fn fatal(e: &anyhow::Error) -> bool {
         || e.is::<rusqlite::Error>()
         || matches!(
             e.downcast_ref::<Failure>(),
-            Some(Failure::Pause(_) | Failure::Http(401 | 403 | 500..=599))
+            Some(
+                Failure::Server(_, _)
+                    | Failure::Pause(_)
+                    | Failure::Budget(_)
+                    | Failure::Http(401 | 403 | 500..=599)
+            )
         )
 }

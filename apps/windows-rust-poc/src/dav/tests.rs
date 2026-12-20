@@ -10,6 +10,7 @@ fn store() -> Result<Store> {
 fn credentials_and_paths() -> Result<()> {
     let s = store()?;
     let mut f = Form {
+        version: 1,
         endpoint: "https://example.org/dav".into(),
         directory: "共享/v1".into(),
         user: "test".into(),
@@ -188,6 +189,55 @@ async fn interop() -> Result<()> {
     y.sync(&two, |_| {}).await?;
     x.sync(&one, |_| {}).await?;
     assert!(replica::id(&a.db, &hash(&text))?.is_none());
+    let form = Form {
+        version: 1,
+        endpoint: x.root.join("../../")?.to_string(),
+        directory: "clipboard/v1/".into(),
+        user: "test".into(),
+        password: "secret".into(),
+    };
+    form.save(&a)?;
+    migration::run(&x, &form, &one, None, |_| {}).await?;
+    b.capture(Capture::text("late v1 copy".into()), "test")?;
+    y.sync(&two, |_| {}).await?;
+    assert!(matches!(
+        migration::run(&x, &form, &one, Some("packed/v2/".into()), |_| {})
+            .await
+            .unwrap_err()
+            .downcast_ref(),
+        Some(Failure::Migration)
+    ));
+    assert_eq!(View::load(&a)?.version, 1);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    migration::run(&x, &form, &one, None, |_| {}).await?;
+    migration::run(&x, &form, &one, Some("packed/v2/".into()), |_| {}).await?;
+    assert_eq!(View::load(&a)?.version, 2);
+    let c = store()?;
+    let three = init(&c.db)?;
+    let mut packed = Dav::new(
+        &c.db,
+        x.root.join("../../packed/v2/")?,
+        "test".into(),
+        "secret".into(),
+    )?;
+    packed.client = make()?;
+    assert!(matches!(
+        packed.library().await.unwrap_err().downcast_ref(),
+        Some(Failure::Version)
+    ));
+    packed.version = 2;
+    assert_eq!(packed.sync(&three, |_| {}).await?, 0);
+    assert!(!packed.capability().await?);
+    assert!(replica::id(&c.db, &hash("Android cloud 跨语言\r\n"))?.is_some());
+    assert!(replica::id(&c.db, &hash(&text))?.is_none());
+    assert!(replica::id(&c.db, &hash("late v1 copy"))?.is_some());
+    assert!(
+        c.db.query_row(
+            "SELECT count(*) FROM history WHERE png IS NOT NULL",
+            [],
+            |r| r.get::<_, usize>(0)
+        )? >= 3
+    );
     a.db.execute("UPDATE dav_library SET repo='changed'", [])?;
     assert!(matches!(
         x.library().await.unwrap_err().downcast_ref(),

@@ -355,7 +355,6 @@ pub fn append_from(
     blob.close()?;
     tx.commit()?;
     ensure!(hash(&raw) == digest);
-    let key = hex::decode(digest)?;
     let mut original = None;
     let (title, detail, body, thumb, png) = if c.content_id.starts_with("text:") {
         let text = String::from_utf8(raw)?;
@@ -401,13 +400,44 @@ pub fn append_from(
         )
     };
     let tx = db.unchecked_transaction()?;
+    install(&tx, &c, source, title, detail, body, thumb, png, original)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+pub fn inline(tx: &rusqlite::Transaction<'_>, c: &Change, text: String) -> Result<()> {
+    if offset(tx, c.digest())?.is_none() {
+        return Ok(());
+    }
+    let title = text
+        .chars()
+        .take(200)
+        .collect::<String>()
+        .replace(['\n', '\r'], " ");
+    let detail = format!("{} 字符", text.encode_utf16().count());
+    install(tx, c, "WebDAV", title, detail, Some(text), None, None, None)
+}
+
+fn install(
+    tx: &rusqlite::Transaction<'_>,
+    c: &Change,
+    source: &str,
+    title: String,
+    detail: String,
+    body: Option<String>,
+    thumb: Option<Vec<u8>>,
+    png: Option<Vec<u8>>,
+    original: Option<Vec<u8>>,
+) -> Result<()> {
+    let digest = c.digest();
+    let key = hex::decode(digest)?;
     if let Some(data) = original {
         tx.execute(
             "INSERT OR REPLACE INTO r_original VALUES(?,?)",
             params![key, data],
         )?;
     }
-    let (_, star, at) = projection(&tx, &c.content_id)?.context("deleted")?;
+    let (_, star, at) = projection(tx, &c.content_id)?.context("deleted")?;
     tx.execute("INSERT INTO r_import VALUES(1)", [])?;
     tx.execute("INSERT INTO history(digest,title,source,detail,captured,millis,revision,favorite,body,thumb,png)
         VALUES(?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?,?)
@@ -415,6 +445,5 @@ pub fn append_from(
         params![key,title,source,detail,at/1000,at%1000,star,body,thumb,png])?;
     tx.execute("DELETE FROM r_import", [])?;
     tx.execute("DELETE FROM r_missing WHERE hash=?", [digest])?;
-    tx.commit()?;
-    Ok(true)
+    Ok(())
 }

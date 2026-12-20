@@ -2,9 +2,26 @@ use super::{settings::group, *};
 use crate::dav::{Action, Form};
 
 impl Panel {
+    pub fn update_cloud(&mut self, view: crate::dav::View, w: &mut Window, cx: &mut Context<Self>) {
+        let switched =
+            self.dav_fields.is_some() && self.dav_version != view.version && view.enabled;
+        self.cloud = view;
+        if switched {
+            self.open_dav(w, cx);
+        }
+        cx.notify();
+    }
     pub fn open_dav(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.navigate(true, w, cx);
         let v = &self.cloud;
+        self.dav_version = v.version;
+        self.migration_dir = Some(cx.new(|cx| {
+            InputState::new(w, cx).default_value(
+                v.target
+                    .clone()
+                    .unwrap_or_else(|| "clipboard/v2/".to_owned()),
+            )
+        }));
         self.dav_fields = Some([
             cx.new(|cx| {
                 InputState::new(w, cx)
@@ -43,6 +60,7 @@ impl Panel {
             .each_ref()
             .map(|e| e.read(cx).value().to_string());
         Form {
+            version: self.dav_version,
             endpoint,
             directory,
             user,
@@ -58,7 +76,11 @@ impl Panel {
                 self.tool("dav-back", "\u{e72b}", "返回历史", w, cx)
                     .on_click(cx.listener(|this, _, w, cx| this.navigate(false, w, cx))),
             )
-            .child(heading("WebDAV 同步"))
+            .child(heading(if self.dav_version == 2 {
+                "WebDAV v2"
+            } else {
+                "WebDAV v1"
+            }))
             .child(div().flex_1())
             .when(!v.enabled && !v.busy, |d| {
                 d.child(
@@ -74,6 +96,29 @@ impl Panel {
         if v.enabled {
             state = state.child(muted(format!("上次同步  {}", v.last)));
         }
+        if !v.usage.is_empty() {
+            state = state.child(muted(v.usage.clone()));
+        }
+        if !v.enabled && !v.busy {
+            state = state
+                .child(
+                    Checkbox::new("dav-v2")
+                        .checked(self.dav_version == 2)
+                        .label("使用 v2 批量同步")
+                        .on_change(cx.listener(|this, &enabled, w, cx| {
+                            this.dav_version = if enabled { 2 } else { 1 };
+                            let directory = &this.dav_fields.as_ref().unwrap()[1];
+                            let current = directory.read(cx).value().to_string();
+                            if current == "clipboard/v1/" || current == "clipboard/v2/" {
+                                directory.update(cx, |s, cx| {
+                                    s.set_value(format!("clipboard/v{}/", this.dav_version), w, cx)
+                                });
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(muted("旧客户端请选择 v1。不同版本须使用独立目录。".into()));
+        }
         if v.busy {
             state = state.child(
                 self.button("取消操作", "", false, w, cx)
@@ -84,7 +129,7 @@ impl Panel {
                 .child(
                     Checkbox::new("dav-auto")
                         .checked(v.automatic)
-                        .label("每 5 分钟自动同步")
+                        .label("自动同步（5 分钟，v2 空闲时 15 分钟）")
                         .on_change(cx.listener(|this, &enabled, _, _| {
                             this.send_dav(Action::Automatic(enabled))
                         })),
@@ -102,6 +147,17 @@ impl Panel {
                             ),
                         ),
                 );
+        }
+        if v.enabled && v.version == 1 && !v.busy {
+            state=state.child(muted("迁移前请让所有设备完成 v1 上传并暂停写入。仅指定一台设备迁移，其他旧客户端无法读取 v2。".into()))
+                .child(self.button("检查 v1 并暂停自动同步","",false,w,cx).on_click(cx.listener(|this,_,_,_|this.send_dav(Action::Prepare))));
+            if let Some(n) = v.prepared {
+                state=state.child(muted(format!("未完成正文 {n} 份。使用已保存账号迁移至独立空目录，成功后切换。中断可继续。")))
+                    .child(Input::new(self.migration_dir.as_ref().unwrap()))
+                    .child(self.button("确认迁移至 v2","",true,w,cx).on_click(cx.listener(|this,_,_,cx|{
+                        this.send_dav(Action::Migrate(this.migration_dir.as_ref().unwrap().read(cx).value().to_string()))
+                    })));
+            }
         }
         let mut fields = group(p).py(px(12.)).gap(px(9.));
         for (label, input) in ["服务地址", "同步目录", "账号", "应用密码"]

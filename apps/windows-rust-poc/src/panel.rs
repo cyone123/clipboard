@@ -62,6 +62,8 @@ pub struct Panel {
     filters: Filters,
     ids: Vec<i64>,
     scroll: ListState,
+    dav_version: u8,
+    migration_dir: Option<Entity<InputState>>,
     dav_fields: Option<[Entity<InputState>; 4]>,
     lan_fields: Option<(Entity<InputState>, Entity<InputState>)>,
     confirm_lan: Option<String>,
@@ -146,6 +148,8 @@ impl Panel {
             ids: vec![],
             scroll: ListState::new(0, ListAlignment::Top, px(40.)),
             cloud: Default::default(),
+            dav_version: 2,
+            migration_dir: None,
             dav_fields: None,
             lan_fields: None,
             confirm_lan: None,
@@ -234,6 +238,7 @@ impl Panel {
     }
     fn navigate(&mut self, settings: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.settings = settings;
+        self.migration_dir = None;
         self.dav_fields = None;
         self.lan_fields = None;
         self.confirm_lan = None;

@@ -1,6 +1,6 @@
 # WebDAV 使用与验收指南
 
-> 本指南适用于已弃用但仍在运行的 WebDAV v1。[v2 设计与迁移计划](../protocol/webdav-v2.md) 尚未上线。请继续使用现有目录，等待各端支持迁移后再切换。
+> 本指南适用于已弃用但仍在运行的 WebDAV v1。[v2 设计与迁移计划](../protocol/webdav-v2.md) 已在 Rust 原型实现，其他客户端待适配。请继续使用现有目录，等待各端支持迁移后再切换。
 
 版本：Windows0.5.0 / Android0.5.0-webdav（9），2026-11-07。实现/宿主机验证与真实服务验收分别记录，参见[P5记录](webdav-p5-progress.md)和[验收表](webdav-p5-acceptance.md)。
 

@@ -1,80 +1,139 @@
 import SwiftUI
 import ClipCore
 
-struct Account: Codable, Sendable {
-    var address = "https://"
-    var user = ""
-    var password = ""
-    var repository = ""
-
+extension DavAccount {
     static func load() throws -> Self {
         guard let data = try Vault.read("dav") else { return Self() }
-        return try JSONDecoder().decode(Self.self, from: data)
-    }
-
-    func connect() throws -> WebDAV {
-        try WebDAV(address: address, user: user, password: password)
+        return try decode(data)
     }
 }
 
 struct DavView: View {
     @ObservedObject var model: SyncModel
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
-    @State private var account = Account()
+    @State private var account = DavAccount()
+    @State private var saved = DavAccount()
     @State private var job: Task<Void,Never>?
     @State private var message = ""
     @State private var confirm = false
-    @State private var create = false
+    @State private var migration = false
+    @State private var missing: Int?
 
     var body: some View {
         Form {
             Section {
-                TextField("https://服务器/clipboard/v1/", text: $account.address)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("用户名", text: $account.user).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("应用密码", text: $account.password)
-            } header: { Text("WebDAV 仓库完整地址") } footer: {
-                Text("仅支持 HTTPS。仓库没有端到端加密，持有访问凭据的人可以读取同步内容。")
+                Group {
+                    LabeledContent("服务器地址") {
+                        TextField("https://host/dav/", text: $account.address).keyboardType(.URL)
+                    }
+                    LabeledContent("用户名") {
+                        TextField("账号或邮箱", text: $account.user).textContentType(.username)
+                    }
+                    LabeledContent("密码") {
+                        SecureField("应用密码", text: $account.password).textContentType(.password)
+                    }
+                    LabeledContent("同步目录") {
+                        TextField("clipboard/v2/", text: $account.directory)
+                    }
+                }
+                .multilineTextAlignment(.trailing)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                Toggle("前台每 5 分钟自动同步", isOn: $account.automatic)
+            } header: { Text("WebDAV") } footer: {
+                Text("仅支持 HTTPS。同步目录相对于服务器地址，例如 clipboard/v2/。仓库没有端到端加密，持有凭据的人可以读取内容。")
             }
             Section {
-                Button("测试连接与读写权限") { start(test: true) }
-                Button("加入已有仓库") { create = false; confirm = true }
-                Button("初始化新仓库") { create = true; confirm = true }
+                Button("测试连接与读写权限") { start(.test) }
+                Button(migration ? "检查旧库并准备迁移" : "保存并同步") { confirm = true }
                 if !message.isEmpty { Text(message) }
+                if !migration && model.mode == .dav { Text(model.status).foregroundStyle(.secondary) }
             }
-            if !account.repository.isEmpty {
-                Section("已保存的仓库 ID") { Text(account.repository).font(.caption.monospaced()) }
+            if !saved.repository.isEmpty {
+                Section("已保存的仓库 · v\(saved.version)") {
+                    Text(saved.repository).font(.caption.monospaced())
+                    if saved.version == 1 {
+                        Button(migration ? "取消迁移" : "迁移到独立的 v2 目录") {
+                            migration.toggle()
+                            account = saved
+                            if migration {
+                                account.directory = "clipboard/v2/"
+                                account.automatic = false
+                            }
+                            message = ""
+                        }
+                        Text(migration
+                             ? "上方填写新库配置。请先让其他设备完成最后一次 v1 上传并暂停写入。检查时会停止当前同步，旧库保留。"
+                             : "当前配置仍使用 v1。更换目录将按 v2 配置。要完整拉取旧库再切换，请使用迁移。")
+                    }
+                }
             }
         }
         .navigationTitle("WebDAV")
         .disabled(job != nil)
-        .onAppear { do { account = try Account.load() } catch { message = "读取钥匙串失败" } }
+        .onAppear {
+            do { saved = try DavAccount.load(); account = saved }
+            catch { message = "读取钥匙串失败" }
+        }
+        .onChange(of: phase) { _, next in if next == .background { job?.cancel() } }
         .onDisappear { job?.cancel() }
-        .alert("切换到 WebDAV 并双向同步现有历史？", isPresented: $confirm) {
+        .alert(migration ? "其他设备都已完成上传并暂停 v1 写入？" : "保存并同步现有历史？", isPresented: $confirm) {
             Button("取消", role: .cancel) {}
-            Button("确认") { start(test: false) }
-        } message: { Text(create ? "请选择空目录。已有仓库将直接加入。" : "将以此地址的仓库身份为准。") }
+            Button("确认") { start(migration ? .prepare : .save) }
+        } message: {
+            Text(migration ? "将拉取旧库各设备的记录并核对进度。"
+                 : "已有仓库会直接加入，空目录会自动初始化。双向合并包括收藏和删除记录。")
+        }
+        .alert("旧库检查完成", isPresented: Binding(get: { missing != nil }, set: { if !$0 { missing = nil } })) {
+            Button("取消", role: .cancel) {}
+            Button("继续迁移") { start(.migrate) }
+        } message: {
+            Text("尚有 \(missing ?? 0) 项正文不可用。继续将保留原事件并标记缺失。请在各设备核对新库后再恢复写入。")
+        }
     }
 
-    private func start(test: Bool) {
-        message = "连接中…"
+    private enum Action { case test, save, prepare, migrate }
+
+    private func start(_ action: Action) {
+        guard job == nil else { return }
+        message = action == .prepare ? "正在核对旧库…" : "连接中…"
         job = Task {
-            defer { job = nil }
+            defer { job = nil; model.finishConfiguration() }
+            await model.beginConfiguration()
             do {
-                let transport = try account.connect()
-                if test {
+                try Task.checkCancellation()
+                let key = try account.target()
+                let transport = try account.connect(model.history)
+                if action == .test {
                     try await transport.probe()
-                    message = "临时文件上传、回读、移动及删除成功"
+                    message = "读写、回读、移动及删除测试通过"
                     return
                 }
-                let sync = DavSync(transport, history: model.history)
-                let id = try await sync.join(create: create)
+                let same = !saved.repository.isEmpty && key == (try? saved.target())
+                let version = same ? saved.version : 2
+                let sync = DavSync(transport, history: model.history, version: version)
+                let id: String
+                if action == .save {
+                    id = try await sync.join(create: !same, expected: same ? saved.repository : nil)
+                } else {
+                    guard !same else { throw DavError.occupied }
+                    model.switchTo(.off)
+                    let source = try DavSync(saved.connect(model.history), history: model.history, version: 1)
+                    if action == .prepare {
+                        missing = try await source.prepareMigration(saved.repository) { @MainActor in model.refresh += 1 }
+                        message = "检查完成，当前同步已暂停"
+                        return
+                    }
+                    id = try await source.migrate(saved.repository, to: sync, targetKey: key) { @MainActor in model.refresh += 1 }
+                }
                 try Task.checkCancellation()
                 account.repository = id
+                account.version = version
                 try Vault.save("dav", JSONEncoder().encode(account))
                 model.switchTo(.dav)
                 dismiss()
-            } catch { message = (error as? DavError)?.localizedDescription ?? "连接失败，请检查地址和应用密码" }
+            } catch { message = (error as? DavError)?.localizedDescription ?? "连接失败，请检查地址、应用密码和目录权限" }
         }
     }
 }

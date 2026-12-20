@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clip.local/protocol/webdav-batch.v2.json",
+  "title": "Clip WebDAV v2 packed journal batch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "repositoryId",
+    "writerId",
+    "seq",
+    "records"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": 2
+    },
+    "repositoryId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "writerId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event",
+          "payload"
+        ],
+        "properties": {
+          "event": {
+            "$ref": "change.v1.json"
+          },
+          "payload": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "text"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "inline"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "missing",
+                      "blob",
+                      "none"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "event": {
+                  "properties": {
+                    "kind": {
+                      "const": "upsert"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "inline",
+                        "missing",
+                        "blob"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "payload": {
+                  "properties": {
+                    "kind": {
+                      "const": "none"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "payload": {
+                  "properties": {
+                    "kind": {
+                      "const": "inline"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "event": {
+                  "properties": {
+                    "contentId": {
+                      "pattern": "^text:"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

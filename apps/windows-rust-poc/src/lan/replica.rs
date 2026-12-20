@@ -234,7 +234,12 @@ pub fn merge(db: &Connection, origin: &str, incoming: &[Value]) -> Result<(Optio
         let digest = hex::decode(hash)?;
         if let Some((asset, star, at)) = projection(&tx, content)? {
             if id(&tx, hash)?.is_some() {
-                tx.execute("UPDATE history SET favorite=?1,revision=iif(captured<?2,(SELECT max(revision)+1 FROM history),revision),captured=max(captured,?2) WHERE digest=?3",params![star,at/1000,digest])?;
+                tx.execute(
+                    "UPDATE history SET favorite=?1,
+                        revision=iif(captured*1000+millis<?2,(SELECT max(revision)+1 FROM history),revision),
+                        captured=?2/1000,millis=?2%1000 WHERE digest=?3",
+                    params![star,at,digest],
+                )?;
             } else {
                 tx.execute("INSERT INTO r_missing(hash,asset,rejected) VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET asset=excluded.asset",
                     params![hash,serde_json::to_string(&asset)?,asset.byte_size>MAX_IMAGE])?;
@@ -380,10 +385,10 @@ pub fn append(
     }
     let (_, star, at) = projection(&tx, &c.content_id)?.context("deleted")?;
     tx.execute("INSERT INTO r_import VALUES(1)", [])?;
-    tx.execute("INSERT INTO history(digest,title,source,detail,captured,revision,favorite,body,thumb,png)
-        VALUES(?,?,'局域网',?,?,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?,?)
-        ON CONFLICT(digest) DO UPDATE SET removed=0,favorite=excluded.favorite,captured=excluded.captured,revision=excluded.revision WHERE removed=1",
-        params![key,title,detail,at/1000,star,body,thumb,png])?;
+    tx.execute("INSERT INTO history(digest,title,source,detail,captured,millis,revision,favorite,body,thumb,png)
+        VALUES(?,?,'局域网',?,?,?,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?,?)
+        ON CONFLICT(digest) DO UPDATE SET removed=0,favorite=excluded.favorite,captured=excluded.captured,millis=excluded.millis,revision=excluded.revision WHERE removed=1",
+        params![key,title,detail,at/1000,at%1000,star,body,thumb,png])?;
     tx.execute("DELETE FROM r_import", [])?;
     tx.execute("DELETE FROM r_missing WHERE hash=?", [digest])?;
     tx.commit()?;

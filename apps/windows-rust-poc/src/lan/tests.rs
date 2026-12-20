@@ -32,6 +32,83 @@ fn fixtures() -> Result<()> {
     Ok(())
 }
 #[test]
+fn history_uses_copy_time_across_out_of_order_downloads() -> Result<()> {
+    use crate::store::Filter;
+    let sender = Store::open(Path::new(":memory:"))?;
+    let device = random(16);
+    sender.capture(Capture::text("older".into()), "test")?;
+    sender.capture(Capture::text("newer".into()), "test")?;
+    sender.db.execute_batch(
+        "UPDATE history SET captured=1700000000,
+        millis=iif(title='older',123,789)",
+    )?;
+    sender.db.execute_batch(include_str!("schema.sql"))?;
+    replica::merge(&sender.db, &device, &[])?;
+    let changes = replica::changes(&sender.db, &Default::default())?;
+    assert_eq!(changes[0]["copiedAt"], 1700000000123_u64);
+    assert_eq!(changes[1]["copiedAt"], 1700000000789_u64);
+
+    let store = Store::open(Path::new(":memory:"))?;
+    store.db.execute_batch(include_str!("schema.sql"))?;
+    let local = store.capture(Capture::text("local".into()), "test")?;
+    let origin = random(16);
+    replica::merge(&store.db, &origin, &changes)?;
+    let download = |text: &str| -> Result<i64> {
+        let digest = hash(text);
+        replica::append(&store.db, &digest, 0, text.len(), text.as_bytes())?;
+        Ok(replica::id(&store.db, &digest)?.unwrap())
+    };
+    let newer = download("newer")?;
+    let older = download("older")?;
+    let history = || store.search(Filter::History, "", 0, false, 0);
+    assert_eq!(history()?, [local, newer, older]);
+    store.mark(older)?;
+    store.mark(newer)?;
+    assert_eq!(
+        store.search(Filter::Favorites, "", 0, false, 0)?,
+        [newer, older]
+    );
+    sender.capture(Capture::text("older".into()), "test")?;
+    replica::merge(&sender.db, &device, &[])?;
+    let mut touch = replica::changes(&sender.db, &replica::cursors(&store.db)?)?;
+    assert_eq!(touch[0]["kind"], "touch");
+    touch[0]["copiedAt"] = json!(1700000000999_u64);
+    replica::merge(&store.db, &origin, &touch)?;
+    assert_eq!(history()?, [local, older, newer]);
+    Ok(())
+}
+
+#[test]
+fn legacy_lan_history_recovers_millis_without_new_events() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("ClipRust-{}.sqlite3", random(16)));
+    {
+        let store = Store::open(&path)?;
+        store.capture(Capture::text("old".into()), "test")?;
+        store.db.execute_batch(
+            "DROP INDEX history_copy_order;
+            ALTER TABLE history DROP COLUMN millis;",
+        )?;
+        let legacy = include_str!("schema.sql")
+            .replace("+NEW.millis", "")
+            .replace("+millis", "");
+        store.db.execute_batch(&legacy)?;
+        replica::merge(&store.db, &random(16), &[])?;
+        store.db.execute("UPDATE r_life SET at=at+456", [])?;
+    }
+    {
+        let store = Store::open(&path)?;
+        let stats: (i64, i64) = store.db.query_row(
+            "SELECT millis,(SELECT count(*) FROM r_pending) FROM history",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(stats, (456, 0));
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn durable_merge() -> Result<()> {
     let a = Store::open(Path::new(":memory:"))?;
     let id = a.capture(Capture::text("同步 🦀".into()), "local")?;

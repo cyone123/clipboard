@@ -57,6 +57,34 @@ impl Store {
             thumb BLOB, body TEXT, png BLOB);
             CREATE INDEX IF NOT EXISTS recent ON history(revision DESC);
             CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY, enabled INTEGER NOT NULL);")?;
+        // Keep captured in seconds for existing databases and recover LAN subsecond
+        // precision without journaling the migration as local edits.
+        let tx = db.unchecked_transaction()?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('history') WHERE name='millis')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE history ADD COLUMN millis INTEGER NOT NULL DEFAULT 0;")?;
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='r_new')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                tx.execute_batch(
+                    "INSERT INTO r_import VALUES(1);
+                    UPDATE history AS h SET millis=l.at%1000 FROM (
+                        SELECT content,max(at) AS at FROM r_life
+                        WHERE dead=0 AND asset IS NOT NULL GROUP BY content
+                    ) AS l WHERE h.digest=unhex(substr(l.content,instr(l.content,':')+1))
+                      AND h.captured=l.at/1000 AND l.at%1000<>0;
+                    DELETE FROM r_import;",
+                )?;
+                tx.execute_batch(include_str!("lan/schema.sql"))?;
+            }
+            tx.execute_batch("CREATE INDEX history_copy_order ON history(captured DESC,millis DESC,revision DESC);")?;
+        }
+        tx.commit()?;
         Ok(Self { db })
     }
 
@@ -78,9 +106,9 @@ impl Store {
             }
         };
         self.db.query_row(
-            "INSERT INTO history(digest,title,source,detail,captured,revision,thumb,body,png)
-            VALUES(?,?,?,?,unixepoch(),(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?)
-            ON CONFLICT(digest) DO UPDATE SET source=excluded.source, captured=excluded.captured,
+            "INSERT INTO history(digest,title,source,detail,captured,millis,revision,thumb,body,png)
+            VALUES(?,?,?,?,unixepoch(),CAST(round(unixepoch('subsec')*1000) AS INTEGER)%1000,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?)
+            ON CONFLICT(digest) DO UPDATE SET source=excluded.source, captured=excluded.captured,millis=excluded.millis,
             revision=excluded.revision,removed=0 RETURNING id",
             params![
                 &digest[..],
@@ -108,7 +136,7 @@ impl Store {
             AND (?2=0 OR (?2=1 AND thumb IS NULL) OR (?2=2 AND thumb IS NOT NULL))
             AND (?4=0 OR NOT favorite) AND (?5=0 OR captured > unixepoch()-86400*?5)
             AND (?3='' OR instr(lower(coalesce(body,title)),?3)>0 OR instr(lower(source),?3)>0)
-            ORDER BY revision DESC",
+            ORDER BY captured DESC,millis DESC,revision DESC",
         )?;
         stmt.query_map(
             params![

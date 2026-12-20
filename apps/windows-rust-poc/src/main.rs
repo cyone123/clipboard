@@ -6,6 +6,7 @@ mod dav;
 mod lan;
 mod native;
 mod panel;
+mod placement;
 mod retention;
 mod smoke;
 mod store;
@@ -32,6 +33,7 @@ enum Command {
     Hide,
     FinishHide(usize),
     Appearance,
+    Placement(placement::Placement),
     Release,
     Quit,
 }
@@ -216,6 +218,12 @@ fn main() {
                         break;
                     }
                     match command {
+                        Command::Placement(bounds) => {
+                            if bounds.save(&db).is_err() {
+                                let _ = tx.try_send(Command::Status("窗口位置保存失败".into()));
+                            }
+                            continue;
+                        }
                         Command::Dav(action) => {
                             if matches!(*action, dav::Action::Tick) {
                                 let _ = jobs.try_send(Job::Trim);
@@ -407,6 +415,7 @@ fn main() {
                         if let Some((id, view)) = &handle {
                             cx.update(|cx| {
                                 let _ = id.update(cx, |_, w, cx| {
+                                    placement::constrain(native::hwnd(w), None);
                                     view.update(cx, |panel, cx| panel.appearance(w, cx))
                                 });
                             });
@@ -436,7 +445,8 @@ fn main() {
                                 }),
                                 is_movable: true,
                                 is_minimizable: false,
-                                is_resizable: false,
+                                is_resizable: true,
+                                window_min_size: Some(size(px(464.), px(520.))),
                                 ..Default::default()
                             };
                             gpui_kit::open_window(options, cx, move |window, cx| {
@@ -466,6 +476,7 @@ fn main() {
                                             smoke_reopen = true;
                                         }
                                         native::watch_activation(window);
+                                        placement::install(native::hwnd(window), &db);
                                         native::visible(window, true);
                                         base::Root::update(window, cx, |root, _, cx| {
                                             root.style().background =

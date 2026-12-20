@@ -488,7 +488,7 @@ impl Panel {
                         .child(
                             div()
                                 .id("preview-body")
-                                .max_h(px(210.))
+                                .max_h(px(210.).min(w.viewport_size().height - px(408.)))
                                 .overflow_y_scroll()
                                 .child(text),
                         )
@@ -518,6 +518,7 @@ impl Panel {
                 self.confirmation(popup == Popup::ClearQueue, w, cx)
             }
         };
+        let viewport = w.viewport_size();
         let mut surface = content
             .occlude()
             .rounded(px(8.))
@@ -530,12 +531,12 @@ impl Panel {
             Popup::Filter => surface.absolute().top(px(116.)).right(px(24.)),
             Popup::Menu(_) => surface
                 .absolute()
-                .left(self.menu_at.x.min(px(296.)))
-                .top(self.menu_at.y.min(px(480.))),
+                .left(self.menu_at.x.min(viewport.width - px(184.)))
+                .top(self.menu_at.y.min(viewport.height - px(204.))),
             Popup::Choice(_) => surface
                 .absolute()
                 .right(px(35.))
-                .top((self.menu_at.y + px(15.)).min(px(506.))),
+                .top((self.menu_at.y + px(15.)).min(viewport.height - px(174.))),
             _ => surface,
         };
         if p.motion {

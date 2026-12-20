@@ -92,11 +92,27 @@ impl Smoke {
                 }
                 2 => {
                     assert_eq!(Some(identity), self.initial);
+                    let before = crate::placement::Placement::current(hwnd).unwrap();
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            before.x,
+                            before.y,
+                            before.width + 32,
+                            before.height - 32,
+                            SWP_NOACTIVATE | SWP_NOZORDER,
+                        );
+                        SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+                    }
                     db.set("release", true).unwrap();
                     tx.try_send(Command::Hide).unwrap();
                 }
                 4 => {
                     assert_ne!(Some(identity.0), self.initial.map(|pair| pair.0));
+                    let restored = crate::placement::Placement::load(db).expect("saved placement");
+                    assert_eq!(Some(restored), crate::placement::Placement::current(hwnd));
+                    eprintln!("PASS: resized tool window restored after release");
                     eprintln!("PASS: tray, hotkey, hide, reuse, destroy, reopen");
                     tx.try_send(Command::Quit).unwrap();
                 }

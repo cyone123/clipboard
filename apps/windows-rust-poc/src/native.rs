@@ -27,9 +27,10 @@ fn send(command: Command) {
 unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
-                send(Command::Appearance)
-            }
+            WM_DISPLAYCHANGE
+            | WM_SETTINGCHANGE
+            | WM_THEMECHANGED
+            | WM_DWMCOLORIZATIONCOLORCHANGED => send(Command::Appearance),
             WM_CLIPBOARDUPDATE => send(Command::Capture(GetClipboardSequenceNumber())),
             WM_HOTKEY => send(Command::Toggle),
             TRAY if lp as u32 == WM_LBUTTONUP => send(Command::Toggle),
@@ -196,6 +197,7 @@ pub fn visible(window: &gpui_kit::Window, show: bool) {
     unsafe {
         let flags = SWP_NOMOVE | SWP_NOSIZE;
         if show {
+            crate::placement::constrain(panel, None);
             SetWindowPos(panel, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
             SetForegroundWindow(panel);
         } else {
@@ -360,6 +362,12 @@ pub fn watch_activation(window: &gpui_kit::Window) {
         _: usize,
     ) -> LRESULT {
         unsafe {
+            if msg == WM_EXITSIZEMOVE && IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 {
+                crate::placement::constrain(hwnd, None);
+                if let Some(p) = crate::placement::Placement::current(hwnd) {
+                    send(Command::Placement(p));
+                }
+            }
             if msg == WM_ACTIVATEAPP && wp == 0 {
                 send(Command::Deactivated);
             }

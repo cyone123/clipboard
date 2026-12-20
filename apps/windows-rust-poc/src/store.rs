@@ -80,9 +80,24 @@ impl Store {
                       AND h.captured=l.at/1000 AND l.at%1000<>0;
                     DELETE FROM r_import;",
                 )?;
-                tx.execute_batch(include_str!("lan/schema.sql"))?;
+                if tx.table_exists(None, "content")? {
+                    tx.execute_batch(include_str!("lan/schema.sql"))?;
+                }
             }
             tx.execute_batch("CREATE INDEX history_copy_order ON history(captured DESC,millis DESC,revision DESC);")?;
+        }
+        if !tx.table_exists(None, "content")? {
+            let synced = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='r_new')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?;
+            tx.execute_batch(include_str!("content.sql"))?;
+            if synced {
+                tx.execute_batch("INSERT INTO r_import VALUES(1)")?;
+                tx.execute_batch(include_str!("lan/schema.sql"))?;
+                tx.execute_batch("DELETE FROM r_import")?;
+            }
         }
         tx.commit()?;
         Ok(Self { db })
@@ -105,22 +120,55 @@ impl Store {
                 (None, Some(data), "图片".into(), hash)
             }
         };
-        self.db.query_row(
-            "INSERT INTO history(digest,title,source,detail,captured,millis,revision,thumb,body,png)
-            VALUES(?,?,?,?,unixepoch(),CAST(round(unixepoch('subsec')*1000) AS INTEGER)%1000,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?)
-            ON CONFLICT(digest) DO UPDATE SET source=excluded.source, captured=excluded.captured,millis=excluded.millis,
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO content(digest,thumb,body,png) VALUES(?,?,?,?)",
+            params![&digest[..], capture.thumb, body, png],
+        )?;
+        let id=tx.query_row(
+            "INSERT INTO history(digest,title,source,detail,captured,millis,revision)
+            VALUES(?,?,?,?,unixepoch(),CAST(round(unixepoch('subsec')*1000) AS INTEGER)%1000,(SELECT coalesce(max(revision),0)+1 FROM history))
+            ON CONFLICT(digest) DO UPDATE SET source=excluded.source,captured=excluded.captured,millis=excluded.millis,
             revision=excluded.revision,removed=0 RETURNING id",
-            params![
-                &digest[..],
-                title,
-                source,
-                capture.detail,
-                capture.thumb,
-                body,
-                png
-            ],
-            |r| r.get(0),
-        )
+            params![&digest[..],title,source,capture.detail],|r|r.get(0))?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    // Negative keys distinguish snapshots from live history IDs in UI and worker messages.
+    pub fn queue(&self) -> Result<Vec<i64>> {
+        self.db
+            .prepare("SELECT -id FROM snapshots ORDER BY position")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    }
+    pub fn enqueue(&self, ids: &[i64]) -> Result<Vec<i64>> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut keys = Vec::new();
+        for id in ids {
+            tx.execute("INSERT OR IGNORE INTO snapshots(digest,title,source,detail,captured,position)
+                SELECT digest,title,source,detail,captured,(SELECT coalesce(max(position),0)+1 FROM snapshots)
+                FROM history WHERE id=? AND removed=0",[id])?;
+            keys.push(tx.query_row(
+                "SELECT -s.id FROM snapshots s JOIN history h USING(digest) WHERE h.id=?",
+                [id],
+                |r| r.get(0),
+            )?);
+        }
+        tx.commit()?;
+        Ok(keys)
+    }
+    pub fn set_queue(&self, ids: &[i64]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("UPDATE snapshots SET position=NULL", [])?;
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE snapshots SET position=? WHERE id=?",
+                params![i + 1, -id],
+            )?;
+        }
+        tx.execute("DELETE FROM snapshots WHERE position IS NULL", [])?;
+        tx.commit()
     }
 
     pub fn search(
@@ -132,7 +180,7 @@ impl Store {
         days: usize,
     ) -> Result<Vec<i64>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT id FROM history WHERE removed=0 AND (?1=0 OR favorite)
+            "SELECT id FROM history JOIN content USING(digest) WHERE removed=0 AND (?1=0 OR favorite)
             AND (?2=0 OR (?2=1 AND thumb IS NULL) OR (?2=2 AND thumb IS NOT NULL))
             AND (?4=0 OR NOT favorite) AND (?5=0 OR captured > unixepoch()-86400*?5)
             AND (?3='' OR instr(lower(coalesce(body,title)),?3)>0 OR instr(lower(source),?3)>0)
@@ -152,7 +200,7 @@ impl Store {
     }
 
     pub fn item(&self, id: i64) -> Result<Item> {
-        self.db.prepare_cached("SELECT title, source, thumb, favorite, strftime('%m-%d %H:%M', captured, 'unixepoch', 'localtime'), detail FROM history WHERE id=?")?
+        self.db.prepare_cached("SELECT title, source, thumb, favorite, strftime('%m-%d %H:%M', captured, 'unixepoch', 'localtime'), detail FROM readable WHERE id=?")?
         .query_row([id],|r| Ok(Item {
             id,title:r.get(0)?, source:r.get(1)?, favorite:r.get(3)?, time:r.get(4)?, detail:r.get(5)?,
             picture:r.get::<_,Option<Vec<u8>>>(2)?.map(|png|std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png,png)))
@@ -161,7 +209,7 @@ impl Store {
 
     pub fn payload(&self, id: i64) -> Result<Payload> {
         self.db
-            .prepare_cached("SELECT body,png FROM history WHERE id=? AND removed=0")?
+            .prepare_cached("SELECT body,png FROM readable WHERE id=? AND removed=0")?
             .query_row([id], |r| match r.get::<_, Option<String>>(0)? {
                 Some(text) => Ok(Payload::Text(text)),
                 None => Ok(Payload::Png(r.get(1)?)),
@@ -232,6 +280,49 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrade_and_release_snapshot() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "clip-upgrade-{}.sqlite",
+            crate::lan::protocol::random(12)
+        ));
+        {
+            let old = Connection::open(&path)?;
+            old.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT,digest BLOB UNIQUE NOT NULL,
+                title TEXT,source TEXT,detail TEXT,captured INTEGER,revision INTEGER,favorite INTEGER DEFAULT 0,
+                removed INTEGER DEFAULT 0,thumb BLOB,body TEXT,png BLOB,millis INTEGER DEFAULT 0);
+                INSERT INTO history(id,digest,title,source,detail,captured,revision,favorite,png) VALUES(42,X'AB','pic','app','image',1,2,1,X'1234');
+                CREATE TABLE r_import(flag INTEGER);
+                CREATE TABLE r_pending(id INTEGER PRIMARY KEY,digest BLOB,op TEXT,at INTEGER,star INTEGER,kind TEXT);
+                CREATE TRIGGER r_new AFTER INSERT ON history BEGIN SELECT 1; END;")?;
+        }
+        let key = {
+            let s = Store::open(&path)?;
+            assert!(s.item(42)?.favorite);
+            assert_eq!(
+                s.db.query_row("SELECT count(*) FROM r_pending", [], |r| r
+                    .get::<_, usize>(0))?,
+                0
+            );
+            let key = s.enqueue(&[42])?[0];
+            s.dismiss(&[42], true)?;
+            s.purge()?;
+            key
+        };
+        {
+            let s = Store::open(&path)?;
+            assert_eq!(s.queue()?, [key]);
+            assert!(matches!(s.payload(key)?,Payload::Png(p) if p==[0x12,0x34]));
+            s.set_queue(&[])?;
+            assert_eq!(
+                s.db.query_row("SELECT count(*) FROM content", [], |r| r.get::<_, usize>(0))?,
+                0
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+        Ok(())
+    }
+
     #[test]
     fn live_history() -> Result<()> {
         let db = Store::open(Path::new(":memory:"))?;

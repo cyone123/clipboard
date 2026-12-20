@@ -64,7 +64,7 @@ fn vectors_and_transaction() -> Result<()> {
         1
     );
     assert_eq!(
-        s.db.query_row("SELECT body FROM history", [], |r| r.get::<_, String>(0))?,
+        s.db.query_row("SELECT body FROM content", [], |r| r.get::<_, String>(0))?,
         cases[0]["batch"]["records"][0]["payload"]["text"]
     );
     assert!(replica::missing(&s.db)?.is_empty());
@@ -393,10 +393,10 @@ async fn resume_legacy_png_pin_and_recover_jpeg() -> Result<()> {
             a.capture(Capture::text(format!("second {i}")), "test")?;
         }
         a.db.execute(
-            "INSERT INTO history(digest,title,source,detail,captured,revision,png)
-            VALUES(?,'legacy','test','',1,98,?)",
+            "INSERT INTO content(digest,png) VALUES(?,?)",
             params![hex::decode(&digest)?, png],
         )?;
+        a.db.execute("INSERT INTO history(digest,title,source,detail,captured,revision) VALUES(?,'legacy','test','',1,98)",[hex::decode(&digest)?])?;
         for i in 0..30 {
             a.capture(Capture::text(format!("after {i}")), "test")?;
         }
@@ -455,7 +455,10 @@ async fn invalid_body_never_blocks_later_records() -> Result<()> {
     let id = a.capture(Capture::text(bad.clone()), "test")?;
     a.capture(Capture::text("next".into()), "test")?;
     replica::merge(&a.db, &writer, &[])?;
-    a.db.execute("UPDATE history SET body='broken' WHERE id=?", [id])?;
+    a.db.execute(
+        "UPDATE content SET body='broken' WHERE digest=(SELECT digest FROM history WHERE id=?)",
+        [id],
+    )?;
     let (root, http, _) = server().await?;
     let mut d = client(&a)?;
     d.root = root;
@@ -467,7 +470,10 @@ async fn invalid_body_never_blocks_later_records() -> Result<()> {
     assert!(matches!(&pack.records[1].payload,Payload::Inline{text} if text=="next"));
     assert!(d.get(&blob(&hash(&bad))).await?.is_none());
     assert_eq!(d.repair_v2(&repo).await?, 1);
-    a.db.execute("UPDATE history SET body=? WHERE id=?", params![bad, id])?;
+    a.db.execute(
+        "UPDATE content SET body=? WHERE digest=(SELECT digest FROM history WHERE id=?)",
+        params![bad, id],
+    )?;
     assert_eq!(d.repair_v2(&repo).await?, 0);
     assert!(
         d.matches(&blob(&hash(&bad)), bad.len(), &hash(&bad))

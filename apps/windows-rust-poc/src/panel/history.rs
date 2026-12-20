@@ -84,11 +84,20 @@ impl Panel {
     }
 
     pub(super) fn enqueue(&mut self, ids: Vec<i64>, w: &mut Window, cx: &mut Context<Self>) {
-        for id in &ids {
-            if !self.queue.contains(id) {
-                self.queue.push(*id);
+        let ids = match self
+            .db
+            .enqueue(&ids)
+            .and_then(|keys| Ok((keys, self.db.queue()?)))
+        {
+            Ok((keys, queue)) => {
+                self.queue = queue;
+                keys
             }
-        }
+            Err(e) => {
+                self.status(e.to_string(), cx);
+                return;
+            }
+        };
         self.tab = Filter::Queue;
         self.refresh(true, cx);
         if let Some(i) = self.queue.iter().position(|id| ids.contains(id)) {
@@ -115,7 +124,19 @@ impl Panel {
             self.undo = ids.clone();
         }
         self.selection = Selection::default();
-        self.queue.retain(|id| !ids.contains(id));
+        if self.tab == Filter::Queue {
+            let remaining: Vec<_> = self
+                .queue
+                .iter()
+                .copied()
+                .filter(|id| !ids.contains(id))
+                .collect();
+            if let Err(e) = self.db.set_queue(&remaining) {
+                self.status(e.to_string(), cx);
+                return;
+            }
+            self.queue = remaining;
+        }
         // Commit immediately. Keep just the old list keys for the exit frames.
         // Any intervening search or navigation invalidates this presentation.
         if self.palette.motion && self.tab != Filter::Queue {
@@ -180,6 +201,11 @@ impl Panel {
             (idx + 1).min(self.queue.len() - 1)
         };
         self.queue.swap(idx, to);
+        if let Err(e) = self.db.set_queue(&self.queue) {
+            self.queue.swap(idx, to);
+            self.status(e.to_string(), cx);
+            return;
+        }
         self.refresh(false, cx);
         self.scroll.scroll_to_reveal_item(to);
         self.inserted = vec![self.queue[to]];

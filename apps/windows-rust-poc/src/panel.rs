@@ -133,6 +133,7 @@ impl Panel {
         })
         .detach();
         let release = db.enabled("release").unwrap_or(false);
+        let queue = db.queue().unwrap_or_default();
         let mut this = Self {
             db,
             tx,
@@ -160,7 +161,7 @@ impl Panel {
             popup: None,
             menu_at: Point::default(),
             selection: Selection::default(),
-            queue: vec![],
+            queue,
             undo: vec![],
             pending: vec![],
             palette,
@@ -248,7 +249,6 @@ impl Panel {
         self.close(w, cx);
     }
     pub fn synced(&mut self, cx: &mut Context<Self>) {
-        self.queue.retain(|id| self.db.item(*id).is_ok());
         let selected = std::mem::take(&mut self.selection.ids);
         let multi = self.selection.multi;
         self.refresh(false, cx);

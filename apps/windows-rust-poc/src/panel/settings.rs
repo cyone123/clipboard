@@ -332,6 +332,10 @@ impl Panel {
                             .flex_1()
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 if clear {
+                                    if let Err(e) = this.db.set_queue(&[]) {
+                                        this.status(e.to_string(), cx);
+                                        return;
+                                    }
                                     this.queue.clear();
                                     this.refresh(true, cx);
                                 } else {

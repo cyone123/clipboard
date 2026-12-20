@@ -109,7 +109,7 @@ impl Dav<'_> {
         }
         let key = hex::decode(c.digest())?;
         let Some(data)=self.db.query_row(
-            "SELECT coalesce(o.data,CAST(h.body AS BLOB),h.png) FROM history h LEFT JOIN r_original o USING(digest)
+            "SELECT coalesce(o.data,CAST(c.body AS BLOB),c.png) FROM history h JOIN content c USING(digest) LEFT JOIN r_original o USING(digest)
              WHERE h.digest=? AND h.removed=0",
             [&key],|r|r.get::<_,Vec<u8>>(0)).optional()? else{return Ok(None)};
         if matches_event(c, &data) {
@@ -226,8 +226,8 @@ impl Dav<'_> {
                     break;
                 }
                 // A deletion during upload must not make the frozen batch unrecoverable.
-                let n=tx.execute("INSERT OR IGNORE INTO dav2_pin SELECT ?1,?2,?3,coalesce(o.data,CAST(h.body AS BLOB),h.png)
-                    FROM history h LEFT JOIN r_original o USING(digest) WHERE h.digest=?4 AND removed=0",
+                let n=tx.execute("INSERT OR IGNORE INTO dav2_pin SELECT ?1,?2,?3,coalesce(o.data,CAST(c.body AS BLOB),c.png)
+                    FROM history h JOIN content c USING(digest) LEFT JOIN r_original o USING(digest) WHERE h.digest=?4 AND removed=0",
                     params![repo,writer,c.digest(),hex::decode(c.digest())?])?;
                 if n > 0 {
                     pinned += c.byte_size

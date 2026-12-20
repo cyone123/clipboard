@@ -11,8 +11,11 @@ fn node(port: u16) -> Result<Shared> {
 }
 fn copy(n: &Shared, text: &str) -> Result<()> {
     let mut state = n.borrow_mut();
-    state.db.execute("INSERT INTO history(digest,title,source,detail,captured,revision,body) VALUES(?,?,'test','',unixepoch(),1,?)",
-        params![hex::decode(hash(text))?,text,text])?;
+    state.db.execute(
+        "INSERT INTO content(digest,body) VALUES(?,?)",
+        params![hex::decode(hash(text))?, text],
+    )?;
+    state.db.execute("INSERT INTO history(digest,title,source,detail,captured,revision) VALUES(?,?,'test','',unixepoch(),1)",params![hex::decode(hash(text))?,text])?;
     state.merge(&[])
 }
 #[test]

@@ -133,7 +133,7 @@ fn drain(db: &Connection, origin: &str) -> Result<Option<Change>> {
         let (mut w, mut h) = (0, 0);
         let mut mime = None;
         if upsert {
-            let Some(data)=db.query_row("SELECT coalesce(o.data,CAST(body AS BLOB),png) FROM history LEFT JOIN r_original o USING(digest) WHERE digest=? AND removed=0",[&digest],|r|r.get::<_,Vec<u8>>(0)).optional()? else{continue};
+            let Some(data)=db.query_row("SELECT coalesce(o.data,CAST(body AS BLOB),png) FROM history JOIN content USING(digest) LEFT JOIN r_original o USING(digest) WHERE digest=? AND removed=0",[&digest],|r|r.get::<_,Vec<u8>>(0)).optional()? else{continue};
             size = data.len();
             if ty == "image" {
                 if size > MAX_IMAGE {
@@ -271,15 +271,15 @@ pub fn read(db: &Connection, digest: &str, offset: u64, count: usize) -> Result<
     ensure!(valid(digest, 64) && (1..=CHUNK).contains(&count));
     // Do not copy an entire PNG into SQLite scratch space for each 256 KiB request.
     let Some((row,column,original))=db.query_row(
-        "SELECT h.id, iif(h.body IS NULL,'png','body'), o.rowid
-         FROM history h LEFT JOIN r_original o USING(digest)
+        "SELECT c.rowid, iif(c.body IS NULL,'png','body'), o.rowid
+         FROM history h JOIN content c USING(digest) LEFT JOIN r_original o USING(digest)
          WHERE digest=?1 AND removed=0 AND EXISTS(
            SELECT 1 FROM r_life WHERE content IN ('text:'||?2,'image:'||?2) AND dead=0 AND asset IS NOT NULL)",
         params![hex::decode(digest)?,digest],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<i64>>(2)?))).optional()? else{return Ok(None)};
     let blob = if let Some(original) = original {
         db.blob_open("main", "r_original", "data", original, true)?
     } else {
-        db.blob_open("main", "history", &column, row, true)?
+        db.blob_open("main", "content", &column, row, true)?
     };
     let start = offset as usize;
     if start >= blob.len() {
@@ -439,10 +439,14 @@ fn install(
     }
     let (_, star, at) = projection(tx, &c.content_id)?.context("deleted")?;
     tx.execute("INSERT INTO r_import VALUES(1)", [])?;
-    tx.execute("INSERT INTO history(digest,title,source,detail,captured,millis,revision,favorite,body,thumb,png)
-        VALUES(?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?,?)
+    tx.execute(
+        "INSERT OR IGNORE INTO content(digest,body,thumb,png) VALUES(?,?,?,?)",
+        params![key, body, thumb, png],
+    )?;
+    tx.execute("INSERT INTO history(digest,title,source,detail,captured,millis,revision,favorite)
+        VALUES(?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM history),?)
         ON CONFLICT(digest) DO UPDATE SET removed=0,favorite=excluded.favorite,captured=excluded.captured,millis=excluded.millis,revision=excluded.revision WHERE removed=1",
-        params![key,title,source,detail,at/1000,at%1000,star,body,thumb,png])?;
+        params![key,title,source,detail,at/1000,at%1000,star])?;
     tx.execute("DELETE FROM r_import", [])?;
     tx.execute("DELETE FROM r_missing WHERE hash=?", [digest])?;
     Ok(())

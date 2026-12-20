@@ -137,7 +137,7 @@ async fn interop() -> Result<()> {
     assert!(replica::id(&a.db, &hash("Android cloud 跨语言\r\n"))?.is_some());
     assert!(
         a.db.query_row(
-            "SELECT count(*) FROM history WHERE png IS NOT NULL",
+            "SELECT count(*) FROM history JOIN content USING(digest) WHERE png IS NOT NULL",
             [],
             |r| r.get::<_, usize>(0)
         )? >= 3
@@ -233,7 +233,7 @@ async fn interop() -> Result<()> {
     assert!(replica::id(&c.db, &hash("late v1 copy"))?.is_some());
     assert!(
         c.db.query_row(
-            "SELECT count(*) FROM history WHERE png IS NOT NULL",
+            "SELECT count(*) FROM history JOIN content USING(digest) WHERE png IS NOT NULL",
             [],
             |r| r.get::<_, usize>(0)
         )? >= 3

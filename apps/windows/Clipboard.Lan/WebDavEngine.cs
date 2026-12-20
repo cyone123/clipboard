@@ -74,8 +74,9 @@ public sealed class WebDavEngine(IDavStore store, WebDavTransport transport, str
             batch.Validate(); Protocol.Require(batch.RepositoryId==repo && batch.WriterId==writer && batch.Seq==published+1 && local.Seq>=published && local.Seq<=batch.Seq);
             Progress?.Invoke($"正在发布历史 · 批次 {batch.Seq}");
             await transport.Publish(batch.Path,Protocol.Utf8(string.IsNullOrEmpty(frozen)?Protocol.Encode(batch):frozen),false,token);
-            local=new(1,repo,writer,batch.Seq);
-            await transport.Publish($"streams/{writer}/head.json",Protocol.Utf8(Protocol.Encode(local)),true,token);
+            var next=new DavHead(1,repo,writer,batch.Seq);
+            await transport.Publish($"streams/{writer}/head.json",Protocol.Utf8(Protocol.Encode(next)),true,token,Protocol.Utf8(Protocol.Encode(local)));
+            local=next;
             token.ThrowIfCancellationRequested(); published=batch.Seq;
             Set(("position",Protocol.Number(end)),("published",Protocol.Number(published)),("pending",""),("pending-end",""));
         }

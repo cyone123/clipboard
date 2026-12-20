@@ -70,7 +70,7 @@ public sealed class WebDavTransport : IDisposable
     public async Task InitializeRoot(CancellationToken token)
     {
         Protocol.Require(Endpoint.IsBaseOf(Root) && Endpoint.Authority == Root.Authority && Endpoint.Scheme == Root.Scheme);
-        await InspectDirectory(Endpoint, token);
+        await InspectResource(Endpoint, token);
         var current = Endpoint;
         foreach (var segment in Endpoint.MakeRelativeUri(Root).ToString().Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -78,16 +78,16 @@ public sealed class WebDavTransport : IDisposable
             await EnsureDirectory(current, token);
         }
     }
-    private Task<byte[]?> InspectDirectory(Uri uri, CancellationToken token) =>
+    private Task<byte[]?> InspectResource(Uri uri, CancellationToken token) =>
         Send("PROPFIND", uri, null, new() { ["Depth"] = "0" }, 1048576, token);
     private async Task EnsureDirectory(Uri uri, CancellationToken token)
     {
-        try { await InspectDirectory(uri, token); }
+        try { await InspectResource(uri, token); }
         catch (DavException e) when (e.Status == 404)
         {
             try { await Send("MKCOL", uri, null, null, 262144, token); }
             // Another device may have created the directory after PROPFIND.
-            catch (DavException conflict) when (conflict.Status == 405) { await InspectDirectory(uri, token); }
+            catch (DavException conflict) when (conflict.Status == 405) { await InspectResource(uri, token); }
         }
     }
     public async Task Ensure(string directory, CancellationToken token)
@@ -101,7 +101,7 @@ public sealed class WebDavTransport : IDisposable
             collections.Add(path);
         }
     }
-    public async Task Publish(string path, byte[] bytes, bool replace, CancellationToken token)
+    public async Task Publish(string path, byte[] bytes, bool replace, CancellationToken token, byte[]? previous = null)
     {
         var existing = replace ? null : await Request("GET", path, limit: bytes.Length + 1, token: token);
         if (existing is not null) { Protocol.Require(existing.AsSpan().SequenceEqual(bytes)); return; }
@@ -112,11 +112,31 @@ public sealed class WebDavTransport : IDisposable
             await Request("PUT", temp, bytes, token: token);
             var check = await Request("GET", temp, limit: bytes.Length + 1, token: token); Protocol.Require(check is not null && check.AsSpan().SequenceEqual(bytes));
             try { await Request("MOVE", temp, headers: new() { ["Destination"] = Resolve(path).AbsoluteUri, ["Overwrite"] = replace ? "T" : "F" }, token: token); }
+            catch (DavException e) when (replace && e.Status == 409 && previous is not null)
+            {
+                await ReplaceExisting(path, previous, bytes, token);
+            }
             catch (DavException e) when (!replace && e.Status is 412 or 409)
             { check = await Request("GET", path, limit: bytes.Length + 1, token: token); Protocol.Require(check is not null && check.AsSpan().SequenceEqual(bytes)); }
             check = await Request("GET", path, limit: bytes.Length + 1, token: token); Protocol.Require(check is not null && check.AsSpan().SequenceEqual(bytes));
         }
         finally { if (!token.IsCancellationRequested) try { await Request("DELETE", temp, token: token); } catch (DavException e) when (e.Status == 404) { } }
+    }
+    // Jianguoyun rejects MOVE over an existing file and exposes the entity tag only via PROPFIND.
+    private async Task ReplaceExisting(string path, byte[] previous, byte[] bytes, CancellationToken token)
+    {
+        var body = await InspectResource(Resolve(path), token);
+        using var reader = XmlReader.Create(new MemoryStream(body!), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        var doc = XDocument.Load(reader);
+        XNamespace dav = "DAV:";
+        var tag = doc.Descendants(dav + "getetag").FirstOrDefault()?.Value.Trim();
+        var current = await Request("GET", path, limit: Math.Max(previous.Length, bytes.Length), token: token);
+        if (current is not null && current.AsSpan().SequenceEqual(bytes)) return;
+        Protocol.Require(current is not null && current.AsSpan().SequenceEqual(previous));
+        // Preserve the provider's unquoted tag. Never allow a wildcard or a list of tags.
+        if (string.IsNullOrEmpty(tag) || tag.IndexOfAny(['*', ',', '\r', '\n']) >= 0 || tag.StartsWith("W/"))
+            throw new DavException(409, method: "MOVE");
+        await Request("PUT", path, bytes, new() { ["If-Match"] = tag }, token: token);
     }
     public async Task<string[]> Writers(CancellationToken token)
     {
@@ -139,8 +159,10 @@ public sealed class WebDavTransport : IDisposable
     public async Task Probe(CancellationToken token)
     {
         await InitializeRoot(token); await Ensure(".probe", token); var path = ".probe/" + Protocol.Id();
-        await Publish(path, Protocol.Utf8("Clip WebDAV probe"), false, token);
-        await Request("DELETE", path, token: token);
+        var initial = Protocol.Utf8("Clip WebDAV probe");
+        await Publish(path, initial, false, token);
+        try { await Publish(path, Protocol.Utf8("Clip WebDAV updated probe"), true, token, initial); }
+        finally { if (!token.IsCancellationRequested) await Request("DELETE", path, token: token); }
     }
     public void Dispose() => http.Dispose();
 }

@@ -18,7 +18,7 @@ internal static class WebDavChecks
     }
     public static async Task Run(Action<bool,string> check)
     {
-        await using var server=new DavTestServer { RejectEndpointCreation=true }; await server.Start();
+        await using var server=new DavTestServer { RejectEndpointCreation=true, RejectMoveOverwrite=true }; await server.Start();
         var root=Path.Combine(Path.GetTempPath(),"ClipDavWindows",Protocol.Id());
         var a=new HistoryRepository(Path.Combine(root,"a")); var b=new HistoryRepository(Path.Combine(root,"b"));
         var sa=new HistoryService(new Clipboard(),a,new ImageStore(Path.Combine(root,"a")),disableCapture:true);

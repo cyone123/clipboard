@@ -20,6 +20,8 @@ internal sealed class DavTestServer : IAsyncDisposable
     public List<string> Listings { get; } = [];
     public string? FailMethod; public int FailStatus = 503;
     public bool RangeEnabled = true;
+    public bool RejectMoveOverwrite { get; set; }
+    public bool RejectNextMatch { get; set; }
     public bool RejectEndpointCreation { get; init; }
     public string? ListingOverride;
     public string? RedirectTarget;
@@ -53,7 +55,10 @@ internal sealed class DavTestServer : IAsyncDisposable
             switch(method)
             {
                 case "MKCOL": if(exists) c.Response.StatusCode=405; else if(!files.ContainsKey(path[..path.LastIndexOf('/')].Length==0?"/":path[..path.LastIndexOf('/')])) c.Response.StatusCode=409; else { files[path]=null; c.Response.StatusCode=201; } break;
-                case "PUT": files[path]=input.ToArray(); c.Response.StatusCode=201; break;
+                case "PUT":
+                    if(RejectMoveOverwrite && exists && (RejectNextMatch || c.Request.Headers.IfMatch != Protocol.Hash(data!)))
+                    { RejectNextMatch=false; c.Response.StatusCode=412; break; }
+                    files[path]=input.ToArray(); c.Response.StatusCode=201; break;
                 case "GET":
                     if(!exists || data is null) { c.Response.StatusCode=404; break; }
                     output=data;
@@ -63,6 +68,7 @@ internal sealed class DavTestServer : IAsyncDisposable
                 case "MOVE":
                     var destination=new Uri(c.Request.Headers["Destination"].ToString()).AbsolutePath;
                     if(!exists) c.Response.StatusCode=404; else if(c.Request.Headers["Overwrite"]=="F" && files.ContainsKey(destination)) c.Response.StatusCode=412;
+                    else if(RejectMoveOverwrite && files.ContainsKey(destination)) c.Response.StatusCode=409;
                     else { files[destination]=data; files.Remove(path); c.Response.StatusCode=201; } break;
                 case "PROPFIND":
                     if(c.Request.Headers["Depth"]!="0") Listings.Add(path);
@@ -70,7 +76,7 @@ internal sealed class DavTestServer : IAsyncDisposable
                     if(ListingOverride is not null) { output=System.Text.Encoding.UTF8.GetBytes(ListingOverride);c.Response.StatusCode=207;break; }
                     XNamespace dav="DAV:";
                     var paths=new[] {path}.Concat(c.Request.Headers["Depth"]=="1" ? files.Keys.Where(p=>p.StartsWith(path+"/") && !p[(path.Length+1)..].Contains('/')).ToArray() : []);
-                    var xml=new XElement(dav+"multistatus",paths.Select(p=>new XElement(dav+"response",new XElement(dav+"href",p+(files[p] is null?"/":"")),new XElement(dav+"propstat",new XElement(dav+"prop",new XElement(dav+"resourcetype",files[p] is null?new XElement(dav+"collection"):null)),new XElement(dav+"status","HTTP/1.1 200 OK")))));
+                    var xml=new XElement(dav+"multistatus",paths.Select(p=>new XElement(dav+"response",new XElement(dav+"href",p+(files[p] is null?"/":"")),new XElement(dav+"propstat",new XElement(dav+"prop", files[p] is byte[] bytes ? new XElement(dav+"getetag",Protocol.Hash(bytes)) : null,new XElement(dav+"resourcetype",files[p] is null?new XElement(dav+"collection"):null)),new XElement(dav+"status","HTTP/1.1 200 OK")))));
                     output=System.Text.Encoding.UTF8.GetBytes(xml.ToString()); c.Response.StatusCode=207; break;
                 default: c.Response.StatusCode=405; break;
             }

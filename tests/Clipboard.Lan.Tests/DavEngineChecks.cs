@@ -12,6 +12,19 @@ internal static class DavEngineChecks
         check(a.Changes([]).Count==2 && b.Changes([]).Count==2 && c.Changes([]).Count==2,"WebDAV three isolated clients converge without regenerated origin events");
         foreach(var asset in a.Changes([])) check(c.ReadPayload(asset.PayloadHash!,0,262144)?.Length==asset.ByteSize,"WebDAV original text payload arrives by validated hash");
         var content=a.Changes([]).First().ContentId; a.Property(content,true); b.Property(content,false); await ea.Run(); await eb.Run(); await ea.Run();
+        server.RejectMoveOverwrite=true;
+        var before=a.DavGet("cloud","published");
+        a.Copy("conditional head update");
+        server.RejectNextMatch=true;
+        try { await ea.Run(); throw new Exception("expected stale tag rejection"); }
+        catch(DavException e) {
+            check(e.Status==412 && e.Method=="PUT" && a.DavGet("cloud","published")==before && !string.IsNullOrEmpty(a.DavGet("cloud","pending")),
+                "WebDAV stale tag preserves the frozen batch and published cursor");
+        }
+        await ea.Run(); await eb.Run();
+        check(a.DavGet("cloud","pending")=="" && b.Changes([]).Count==a.Changes([]).Count,
+            "WebDAV retries a MOVE 409 with conditional head PUT and resumes replication");
+        server.RejectMoveOverwrite=false;
         a.Property(content,null); await ea.Run(); await eb.Run();
         var count=b.Changes([]).Count; await eb.Run(); check(b.Changes([]).Count==count,"WebDAV repeated journal replay is idempotent");
         a.Copy("cloud A\r\n"); await ea.Run(); await eb.Run(); check(a.Changes([]).Any(e=>e.Kind=="delete") && b.Changes([]).Count==a.Changes([]).Count,"WebDAV delete and explicit recopy preserve separate lifecycle events");

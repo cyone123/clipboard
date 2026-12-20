@@ -21,13 +21,14 @@ public sealed record DavBatch([property:System.Text.Json.Serialization.JsonRequi
 }
 public sealed record DavLibrary([property:System.Text.Json.Serialization.JsonRequired] int ProtocolVersion, [property:System.Text.Json.Serialization.JsonRequired] string RepositoryId);
 public sealed record DavHead([property:System.Text.Json.Serialization.JsonRequired] int ProtocolVersion, [property:System.Text.Json.Serialization.JsonRequired] string RepositoryId, [property:System.Text.Json.Serialization.JsonRequired] string WriterId, [property:System.Text.Json.Serialization.JsonRequired] long Seq);
-public sealed class DavException(int status, TimeSpan? retry = null) : IOException($"WebDAV HTTP {status}")
-{ public int Status { get; } = status; public TimeSpan? Retry { get; } = retry; }
+public sealed class DavException(int status, TimeSpan? retry = null, string? method = null) : IOException($"WebDAV HTTP {status}")
+{ public string? Method { get; } = method; public int Status { get; } = status; public TimeSpan? Retry { get; } = retry; }
 
 public sealed class WebDavTransport : IDisposable
 {
     private readonly HttpClient http;
     public Uri Root { get; }
+    public Uri Endpoint { get; set; }
     public Func<CancellationToken, Task>? BeforeRequest { get; set; }
     public Func<Func<Task<byte[]?>>,CancellationToken,Task<byte[]?>>? Policy { get; set; }
     public int LastStatus { get; private set; }
@@ -35,6 +36,7 @@ public sealed class WebDavTransport : IDisposable
     public WebDavTransport(string root, string user, string password, HttpMessageHandler? handler = null)
     {
         Root = new Uri(root.TrimEnd('/') + "/");
+        Endpoint = Root;
         Protocol.Require(Root.Scheme == "https" && Root.UserInfo == "" && Root.Query == "" && Root.Fragment == "");
         http = new(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + password)));
@@ -57,7 +59,7 @@ public sealed class WebDavTransport : IDisposable
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         LastStatus=(int)response.StatusCode; LastRange=response.Content.Headers.ContentRange?.ToString();
         if (response.StatusCode == HttpStatusCode.NotFound && method == "GET") return null;
-        if (!response.IsSuccessStatusCode) throw new DavException((int)response.StatusCode, response.Headers.RetryAfter?.Delta ?? (response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow));
+        if (!response.IsSuccessStatusCode) throw new DavException((int)response.StatusCode, response.Headers.RetryAfter?.Delta ?? (response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow), method);
         if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("WebDAV response too large");
         using var output = new MemoryStream(); await using var stream = await response.Content.ReadAsStreamAsync(token);
         var buffer = new byte[65536]; int read;
@@ -67,12 +69,25 @@ public sealed class WebDavTransport : IDisposable
     private readonly HashSet<string> collections = [];
     public async Task InitializeRoot(CancellationToken token)
     {
-        var path = Root.GetLeftPart(UriPartial.Authority) + "/";
-        foreach (var segment in Root.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        Protocol.Require(Endpoint.IsBaseOf(Root) && Endpoint.Authority == Root.Authority && Endpoint.Scheme == Root.Scheme);
+        await InspectDirectory(Endpoint, token);
+        var current = Endpoint;
+        foreach (var segment in Endpoint.MakeRelativeUri(Root).ToString().Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
-            path += segment + "/";
-            try { await Send("MKCOL", new Uri(path), null, null, 262144, token); }
-            catch (DavException e) when (e.Status == 405) { await Send("PROPFIND", new Uri(path), null, new() { ["Depth"] = "0" }, 1048576, token); }
+            current = new Uri(current, segment + "/");
+            await EnsureDirectory(current, token);
+        }
+    }
+    private Task<byte[]?> InspectDirectory(Uri uri, CancellationToken token) =>
+        Send("PROPFIND", uri, null, new() { ["Depth"] = "0" }, 1048576, token);
+    private async Task EnsureDirectory(Uri uri, CancellationToken token)
+    {
+        try { await InspectDirectory(uri, token); }
+        catch (DavException e) when (e.Status == 404)
+        {
+            try { await Send("MKCOL", uri, null, null, 262144, token); }
+            // Another device may have created the directory after PROPFIND.
+            catch (DavException conflict) when (conflict.Status == 405) { await InspectDirectory(uri, token); }
         }
     }
     public async Task Ensure(string directory, CancellationToken token)
@@ -82,8 +97,7 @@ public sealed class WebDavTransport : IDisposable
         {
             path += part + "/";
             if (collections.Contains(path)) continue;
-            try { await Request("MKCOL", path, token: token); }
-            catch (DavException e) when (e.Status == 405) { await Request("PROPFIND", path, headers: new() { ["Depth"] = "0" }, limit: 1048576, token: token); }
+            await EnsureDirectory(Resolve(path), token);
             collections.Add(path);
         }
     }
@@ -125,8 +139,8 @@ public sealed class WebDavTransport : IDisposable
     public async Task Probe(CancellationToken token)
     {
         await InitializeRoot(token); await Ensure(".probe", token); var path = ".probe/" + Protocol.Id();
-        try { await Publish(path, Protocol.Utf8("Clip WebDAV probe"), false, token); }
-        finally { if (!token.IsCancellationRequested) await Request("DELETE", path, token: token); }
+        await Publish(path, Protocol.Utf8("Clip WebDAV probe"), false, token);
+        await Request("DELETE", path, token: token);
     }
     public void Dispose() => http.Dispose();
 }

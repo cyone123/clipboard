@@ -18,7 +18,7 @@ internal static class WebDavChecks
     }
     public static async Task Run(Action<bool,string> check)
     {
-        await using var server=new DavTestServer(); await server.Start();
+        await using var server=new DavTestServer { RejectEndpointCreation=true }; await server.Start();
         var root=Path.Combine(Path.GetTempPath(),"ClipDavWindows",Protocol.Id());
         var a=new HistoryRepository(Path.Combine(root,"a")); var b=new HistoryRepository(Path.Combine(root,"b"));
         var sa=new HistoryService(new Clipboard(),a,new ImageStore(Path.Combine(root,"a")),disableCapture:true);
@@ -32,6 +32,17 @@ internal static class WebDavChecks
         var before=server.Requests.Count;
         await da.Configure(server.Root,"windows","test","secret"); await db.Configure(server.Root,"windows","test","secret");
         check(server.Requests.Count==before,"Windows saved WebDAV configuration is manual by default");
+        var endpoint=new Uri(new Uri(server.Root),"/dav").AbsoluteUri;
+        await da.Probe(endpoint,"clipboard/v1/windows","test","wrong");
+        check(da.Status.Contains("PROPFIND HTTP 401") && a.DavGet(da.Profile,"blocked")=="false","Windows incorrect test password leaves saved profile enabled");
+        server.FailMethod="MKCOL"; server.FailStatus=403;
+        await da.Probe(endpoint,"clipboard/v1/windows","test","");
+        check(da.Status.Contains("MKCOL HTTP 403") && da.Status.Contains("创建目录"),"Windows reports directory permission failure separately");
+        a.DavWrite(da.Profile,new(){["blocked"]="true"});
+        await da.Probe(endpoint,"clipboard/v1/windows","test","");
+        check(da.Status.Contains("连接测试通过") && a.DavGet(da.Profile,"blocked")=="false","Windows successful stored credential probe resumes sync");
+        check(server.Requests.Take(4).SequenceEqual(new[]{"PROPFIND /dav","PROPFIND /dav/clipboard","PROPFIND /dav/clipboard/v1","PROPFIND /dav/clipboard/v1/windows"}) &&
+              !server.Requests.Contains("MKCOL /dav") && server.Requests.Contains("MKCOL /dav/clipboard/v1/windows"),"Windows only creates missing folders below the service endpoint");
         var text=a.UpsertText("Windows WebDAV",null); a.SetFavorite([text.Id],true);
         await da.Sync(); await db.Sync(); check(b.Search().Single().Text==text.Text && b.Search().Single().Favorite,"Windows actual repositories materialize cloud text and favorite");
         foreach(var name in new[]{"transparent.png","rotated.jpg","static.webp"}) {

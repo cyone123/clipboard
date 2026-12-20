@@ -36,9 +36,10 @@ internal sealed partial class WebDavManager : IAsyncDisposable
         lan.SelectLanRequested=()=>Coordinator.Select(SyncChannel.Lan); lan.SelectOffRequested=()=>Coordinator.Select(SyncChannel.Off);
         Schedule();
     }
+    private static Uri ServiceEndpoint(string endpoint) => new(endpoint.Trim().TrimEnd('/')+"/");
     internal static string ComposeRoot(string endpoint,string directory)
     {
-        var uri=new Uri(endpoint.Trim().TrimEnd('/')+"/");
+        var uri=ServiceEndpoint(endpoint);
         if(uri.Scheme!="https" || uri.UserInfo!="" || uri.Query!="" || uri.Fragment!="") throw new InvalidDataException("HTTPS required");
         var parts=directory.Trim('/').Split('/'); if(parts.Any(p=>string.IsNullOrWhiteSpace(p) || p is "." or ".." || p.Contains('\\'))) throw new InvalidDataException();
         return new Uri(uri,string.Join('/',parts.Select(Uri.EscapeDataString))+"/").AbsoluteUri;
@@ -67,20 +68,36 @@ internal sealed partial class WebDavManager : IAsyncDisposable
     {
         if(remote is not null) return remote.CallAsync<bool>("dav.probe",new DavConfiguration(endpoint,directory,user,password));
         var root=ComposeRoot(endpoint,directory); var credentials=Credentials(root,user,password);
-        return StartJob(async token=> { using var transport=Transport(root,credentials.User,credentials.Password); await transport.Probe(token); Status="连接测试通过 · 尚未同步历史"; },false);
+        var profile=Protocol.Hash(Protocol.Utf8(root+"\n"+user));
+        return StartJob(async token=> {
+            using var transport=Transport(endpoint,root,credentials.User,credentials.Password,probe:true);
+            await transport.Probe(token);
+            if(profile==Profile && secrets.Load(profile)==credentials)
+                service.Repository.DavWrite(profile,new(){["blocked"]="false"});
+            Status="连接测试通过 · 尚未同步历史";
+        },probe:true);
     }
-    private WebDavTransport Transport(string root,string user,string password)
+    private WebDavTransport Transport(string endpoint,string root,string user,string password,bool probe=false)
     {
         var profile=Protocol.Hash(Protocol.Utf8(root+"\n"+user));
-        var policy=new DavRequestGate(k=>service.Repository.DavGet(profile,k),values=>service.Repository.DavWrite(profile,values),new Uri(root).Host.Equals("dav.jianguoyun.com",StringComparison.OrdinalIgnoreCase));
-        var transport=factory(root,user,password); transport.BeforeRequest=_=> { policy.Before(); return Task.CompletedTask; }; transport.Policy=policy.Execute; return transport;
+        void Write(Dictionary<string,string> values)
+        {
+            if(probe) values.Remove("blocked");
+            if(values.Count>0) service.Repository.DavWrite(profile,values);
+        }
+        var policy=new DavRequestGate(k=>service.Repository.DavGet(profile,k),Write,new Uri(root).Host.Equals("dav.jianguoyun.com",StringComparison.OrdinalIgnoreCase));
+        var result=factory(root,user,password);
+        result.Endpoint=ServiceEndpoint(endpoint);
+        result.BeforeRequest=_=> { policy.Before(); return Task.CompletedTask; };
+        result.Policy=policy.Execute;
+        return result;
     }
     internal Task Sync(bool manual=true) => remote is not null ? remote.CallAsync<bool>("dav.sync",manual) : StartJob(async token=> {
         if(Coordinator.Channel!=SyncChannel.WebDav || Profile=="") throw new InvalidOperationException("请先保存WebDAV配置");
         var profile=Profile;
         if(!manual && service.Repository.DavGet(profile,"blocked")=="true") return;
         var credentials=secrets.Load(profile)??throw new InvalidOperationException("请重新输入应用密码");
-        using var transport=Transport(Root,credentials.User,credentials.Password);
+        using var transport=Transport(Endpoint,Root,credentials.User,credentials.Password);
         var engine=new WebDavEngine(service.Repository,transport,profile,lan.Identity.Hello.DeviceId) {
             ImageLimit=Math.Min(25L*1024*1024,service.Settings.SingleImageMiB*1024L*1024),
             DownloadDirectory=Path.Combine(HistoryRepository.DataDirectory,"dav-downloads",profile),InstallImage=service.InstallLanAsync,
@@ -89,8 +106,8 @@ internal sealed partial class WebDavManager : IAsyncDisposable
         await engine.Run(token); await service.MutateAsync(_=> { });
         service.Repository.DavWrite(profile,new(){["blocked"]="false"});
         Status=engine.Missing==0?"同步完成 · 历史已交换":$"历史已交换 · {engine.Missing} 份正文未完成，可重试";
-    },manual);
-    private Task StartJob(Func<CancellationToken,Task> operation,bool manual)
+    });
+    private Task StartJob(Func<CancellationToken,Task> operation,bool probe=false)
     {
         lock(gate) {
             if(suspended) return Task.CompletedTask;
@@ -101,8 +118,19 @@ internal sealed partial class WebDavManager : IAsyncDisposable
                 catch(OperationCanceledException) { Status="同步已取消 · 已完成进度保留"; }
                 catch(InvalidOperationException e) { Status=e.Message; }
                 catch(DavPausedException e) { Status="限流等待至 "+DateTimeOffset.FromUnixTimeMilliseconds(e.Until).ToLocalTime().ToString("HH:mm"); }
-                catch(DavException e) { if(Profile!="" && e.Status is >=400 and <500)service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status=e.Status is 401 or 403?"凭证或权限无效，请修正后重新保存":"WebDAV服务拒绝请求，请检查地址与方法支持"; }
-                catch(Exception e) when(e is InvalidDataException or System.Text.Json.JsonException) { if(Profile!="")service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status="同步库或内容校验失败，请检查远端目录；未清理本地历史"; }
+                catch(DavException e)
+                {
+                    if(!probe && Profile!="" && e.Status is >=400 and <500) service.Repository.DavWrite(Profile,new(){["blocked"]="true"});
+                    var reason=e.Status switch {
+                        401 => "认证失败，请检查用户名和应用密码",
+                        403 when e.Method=="MKCOL" => "服务器拒绝创建目录，请检查目录写入权限",
+                        403 => "服务器拒绝访问，请检查目录权限",
+                        404 when e.Method=="PROPFIND" => "找不到目录，请检查 WebDAV 服务地址",
+                        _ => "服务器拒绝请求，请检查地址与方法支持"
+                    };
+                    Status=$"{reason}（{e.Method} HTTP {e.Status}）";
+                }
+                catch(Exception e) when(e is InvalidDataException or System.Text.Json.JsonException) { if(!probe && Profile!="")service.Repository.DavWrite(Profile,new(){["blocked"]="true"}); Status="同步库或内容校验失败，请检查远端目录；未清理本地历史"; }
                 catch(Exception) { Status="同步未完成，请检查配置、网络或存储空间后重试"; }
                 finally { Changed?.Invoke(); }
             }); return run;

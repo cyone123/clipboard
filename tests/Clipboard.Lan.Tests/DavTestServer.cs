@@ -11,12 +11,16 @@ using System.Xml.Linq;
 internal sealed class DavTestServer : IAsyncDisposable
 {
     private readonly WebApplication app;
-    private readonly Dictionary<string, byte[]?> files = new() { ["/"] = null };
+    private readonly Dictionary<string, byte[]?> files = new() {
+        ["/"] = null, ["/dav"] = null, ["/dav/clipboard"] = null, ["/dav/clipboard/v1"] = null
+    };
     public X509Certificate2 Certificate { get; }
     public string Root => app.Urls.Single() + "/dav/clipboard/v1/";
     public List<string> Requests { get; } = [];
+    public List<string> Listings { get; } = [];
     public string? FailMethod; public int FailStatus = 503;
     public bool RangeEnabled = true;
+    public bool RejectEndpointCreation { get; init; }
     public string? ListingOverride;
     public string? RedirectTarget;
     public DavTestServer()
@@ -43,6 +47,7 @@ internal sealed class DavTestServer : IAsyncDisposable
         lock(files)
         {
             Requests.Add(method+" "+path);
+            if(RejectEndpointCreation && method=="MKCOL" && path=="/dav") { c.Response.StatusCode=403; return; }
             if(FailMethod==method) { FailMethod=null; c.Response.StatusCode=FailStatus; if(RedirectTarget is not null)c.Response.Headers.Location=RedirectTarget; return; }
             var exists=files.TryGetValue(path,out var data);
             switch(method)
@@ -60,6 +65,7 @@ internal sealed class DavTestServer : IAsyncDisposable
                     if(!exists) c.Response.StatusCode=404; else if(c.Request.Headers["Overwrite"]=="F" && files.ContainsKey(destination)) c.Response.StatusCode=412;
                     else { files[destination]=data; files.Remove(path); c.Response.StatusCode=201; } break;
                 case "PROPFIND":
+                    if(c.Request.Headers["Depth"]!="0") Listings.Add(path);
                     if(!exists) { c.Response.StatusCode=404; break; }
                     if(ListingOverride is not null) { output=System.Text.Encoding.UTF8.GetBytes(ListingOverride);c.Response.StatusCode=207;break; }
                     XNamespace dav="DAV:";

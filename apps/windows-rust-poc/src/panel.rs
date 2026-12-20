@@ -3,6 +3,7 @@ mod dav;
 mod history;
 mod lan;
 mod settings;
+mod storage;
 use crate::{
     Command,
     appearance::{Material, Options, Palette},
@@ -69,6 +70,7 @@ pub struct Panel {
     confirm_lan: Option<String>,
     pub cloud: crate::dav::View,
     pub network: crate::lan::View,
+    storage: Option<storage::Editor>,
     settings: bool,
     release: bool,
     expanded: bool,
@@ -155,6 +157,7 @@ impl Panel {
             lan_fields: None,
             confirm_lan: None,
             network: Default::default(),
+            storage: None,
             settings: false,
             release,
             expanded: false,
@@ -238,6 +241,7 @@ impl Panel {
         cx.notify();
     }
     fn navigate(&mut self, settings: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.storage = None;
         self.settings = settings;
         self.migration_dir = None;
         self.dav_fields = None;
@@ -419,7 +423,9 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let page = if self.dav_fields.is_some() {
+        let page = if self.storage.is_some() {
+            self.storage_page(w, cx)
+        } else if self.dav_fields.is_some() {
             self.dav_page(w, cx)
         } else if self.lan_fields.is_some() {
             self.lan_page(w, cx)

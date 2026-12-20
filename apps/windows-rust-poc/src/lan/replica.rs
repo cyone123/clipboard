@@ -251,6 +251,15 @@ pub fn merge_in(
                     params![star,at,digest],
                 )?;
             } else {
+                if !star
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM local_evicted WHERE digest=?)",
+                        [&digest],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    continue;
+                }
                 tx.execute("INSERT INTO r_missing(hash,asset,rejected) VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET asset=excluded.asset",
                     params![hash,serde_json::to_string(&asset)?,asset.byte_size>MAX_IMAGE])?;
             }
@@ -330,6 +339,9 @@ pub fn append_from(
     )?;
     let c: Change = serde_json::from_str(&s)?;
     ensure!(c.byte_size == total);
+    if start == 0 && c.content_id.starts_with("image:") {
+        crate::retention::image_check(db, total).map_err(anyhow::Error::msg)?;
+    }
     let end = start + data.len();
     let tx = db.unchecked_transaction()?;
     if start == 0 {

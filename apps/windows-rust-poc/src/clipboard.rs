@@ -20,7 +20,7 @@ use windows_sys::{
 const TEXT: u32 = 13;
 const DIB: u32 = 8;
 const DIBV5: u32 = 17;
-const MAX_IMAGE: usize = 64 * 1024 * 1024;
+const MAX_IMAGE: usize = 160 * 1024 * 1024;
 
 struct Open;
 impl Open {
@@ -107,10 +107,16 @@ fn source_name(owner: HWND) -> String {
 }
 
 fn decode(mut decoder: impl ImageDecoder) -> image::ImageResult<DynamicImage> {
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > 40_000_000 {
+        return Err(image::ImageError::Limits(
+            image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError),
+        ));
+    }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(96 * 1024 * 1024);
+    limits.max_alloc = Some(192 * 1024 * 1024);
     decoder.set_limits(limits)?;
     DynamicImage::from_decoder(decoder)
 }

@@ -6,6 +6,7 @@ mod dav;
 mod lan;
 mod native;
 mod panel;
+mod retention;
 mod smoke;
 mod store;
 
@@ -20,6 +21,7 @@ enum Command {
     Dav(Box<dav::Action>),
     LanView(Box<lan::View>),
     Synced,
+    Trimmed,
     Live(i64, std::time::Instant),
     Capture(u32),
     Recorded(i64),
@@ -44,6 +46,7 @@ fn database_path() -> std::io::Result<PathBuf> {
 }
 
 enum Job {
+    Trim,
     Read(u32),
     Live(i64, std::time::Instant),
     Write(i64),
@@ -58,6 +61,11 @@ fn worker(
     let owner = owner as windows_sys::Win32::Foundation::HWND;
     while let Ok(job) = rx.recv_blocking() {
         let result = match job {
+            Job::Trim => match db.trim() {
+                Ok(0) => continue,
+                Ok(_) => Command::Trimmed,
+                Err(_) => Command::Status("自动清理失败，请检查存储空间".into()),
+            },
             Job::Read(seq) => {
                 if unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
                     != seq
@@ -65,10 +73,18 @@ fn worker(
                     continue;
                 }
                 match clipboard::read(owner) {
-                    Ok(Some((capture, source))) => match db.capture(capture, &source) {
-                        Ok(id) => Command::Recorded(id),
-                        Err(_) => Command::Status("无法保存剪贴板记录".into()),
-                    },
+                    Ok(Some((capture, source))) => {
+                        if let store::Payload::Png(ref png) = capture.data {
+                            if let Err(message) = retention::image_check(&db.db, png.len()) {
+                                let _ = tx.try_send(Command::Status(message));
+                                continue;
+                            }
+                        }
+                        match db.capture(capture, &source) {
+                            Ok(id) => Command::Recorded(id),
+                            Err(_) => Command::Status("无法保存剪贴板记录".into()),
+                        }
+                    }
                     Ok(None) => continue,
                     Err(_) => Command::Status("剪贴板忙或图片格式不受支持".into()),
                 }
@@ -123,7 +139,7 @@ fn main() {
             db.capture(store::Capture::text(text.into()), "Smoke")
                 .unwrap();
         }
-    } else if let Err(e) = db.purge() {
+    } else if let Err(e) = db.purge().and_then(|_| db.trim()) {
         return native::error(&e.to_string());
     }
     gpui_kit::application()
@@ -163,6 +179,7 @@ fn main() {
             let mut cloud = dav::Service::new(&db);
             if !smoke_mode {
                 let timer = tx.clone();
+
                 cx.spawn(async move |cx| {
                     while timer
                         .try_send(Command::Dav(Box::new(dav::Action::Tick)))
@@ -200,6 +217,9 @@ fn main() {
                     }
                     match command {
                         Command::Dav(action) => {
+                            if matches!(*action, dav::Action::Tick) {
+                                let _ = jobs.try_send(Job::Trim);
+                            }
                             if smoke_mode {
                                 continue;
                             }
@@ -254,7 +274,10 @@ fn main() {
                             }
                             continue;
                         }
-                        Command::Synced => {
+                        Command::Synced | Command::Trimmed => {
+                            if matches!(command, Command::Synced) {
+                                let _ = jobs.try_send(Job::Trim);
+                            }
                             if let Some((_, view)) = &handle {
                                 cx.update(|cx| view.update(cx, |p, cx| p.synced(cx)));
                             }

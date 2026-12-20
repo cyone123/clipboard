@@ -231,6 +231,10 @@ impl Panel {
                     )
                     .child(behavior)
                     .child(
+                        self.button("历史记录与存储", "", false, w, cx)
+                            .on_click(cx.listener(|this, _, w, cx| this.open_storage(w, cx))),
+                    )
+                    .child(
                         self.button("同步设置", "\u{e895}", false, w, cx)
                             .on_click(cx.listener(|this, _, w, cx| this.open_lan(w, cx))),
                     ),

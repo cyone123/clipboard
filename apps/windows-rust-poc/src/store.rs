@@ -99,6 +99,8 @@ impl Store {
                 tx.execute_batch("DELETE FROM r_import")?;
             }
         }
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS local_evicted(digest BLOB PRIMARY KEY);
+            CREATE TRIGGER IF NOT EXISTS clear_eviction AFTER INSERT ON history BEGIN DELETE FROM local_evicted WHERE digest=NEW.digest; END;")?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -131,6 +133,7 @@ impl Store {
             ON CONFLICT(digest) DO UPDATE SET source=excluded.source,captured=excluded.captured,millis=excluded.millis,
             revision=excluded.revision,removed=0 RETURNING id",
             params![&digest[..],title,source,capture.detail],|r|r.get(0))?;
+        self.trim_in()?;
         tx.commit()?;
         Ok(id)
     }
@@ -232,6 +235,9 @@ impl Store {
                 params![removed, id],
             )?;
         }
+        if !removed {
+            self.trim_in()?;
+        }
         tx.commit()
     }
 
@@ -243,6 +249,7 @@ impl Store {
     pub fn toggle(&self, id: i64) -> Result<()> {
         self.db
             .execute("UPDATE history SET favorite=NOT favorite WHERE id=?", [id])?;
+        self.trim()?;
         Ok(())
     }
 

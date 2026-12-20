@@ -40,7 +40,8 @@ enum Popup {
 struct Filters {
     kind: usize,
     hide_stars: bool,
-    days: usize,
+    date: String,
+    since: Option<i64>,
 }
 #[derive(Default)]
 struct Selection {
@@ -54,7 +55,8 @@ pub struct Panel {
     tx: Sender<Command>,
     hotkey: bool,
     input: Entity<InputState>,
-    days: Entity<InputState>,
+    date: Entity<InputState>,
+    more: bool,
     focus: FocusHandle,
     switch_focus: FocusHandle,
     overlay_focus: FocusHandle,
@@ -120,20 +122,7 @@ impl Panel {
         })
         .detach();
         input.update(cx, |s, cx| s.focus(window, cx));
-        let days = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value("0")
-                .min(0.)
-                .max(365.)
-                .validate(|s, _| s.is_empty() || s.parse::<usize>().is_ok_and(|d| d <= 365))
-        });
-        cx.subscribe(&days, |this, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                this.filters.days = this.days.read(cx).value().parse().unwrap_or(0);
-                this.refresh(true, cx);
-            }
-        })
-        .detach();
+        let date = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD，留空不限"));
         let release = db.enabled("release").unwrap_or(false);
         let queue = db.queue().unwrap_or_default();
         let mut this = Self {
@@ -141,7 +130,8 @@ impl Panel {
             tx,
             hotkey,
             input,
-            days,
+            date,
+            more: false,
             focus: cx.focus_handle(),
             switch_focus: cx.focus_handle(),
             overlay_focus: cx.focus_handle(),
@@ -226,7 +216,7 @@ impl Panel {
         self.popup = None;
         self.hover = None;
         self.hovered_row = None;
-        if self.settings || self.tab == Filter::Queue {
+        if self.settings || self.tab == Filter::Queue || self.selection.multi {
             self.focus.focus(w, cx);
         } else {
             self.input.update(cx, |s, cx| s.focus(w, cx));
@@ -234,6 +224,10 @@ impl Panel {
         cx.notify();
     }
     fn open(&mut self, popup: Popup, w: &mut Window, cx: &mut Context<Self>) {
+        if popup == Popup::Filter {
+            self.date
+                .update(cx, |s, cx| s.set_value(self.filters.date.clone(), w, cx));
+        }
         self.popup = Some(popup);
         self.hover = None;
         self.hovered_row = None;
@@ -275,7 +269,10 @@ impl Panel {
         self.refresh(!multi && at_top, cx);
         if multi {
             self.selection.multi = true;
-            self.selection.ids = selected;
+            self.selection.ids = selected
+                .into_iter()
+                .filter(|id| self.ids.contains(id))
+                .collect();
         }
         if self.ids.first() == Some(&id) && at_top && !self.settings && self.palette.motion {
             self.inserted = vec![id];
@@ -305,27 +302,66 @@ impl Panel {
         let _ = self.tx.try_send(Command::Write(id, paste));
     }
 
-    fn refresh(&mut self, reset: bool, cx: &mut Context<Self>) {
+    const PAGE: usize = 100;
+    fn page(&self, after: Option<i64>, count: usize, cx: &App) -> rusqlite::Result<Vec<i64>> {
         let f = &self.filters;
+        self.db.search(
+            self.tab,
+            &self.input.read(cx).value(),
+            f.kind,
+            f.hide_stars,
+            f.since,
+            (after, count + 1),
+        )
+    }
+    fn older(&mut self, cx: &mut Context<Self>) {
+        if !self.more {
+            return;
+        }
+        let Ok(mut next) = self.page(self.ids.last().copied(), Self::PAGE, cx) else {
+            self.status("无法读取更早记录".into(), cx);
+            return;
+        };
+        self.more = next.len() > Self::PAGE;
+        next.truncate(Self::PAGE);
+        let top = self.scroll.logical_scroll_top();
+        let old_len = self.ids.len();
+        let existing: BTreeSet<_> = self.ids.iter().copied().collect();
+        self.ids
+            .extend(next.into_iter().filter(|id| !existing.contains(id)));
+        self.scroll.splice(
+            old_len..old_len + 1,
+            self.ids.len() - old_len + usize::from(self.more),
+        );
+        self.scroll.scroll_to(top);
+        cx.notify();
+    }
+    fn refresh(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let count = if reset {
+            Self::PAGE
+        } else {
+            Self::PAGE.max(self.ids.len())
+        };
         let rows = if self.tab == Filter::Queue {
             Ok(self.queue.clone())
         } else {
-            self.db.search(
-                self.tab,
-                &self.input.read(cx).value(),
-                f.kind,
-                f.hide_stars && self.tab == Filter::History,
-                f.days,
-            )
+            self.page(None, count, cx)
         };
         match rows {
-            Ok(ids) => {
+            Ok(mut ids) => {
+                self.more = self.tab != Filter::Queue && ids.len() > count;
+                if self.more {
+                    ids.truncate(count);
+                }
                 let top = self.scroll.logical_scroll_top();
                 let current = self.selection.anchor.and_then(|i| self.ids.get(i)).copied();
                 self.ids = ids;
                 self.hovered_row = None;
                 self.scroll
-                    .reset_with_uniform_height(self.ids.len(), px(106.));
+                    .reset_with_uniform_height(self.ids.len() + usize::from(self.more), px(106.));
+                if reset && !self.ids.is_empty() {
+                    self.scroll.scroll_to_reveal_item(0);
+                }
                 if !reset && top.item_ix < self.ids.len() {
                     self.scroll.scroll_to(top);
                 }
@@ -354,7 +390,7 @@ impl Panel {
             if self.popup.is_some() {
                 self.close(w, cx);
             } else if self.settings {
-                self.navigate(false, w, cx);
+                self.navigate(self.storage.is_some(), w, cx);
             } else if self.selection.multi {
                 self.selection.toggle_multi();
                 cx.notify();
@@ -364,7 +400,29 @@ impl Panel {
             cx.stop_propagation();
         } else if self.popup.is_none() && !self.settings && !self.ids.is_empty() {
             match key {
+                "delete" if !self.input.read(cx).focus_handle(cx).is_focused(w) => {
+                    let ids = if self.selection.multi {
+                        self.selection.ids.iter().copied().collect::<Vec<_>>()
+                    } else {
+                        self.selection
+                            .anchor
+                            .and_then(|i| self.ids.get(i))
+                            .copied()
+                            .into_iter()
+                            .collect()
+                    };
+                    if !ids.is_empty() {
+                        self.confirm_remove(ids, w, cx);
+                    }
+                }
                 "up" | "down" if !self.selection.multi => {
+                    self.focus.focus(w, cx);
+                    if key == "down"
+                        && self.selection.anchor == Some(self.ids.len() - 1)
+                        && self.more
+                    {
+                        self.older(cx);
+                    }
                     let idx = match (self.selection.anchor, key) {
                         (Some(i), "up") => i.saturating_sub(1),
                         (Some(i), _) => (i + 1).min(self.ids.len() - 1),

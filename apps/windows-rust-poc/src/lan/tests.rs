@@ -63,12 +63,12 @@ fn history_uses_copy_time_across_out_of_order_downloads() -> Result<()> {
     };
     let newer = download("newer")?;
     let older = download("older")?;
-    let history = || store.search(Filter::History, "", 0, false, 0);
+    let history = || store.search(Filter::History, "", 0, false, None, (None, 100));
     assert_eq!(history()?, [local, newer, older]);
     store.mark(older)?;
     store.mark(newer)?;
     assert_eq!(
-        store.search(Filter::Favorites, "", 0, false, 0)?,
+        store.search(Filter::Favorites, "", 0, false, None, (None, 100))?,
         [newer, older]
     );
     sender.capture(Capture::text("older".into()), "test")?;

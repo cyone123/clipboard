@@ -60,6 +60,7 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus.focus(w, cx);
         let mods = event.modifiers();
         let sel = &mut self.selection;
         if sel.multi || mods.control || mods.shift {
@@ -185,7 +186,7 @@ impl Panel {
             cx.notify();
             return;
         }
-        if self.tab == Filter::Favorites || self.filters.hide_stars {
+        if self.tab == Filter::Favorites || self.filters.hide_stars || self.db.item(id).is_err() {
             let index = self.ids.iter().position(|x| *x == id).unwrap_or_default();
             self.refresh(false, cx);
             self.shift = Some((index, 106.));
@@ -453,12 +454,15 @@ impl Panel {
                     .aria_label(label)
                     .child(glyph("\u{e762}").text_size(px(12.)))
                     .child(label)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.focus.focus(w, cx);
                         this.selection.toggle_multi();
                         cx.notify();
                     })),
             );
             if !self.selection.ids.is_empty() {
+                let all_starred = self.tab == Filter::Favorites
+                    || self.db.all_starred(&self.selection.ids).unwrap_or(false);
                 footer = footer
                     .child(
                         self.button("删除", "", false, w, cx)
@@ -473,14 +477,18 @@ impl Panel {
                     )
                     .child(
                         self.base_button("batch-favorite", false, false, w, cx)
-                            .child("收藏")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                for id in &this.selection.ids {
-                                    if let Err(e) = this.db.mark(*id) {
-                                        this.error = Some(e.to_string());
-                                        cx.notify();
-                                        return;
-                                    }
+                            .child(if all_starred {
+                                "取消收藏"
+                            } else {
+                                "收藏"
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Err(e) = this
+                                    .db
+                                    .favorite_selection(&this.selection.ids, !all_starred)
+                                {
+                                    this.status(e.to_string(), cx);
+                                    return;
                                 }
                                 this.refresh(false, cx);
                             })),
@@ -514,18 +522,38 @@ impl Panel {
                         .child(format!("{} 项", self.selection.ids.len())),
                 )
             })
-            .when(self.selection.ids.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(self.palette.muted)
-                        .child(if self.hotkey {
-                            "正在监听"
-                        } else {
-                            "快捷键不可用"
-                        }),
-                )
-            })
+            .when(
+                self.tab != Filter::Queue
+                    && !self.selection.multi
+                    && (self.ids.len() > Self::PAGE
+                        || self.scroll.logical_scroll_top().item_ix > 0),
+                |d| {
+                    d.child(
+                        self.button("返回最近", "", false, w, cx)
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.refresh(true, cx);
+                                this.focus.focus(w, cx)
+                            })),
+                    )
+                },
+            )
+            .when(
+                self.selection.ids.is_empty()
+                    && self.scroll.logical_scroll_top().item_ix == 0
+                    && self.ids.len() <= Self::PAGE,
+                |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(self.palette.muted)
+                            .child(if self.hotkey {
+                                "正在监听"
+                            } else {
+                                "快捷键不可用"
+                            }),
+                    )
+                },
+            )
             .child(
                 self.tool("lan", "\u{e895}", "同步设置", w, cx)
                     .when(self.network.enabled || self.cloud.enabled, |d| {
@@ -560,13 +588,19 @@ impl Panel {
             ));
         }
         let queue = self.tab == Filter::Queue;
-        let filtered = self.filters.kind != 0
-            || self.filters.days != 0
-            || (self.filters.hide_stars && self.tab == Filter::History);
+        let count = usize::from(self.filters.kind != 0)
+            + usize::from(self.filters.since.is_some())
+            + usize::from(self.filters.hide_stars && self.tab == Filter::History);
         if !queue {
             tabs = tabs.child(div().flex_1()).child(
-                self.button("筛选", "\u{e71c}", filtered, w, cx)
-                    .on_click(cx.listener(|this, _, w, cx| this.open(Popup::Filter, w, cx))),
+                self.button(
+                    ["筛选", "筛选 1", "筛选 2", "筛选 3"][count],
+                    "\u{e71c}",
+                    count > 0,
+                    w,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.open(Popup::Filter, w, cx))),
             );
         }
         let elapsed = self
@@ -583,6 +617,19 @@ impl Panel {
         let view = cx.entity().downgrade();
         let records = list(self.scroll.clone(), move |idx, w, cx| {
             view.update(cx, |this, cx| {
+                if this.more && idx == this.ids.len() {
+                    return bar()
+                        .justify_center()
+                        .py(px(12.))
+                        .child(
+                            this.button("加载更早记录", "", false, w, cx)
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.older(cx);
+                                    this.focus.focus(w, cx)
+                                })),
+                        )
+                        .into_any_element();
+                }
                 let Some(&id) = this.ids.get(idx) else {
                     return div().into_any_element();
                 };

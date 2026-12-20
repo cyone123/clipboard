@@ -174,32 +174,64 @@ impl Store {
         tx.commit()
     }
 
+    // SQLite interprets an unzoned date with 'utc' as midnight in the local time zone.
+    pub fn midnight(&self, date: &str) -> Result<Option<i64>> {
+        self.db.query_row(
+            "SELECT CASE WHEN length(?1)=10 AND date(?1,'+0 days')=?1 THEN unixepoch(?1,'utc') END",
+            [date],
+            |r| r.get(0),
+        )
+    }
+
     pub fn search(
         &self,
         filter: Filter,
         query: &str,
         kind: usize,
         hide_stars: bool,
-        days: usize,
+        since: Option<i64>,
+        page: (Option<i64>, usize),
     ) -> Result<Vec<i64>> {
-        let mut stmt = self.db.prepare_cached(
+        let mut stmt=self.db.prepare_cached(
             "SELECT id FROM history JOIN content USING(digest) WHERE removed=0 AND (?1=0 OR favorite)
-            AND (?2=0 OR (?2=1 AND thumb IS NULL) OR (?2=2 AND thumb IS NOT NULL))
-            AND (?4=0 OR NOT favorite) AND (?5=0 OR captured > unixepoch()-86400*?5)
+            AND (?2=0 OR (?2=1 AND png IS NULL) OR (?2=2 AND png IS NOT NULL))
+            AND (?4=0 OR NOT favorite) AND (?5 IS NULL OR captured>=?5)
+            AND (?6 IS NULL OR (captured,millis,revision,id)<(SELECT captured,millis,revision,id FROM history WHERE id=?6))
             AND (?3='' OR instr(lower(coalesce(body,title)),?3)>0 OR instr(lower(source),?3)>0)
-            ORDER BY captured DESC,millis DESC,revision DESC",
-        )?;
+            ORDER BY captured DESC,millis DESC,revision DESC,id DESC LIMIT ?7")?;
         stmt.query_map(
             params![
                 filter == Filter::Favorites,
                 kind,
                 query.trim().to_lowercase(),
-                hide_stars,
-                days
+                hide_stars && filter == Filter::History,
+                since,
+                page.0,
+                page.1
             ],
             |r| r.get(0),
         )?
         .collect()
+    }
+
+    pub fn all_starred(&self, ids: &std::collections::BTreeSet<i64>) -> Result<bool> {
+        let list = serde_json::to_string(ids).unwrap();
+        self.db.query_row("SELECT NOT EXISTS(SELECT 1 FROM history WHERE id IN (SELECT value FROM json_each(?)) AND favorite=0)",[list],|r|r.get(0))
+    }
+    pub fn favorite_selection(
+        &self,
+        ids: &std::collections::BTreeSet<i64>,
+        value: bool,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE history SET favorite=? WHERE id=? AND removed=0 AND favorite<>?",
+                params![value, id, value],
+            )?;
+        }
+        self.trim_in()?;
+        tx.commit()
     }
 
     pub fn item(&self, id: i64) -> Result<Item> {
@@ -241,6 +273,7 @@ impl Store {
         tx.commit()
     }
 
+    #[cfg(test)]
     pub fn mark(&self, id: i64) -> Result<()> {
         self.db
             .execute("UPDATE history SET favorite=1 WHERE id=?", [id])?;
@@ -331,9 +364,44 @@ mod tests {
     }
 
     #[test]
+    fn dates_and_pages() -> Result<()> {
+        let db = Store::open(Path::new(":memory:"))?;
+        let midnight = db.midnight("2024-02-29")?.unwrap();
+        assert_eq!(db.midnight("2025-02-29")?, None);
+        assert_eq!(db.midnight("invalid")?, None);
+        for i in 0..6 {
+            let id = db.capture(Capture::text(format!("match {i}")), "test")?;
+            db.db.execute(
+                "UPDATE history SET captured=?,millis=0,revision=1,favorite=? WHERE id=?",
+                params![midnight - i64::from(i == 0), i == 3, id],
+            )?;
+        }
+        let page = |id| db.search(Filter::History, "match", 1, true, Some(midnight), (id, 2));
+        assert_eq!(page(None)?, [6, 5]);
+        assert_eq!(page(Some(5))?, [3, 2]);
+        let selected = [5, 2].into_iter().collect();
+        db.favorite_selection(&selected, true)?;
+        assert!(db.all_starred(&selected)?);
+        assert_eq!(page(None)?, [6, 3]);
+        db.favorite_selection(&selected, false)?;
+        assert!(page(Some(2))?.is_empty());
+        assert_eq!(
+            db.search(
+                Filter::Favorites,
+                "match",
+                1,
+                true,
+                Some(midnight),
+                (None, 2)
+            )?,
+            [4]
+        );
+        Ok(())
+    }
+    #[test]
     fn live_history() -> Result<()> {
         let db = Store::open(Path::new(":memory:"))?;
-        let all = || db.search(Filter::History, "", 0, false, 0);
+        let all = || db.search(Filter::History, "", 0, false, None, (None, 100));
         assert!(all()?.is_empty());
         let text = format!("{}\r\n结尾🦀", "a".repeat(300));
         let a = db.capture(Capture::text(text.clone()), "记事本")?;
@@ -342,8 +410,14 @@ mod tests {
         assert_eq!(all()?, [b, a]);
         assert_eq!(db.capture(Capture::text(text.clone()), "编辑器")?, a);
         assert_eq!(all()?, [a, b]);
-        assert_eq!(db.search(Filter::Favorites, "结尾", 1, false, 1)?, [a]);
-        assert_eq!(db.search(Filter::History, "browser", 0, true, 1)?, [b]);
+        assert_eq!(
+            db.search(Filter::Favorites, "结尾", 1, false, None, (None, 100))?,
+            [a]
+        );
+        assert_eq!(
+            db.search(Filter::History, "browser", 0, true, None, (None, 100))?,
+            [b]
+        );
         assert!(matches!(db.payload(a)?,Payload::Text(t) if t==text));
         assert_eq!(db.item(a)?.title.len(), 200);
         db.dismiss(&[a], true)?;

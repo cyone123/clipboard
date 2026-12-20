@@ -1,6 +1,5 @@
 use super::*;
 use gpui_kit::base::FocusTrapElement;
-use gpui_kit::component::input::NumberInput;
 
 fn choices(key: &str) -> &'static [&'static str] {
     match key {
@@ -270,8 +269,8 @@ impl Panel {
             .child(heading("筛选"))
             .child("内容类型")
             .child(kinds)
-            .child("最近天数（0 表示不限）")
-            .child(NumberInput::new(&self.days).w_full())
+            .child("起始日期（含本地当天）")
+            .child(Input::new(&self.date).w_full())
             .when(self.tab == Filter::History, |d| {
                 d.child(
                     Checkbox::new("hide-favorites")
@@ -288,15 +287,27 @@ impl Panel {
                     .child(self.button("重置筛选", "", false, w, cx).flex_1().on_click(
                         cx.listener(|this, _, w, cx| {
                             this.filters = Filters::default();
-                            this.days
-                                .update(cx, |state, cx| state.set_value("0", w, cx));
+                            this.date.update(cx, |s, cx| s.set_value("", w, cx));
                             this.refresh(true, cx);
                         }),
                     ))
                     .child(
                         self.button("完成", "", true, w, cx)
                             .flex_1()
-                            .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                let date = this.date.read(cx).value().trim().to_string();
+                                let since = this.db.midnight(&date).ok().flatten();
+                                if !date.is_empty() && since.is_none() {
+                                    this.status("请输入有效日期，如 2026-01-31".into(), cx);
+                                    return;
+                                }
+                                if this.filters.since != since {
+                                    this.filters.date = date;
+                                    this.filters.since = since;
+                                    this.refresh(true, cx);
+                                }
+                                this.close(w, cx)
+                            })),
                     ),
             )
     }
@@ -312,12 +323,16 @@ impl Panel {
                     .child(heading(if clear {
                         "清空队列？"
                     } else {
-                        "删除记录？"
+                        "确认移除？"
                     }))
                     .child(if clear {
-                        "只清空临时队列，保留历史记录。".into()
+                        "只清空队列快照，保留历史记录。".into()
                     } else {
-                        format!("将删除选中的 {} 条记录。", self.pending.len())
+                        if self.tab == Filter::Queue {
+                            format!("从队列移除 {} 项，保留历史记录。", self.pending.len())
+                        } else {
+                            format!("将删除选中的 {} 条记录。", self.pending.len())
+                        }
                     }),
             )
             .child(separator(p))

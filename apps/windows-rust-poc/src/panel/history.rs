@@ -501,8 +501,10 @@ impl Panel {
                 )
             })
             .child(
-                self.tool("lan", "\u{e895}", "局域网同步", w, cx)
-                    .when(self.network.enabled, |d| d.text_color(self.palette.link))
+                self.tool("lan", "\u{e895}", "同步设置", w, cx)
+                    .when(self.network.enabled || self.cloud.enabled, |d| {
+                        d.text_color(self.palette.link)
+                    })
                     .on_click(cx.listener(|this, _, w, cx| this.open_lan(w, cx))),
             )
             .child(

@@ -119,7 +119,7 @@ impl Panel {
             } else {
                 "快捷键已占用，请使用托盘图标。"
             })
-            .child("默认仅在本机保存，可按需开启局域网同步。")
+            .child("默认仅在本机保存，可选择局域网或 WebDAV 同步。")
             .child("单击或按 Enter 粘贴，右键可复制、预览。");
         let details = if p.motion {
             details
@@ -231,7 +231,7 @@ impl Panel {
                     )
                     .child(behavior)
                     .child(
-                        self.button("局域网同步", "\u{e895}", false, w, cx)
+                        self.button("同步设置", "\u{e895}", false, w, cx)
                             .on_click(cx.listener(|this, _, w, cx| this.open_lan(w, cx))),
                     ),
             )

@@ -5,6 +5,10 @@ use gpui_kit::component::input::NumberInput;
 
 impl Panel {
     pub(super) fn open_lan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud.enabled || self.cloud.busy {
+            self.open_dav(w, cx);
+            return;
+        }
         self.navigate(true, w, cx);
         let port = self.db.option("lan_port", 47381, 65536).to_string();
         self.lan_fields = Some((
@@ -74,7 +78,7 @@ impl Panel {
                             })),
                     )
                     .child(muted(
-                        "仅接收在线设备的新复制，历史补齐不会覆盖剪贴板。".into(),
+                        "仅接收在线设备的新复制，历史补齐不会覆盖剪贴板。关闭局域网同步后可切换到 WebDAV。".into(),
                     ))
                     .child(
                         bar()
@@ -234,7 +238,14 @@ impl Panel {
                         self.tool("lan-back", "\u{e72b}", "返回历史", w, cx)
                             .on_click(cx.listener(|this, _, w, cx| this.navigate(false, w, cx))),
                     )
-                    .child(heading("局域网同步")),
+                    .child(heading("局域网同步"))
+                    .child(div().flex_1())
+                    .when(!n.enabled, |d| {
+                        d.child(
+                            self.button("WebDAV", "", false, w, cx)
+                                .on_click(cx.listener(|this, _, w, cx| this.open_dav(w, cx))),
+                        )
+                    }),
             )
             .child(body)
     }

@@ -2,6 +2,7 @@
 
 mod appearance;
 mod clipboard;
+mod dav;
 mod lan;
 mod native;
 mod panel;
@@ -16,6 +17,7 @@ use store::Store;
 enum Command {
     Toggle,
     Lan(lan::Action),
+    Dav(Box<dav::Action>),
     LanView(Box<lan::View>),
     Synced,
     Live(i64, std::time::Instant),
@@ -158,6 +160,21 @@ fn main() {
             tx.try_send(Command::Toggle).unwrap();
             let mut service = lan::Service::default();
             let mut network = lan::View::default();
+            let mut cloud = dav::Service::new(&db);
+            if !smoke_mode {
+                let timer = tx.clone();
+                cx.spawn(async move |cx| {
+                    while timer
+                        .try_send(Command::Dav(Box::new(dav::Action::Tick)))
+                        .is_ok()
+                    {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(300))
+                            .await;
+                    }
+                })
+                .detach();
+            }
             if !smoke_mode && db.enabled("lan_enabled").unwrap_or(false) {
                 tx.try_send(Command::Lan(lan::Action::Enable(
                     db.option("lan_port", 47381, 65536) as u16,
@@ -182,7 +199,34 @@ fn main() {
                         break;
                     }
                     match command {
+                        Command::Dav(action) => {
+                            if smoke_mode {
+                                continue;
+                            }
+                            if matches!(*action, dav::Action::Save(_) | dav::Action::Probe(_))
+                                && service.running()
+                            {
+                                cloud.view.status = "请先关闭局域网同步".into();
+                            } else {
+                                cloud.act(*action, &db, &path, tx.clone());
+                            }
+                            if let Some((_, view)) = &handle {
+                                cx.update(|cx| {
+                                    view.update(cx, |p, cx| {
+                                        p.cloud = cloud.view.clone();
+                                        cx.notify()
+                                    })
+                                });
+                            }
+                            continue;
+                        }
                         Command::Lan(action) => {
+                            if matches!(action, lan::Action::Enable(_))
+                                && (cloud.view.enabled || cloud.view.busy)
+                            {
+                                let _ = tx.try_send(Command::Status("请先关闭 WebDAV 同步".into()));
+                                continue;
+                            }
                             if smoke_mode {
                                 continue;
                             }
@@ -383,7 +427,10 @@ fn main() {
                         match open.await {
                             Ok((id, view)) => {
                                 cx.update(|cx| {
-                                    view.update(cx, |p, _| p.network = network.clone());
+                                    view.update(cx, |p, _| {
+                                        p.network = network.clone();
+                                        p.cloud = cloud.view.clone();
+                                    });
                                     if smoke_mode && !cycle && !smoke_reopen {
                                         view.update(cx, |panel, cx| panel.check_multi_select(cx));
                                     }
@@ -441,7 +488,12 @@ fn main() {
                                     window.remove_window();
                                 } else {
                                     if show {
-                                        view.update(cx, |panel, cx| panel.appear(window, cx));
+                                        view.update(cx, |panel, cx| {
+                                            panel.appear(window, cx);
+                                            if smoke_mode && !cycle {
+                                                panel.open_dav(window, cx);
+                                            }
+                                        });
                                     }
                                     native::visible(window, show);
                                 }
@@ -460,6 +512,7 @@ fn main() {
                         cx.update(|cx| check.advance(cx, &tray, &db, &tx));
                     }
                 }
+                cloud.stop();
                 service.stop();
                 drop(jobs);
                 if let Some(worker) = background {

@@ -1,6 +1,7 @@
 mod client;
-mod protocol;
-mod replica;
+pub(crate) mod protocol;
+pub(crate) mod replica;
+pub(crate) use transport::{Identity, protect};
 mod transport;
 
 use crate::Command;
@@ -17,7 +18,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use transport::{Client, Identity};
+use transport::Client;
 type Shared = Rc<RefCell<Node>>;
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,11 @@ pub struct Service {
     task: Option<(Sender<Action>, std::thread::JoinHandle<()>)>,
 }
 impl Service {
+    pub fn running(&self) -> bool {
+        self.task
+            .as_ref()
+            .is_some_and(|(_, thread)| !thread.is_finished())
+    }
     pub fn act(&mut self, cmd: Action, path: &Path, tx: Sender<Command>) -> Result<()> {
         match cmd {
             Action::Enable(port) => {

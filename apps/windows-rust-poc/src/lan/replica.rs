@@ -1,5 +1,5 @@
 use super::*;
-use image::{ImageFormat, ImageReader};
+use image::{GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 
@@ -203,7 +203,6 @@ fn drain(db: &Connection, origin: &str) -> Result<Option<Change>> {
 }
 
 pub fn merge(db: &Connection, origin: &str, incoming: &[Value]) -> Result<(Option<Change>, bool)> {
-    ensure!(incoming.len() <= 64);
     if incoming.is_empty()
         && !db.query_row("SELECT EXISTS(SELECT 1 FROM r_pending)", [], |r| {
             r.get::<_, bool>(0)
@@ -212,7 +211,19 @@ pub fn merge(db: &Connection, origin: &str, incoming: &[Value]) -> Result<(Optio
         return Ok((None, false));
     }
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-    let local = drain(&tx, origin)?;
+    let result = merge_in(&tx, origin, incoming)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+// WebDAV commits its stream cursor in this same transaction.
+pub fn merge_in(
+    tx: &rusqlite::Transaction<'_>,
+    origin: &str,
+    incoming: &[Value],
+) -> Result<(Option<Change>, bool)> {
+    ensure!(incoming.len() <= 64);
+    let local = drain(tx, origin)?;
     let mut changed = HashSet::new();
     let mut size = 0;
     for v in incoming {
@@ -220,20 +231,19 @@ pub fn merge(db: &Connection, origin: &str, incoming: &[Value]) -> Result<(Optio
         ensure!(size <= CHUNK);
         let c = Change::read(v.clone())?;
         ensure!(
-            c.origin_device_id != origin
-                || c.seq <= cursors(&tx)?.get(origin).copied().unwrap_or(0)
+            c.origin_device_id != origin || c.seq <= cursors(tx)?.get(origin).copied().unwrap_or(0)
         );
-        if apply(&tx, &c)? {
+        if apply(tx, &c)? {
             changed.insert(c.content_id);
         }
     }
-    ensure!(cursors(&tx)?.len() <= 256);
+    ensure!(cursors(tx)?.len() <= 256);
     tx.execute("INSERT INTO r_import VALUES(1)", [])?;
     for content in &changed {
         let hash = content.split_once(':').unwrap().1;
         let digest = hex::decode(hash)?;
-        if let Some((asset, star, at)) = projection(&tx, content)? {
-            if id(&tx, hash)?.is_some() {
+        if let Some((asset, star, at)) = projection(tx, content)? {
+            if id(tx, hash)?.is_some() {
                 tx.execute(
                     "UPDATE history SET favorite=?1,
                         revision=iif(captured*1000+millis<?2,(SELECT max(revision)+1 FROM history),revision),
@@ -254,7 +264,6 @@ pub fn merge(db: &Connection, origin: &str, incoming: &[Value]) -> Result<(Optio
         }
     }
     tx.execute("DELETE FROM r_import", [])?;
-    tx.commit()?;
     Ok((local, !changed.is_empty()))
 }
 
@@ -295,6 +304,17 @@ pub fn append(
     start: usize,
     total: usize,
     data: &[u8],
+) -> Result<bool> {
+    append_from(db, digest, start, total, data, "局域网")
+}
+
+pub fn append_from(
+    db: &Connection,
+    digest: &str,
+    start: usize,
+    total: usize,
+    data: &[u8],
+    source: &str,
 ) -> Result<bool> {
     ensure!(
         valid(digest, 64)
@@ -352,11 +372,15 @@ pub fn append(
     } else {
         let fmt = image::guess_format(&raw)?;
         ensure!(Some(fmt.to_mime_type()) == c.mime.as_deref());
-        ensure!(
-            ImageReader::with_format(Cursor::new(&raw), fmt).into_dimensions()?
-                == (c.width, c.height)
-        );
-        let img = image::load_from_memory_with_format(&raw, fmt)?;
+        let mut decoder = ImageReader::with_format(Cursor::new(&raw), fmt).into_decoder()?;
+        let (width, height) = decoder.dimensions();
+        // Android ImageDecoder can report dimensions after applying EXIF rotation.
+        let expected = (c.width, c.height);
+        ensure!(expected == (width, height) || expected == (height, width));
+        let orientation = decoder.orientation()?;
+        let mut img = image::DynamicImage::from_decoder(decoder)?;
+        img.apply_orientation(orientation);
+        ensure!(expected == (width, height) || expected == img.dimensions());
         let mut thumb = Cursor::new(Vec::new());
         img.thumbnail(384, 240)
             .write_to(&mut thumb, ImageFormat::Png)?;
@@ -386,9 +410,9 @@ pub fn append(
     let (_, star, at) = projection(&tx, &c.content_id)?.context("deleted")?;
     tx.execute("INSERT INTO r_import VALUES(1)", [])?;
     tx.execute("INSERT INTO history(digest,title,source,detail,captured,millis,revision,favorite,body,thumb,png)
-        VALUES(?,?,'局域网',?,?,?,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?,?)
+        VALUES(?,?,?,?,?,?,(SELECT coalesce(max(revision),0)+1 FROM history),?,?,?,?)
         ON CONFLICT(digest) DO UPDATE SET removed=0,favorite=excluded.favorite,captured=excluded.captured,millis=excluded.millis,revision=excluded.revision WHERE removed=1",
-        params![key,title,detail,at/1000,at%1000,star,body,thumb,png])?;
+        params![key,title,source,detail,at/1000,at%1000,star,body,thumb,png])?;
     tx.execute("DELETE FROM r_import", [])?;
     tx.execute("DELETE FROM r_missing WHERE hash=?", [digest])?;
     tx.commit()?;

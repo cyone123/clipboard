@@ -31,7 +31,7 @@ use tokio_rustls::{
 };
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
-fn protect(data: &[u8], save: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(data: &[u8], save: bool) -> Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         pbData: data.as_ptr() as _,
         cbData: data.len() as u32,
@@ -73,17 +73,15 @@ pub struct Identity {
     signer: EcdsaKeyPair,
 }
 impl Identity {
-    pub fn load(db: &Connection, port: u16) -> Result<Self> {
+    pub fn device_id(db: &Connection) -> Result<String> {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS r_identity(id TEXT PRIMARY KEY,key BLOB NOT NULL)",
         )?;
-        let (id, der) = if let Some((id, key)) = db
-            .query_row("SELECT id,key FROM r_identity", [], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })
+        if let Some(id) = db
+            .query_row("SELECT id FROM r_identity", [], |r| r.get(0))
             .optional()?
         {
-            (id, protect(&key, false)?)
+            Ok(id)
         } else {
             let id = random(16);
             let der = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?.serialize_der();
@@ -91,8 +89,14 @@ impl Identity {
                 "INSERT INTO r_identity VALUES(?,?)",
                 params![id, protect(&der, true)?],
             )?;
-            (id, der)
-        };
+            Ok(id)
+        }
+    }
+    pub fn load(db: &Connection, port: u16) -> Result<Self> {
+        let id = Self::device_id(db)?;
+        let encrypted: Vec<u8> =
+            db.query_row("SELECT key FROM r_identity WHERE id=?", [&id], |r| r.get(0))?;
+        let der = protect(&encrypted, false)?;
         let key = rcgen::KeyPair::try_from(der.as_slice())?;
         let cert = rcgen::CertificateParams::new(vec!["clip.local".into()])?.self_signed(&key)?;
         let signer =

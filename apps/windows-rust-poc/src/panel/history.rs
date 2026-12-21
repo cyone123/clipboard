@@ -559,6 +559,18 @@ impl Panel {
                 },
             )
             .child(
+                self.tool("files", "\u{e8b7}", "文件传输", w, cx)
+                    .when(
+                        self.network
+                            .files
+                            .rows
+                            .iter()
+                            .any(|r| !r.out && r.state == "pending"),
+                        |d| d.text_color(self.palette.link).bg(self.palette.hover),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.open_files(w, cx))),
+            )
+            .child(
                 self.tool("lan", "\u{e895}", "同步设置", w, cx)
                     .when(self.network.enabled || self.cloud.enabled, |d| {
                         d.text_color(self.palette.link)

@@ -1,5 +1,6 @@
 mod controls;
 mod dav;
+mod files;
 mod history;
 mod lan;
 mod settings;
@@ -68,6 +69,8 @@ pub struct Panel {
     dav_version: u8,
     migration_dir: Option<Entity<InputState>>,
     dav_fields: Option<[Entity<InputState>; 4]>,
+    transfer: Option<files::Page>,
+    pub picking: bool,
     lan_fields: Option<(Entity<InputState>, Entity<InputState>)>,
     confirm_lan: Option<String>,
     pub cloud: crate::dav::View,
@@ -144,6 +147,8 @@ impl Panel {
             dav_version: 2,
             migration_dir: None,
             dav_fields: None,
+            transfer: None,
+            picking: false,
             lan_fields: None,
             confirm_lan: None,
             network: Default::default(),
@@ -239,6 +244,7 @@ impl Panel {
         self.settings = settings;
         self.migration_dir = None;
         self.dav_fields = None;
+        self.transfer = None;
         self.lan_fields = None;
         self.confirm_lan = None;
         self.hover = None;
@@ -481,7 +487,9 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let page = if self.storage.is_some() {
+        let page = if self.transfer.is_some() {
+            self.file_page(w, cx)
+        } else if self.storage.is_some() {
             self.storage_page(w, cx)
         } else if self.dav_fields.is_some() {
             self.dav_page(w, cx)

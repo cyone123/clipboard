@@ -1,4 +1,5 @@
 mod client;
+pub mod files;
 pub(crate) mod protocol;
 pub(crate) mod replica;
 pub(crate) use transport::{Identity, protect};
@@ -23,6 +24,7 @@ type Shared = Rc<RefCell<Node>>;
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    File(files::Action),
     Enable(u16),
     Disable,
     Allow,
@@ -35,6 +37,7 @@ pub enum Action {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
+    pub files: files::View,
     pub enabled: bool,
     pub receive: bool,
     pub status: String,
@@ -118,6 +121,7 @@ struct Live {
     written: bool,
 }
 struct Node {
+    files: files::Files,
     db: Connection,
     id: Rc<Identity>,
     notify: Sender<Command>,
@@ -151,6 +155,7 @@ impl Node {
         tx.commit()?;
         replica::merge(&db, &id.hello.device_id, &[])?;
         Ok(Self {
+            files: files::Files::load(&db)?,
             db,
             id,
             notify,
@@ -392,15 +397,7 @@ impl Node {
             );
             return Ok(json!(token));
         }
-        let (device, expires) = self
-            .challenges
-            .remove(field(&v, "nonce")?)
-            .context("challenge")?;
-        ensure!(expires > now);
-        let body = self
-            .peer(&device)?
-            .verify(&self.id.hello.device_id, action, &v)?;
-        self.contacts.insert(device.clone(), now);
+        let (device, body) = self.authenticate(action, &v)?;
         if action == "exchange" && !self.active() {
             self.status = "LAN 已连接 · 历史已交换".into();
         }
@@ -494,9 +491,23 @@ fn discovery(
     Ok((daemon, events))
 }
 impl Node {
+    fn authenticate(&mut self, action: &str, v: &Value) -> Result<(String, Value)> {
+        let now = Instant::now();
+        let (device, expires) = self
+            .challenges
+            .remove(field(v, "nonce")?)
+            .context("challenge")?;
+        ensure!(expires > now);
+        let body = self
+            .peer(&device)?
+            .verify(&self.id.hello.device_id, action, v)?;
+        self.contacts.insert(device.clone(), now);
+        Ok((device, body))
+    }
     fn view(&self) -> Result<View> {
         let active = self.active() && !self.pair.as_ref().is_some_and(|p| p.ours && p.theirs);
         Ok(View {
+            files: self.files.view(),
             enabled: true,
             receive: self.receive,
             status: self.status.clone(),
@@ -538,6 +549,11 @@ impl Node {
     }
     fn control(&mut self, action: Action, state: Shared) -> Result<()> {
         match action {
+            Action::File(cmd) => {
+                if let Err(e) = self.file_action(cmd, state) {
+                    self.files.error = format!("传输未完成 · {e}")
+                }
+            }
             Action::Allow => {
                 self.allow();
                 self.status = "请在另一台设备上发起配对".into();
@@ -573,6 +589,7 @@ impl Node {
                 self.status = "已取消配对".into();
             }
             Action::Revoke(id) => {
+                self.files.revoke(&self.db, &id)?;
                 self.cancel();
                 self.db.execute("DELETE FROM r_peers WHERE id=?", [&id])?;
                 self.db.execute("DELETE FROM r_ack WHERE peer=?", [&id])?;
@@ -650,7 +667,7 @@ async fn run(path: &Path, port: u16, tx: Sender<Command>, rx: Receiver<Action>) 
                     let s=state.clone();
                     tokio::task::spawn_local(async move{
                         let _permit=permit;
-                        let _=tokio::time::timeout(Duration::from_secs(15),transport::serve(s,tcp,addr.ip())).await;
+                        let _=transport::serve(s,tcp,addr.ip()).await;
                     });
                 }
                 continue
@@ -676,7 +693,9 @@ async fn run(path: &Path, port: u16, tx: Sender<Command>, rx: Receiver<Action>) 
                     n.cancel();
                 }
                 if n.merge(&[]).is_err(){n.status="更新同步记录失败，请检查可用空间".into();}
+                n.file_tick(None);
                 for (h,addr) in n.peers()?{
+                    if h.listen_port!=0 && addr.is_some(){ n.files.watch(state.clone(),h.device_id.clone()); }
                     if h.listen_port!=0 && n.id.hello.device_id<h.device_id && let Some(addr)=addr{
                         workers.entry(h.device_id.clone()).or_insert_with(||tokio::task::spawn_local(client::worker(state.clone(),h,addr)));
                     }
@@ -689,6 +708,7 @@ async fn run(path: &Path, port: u16, tx: Sender<Command>, rx: Receiver<Action>) 
             let _ = tx.try_send(Command::LanView(Box::new(view)));
         }
     }
+    state.borrow_mut().file_tick(Some(""));
     if let Some((daemon, _)) = mdns {
         let _ = daemon.shutdown();
     }

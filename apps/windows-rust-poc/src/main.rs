@@ -18,6 +18,7 @@ use store::Store;
 #[derive(Debug)]
 enum Command {
     Toggle,
+    FileRetry(String, String, Vec<lan::files::Entry>),
     Lan(lan::Action),
     Dav(Box<dav::Action>),
     LanView(Box<lan::View>),
@@ -270,7 +271,22 @@ fn main() {
                             }
                             continue;
                         }
+                        Command::FileRetry(peer, id, entries) => {
+                            if let Some((_, view)) = &handle {
+                                cx.update(|cx| {
+                                    view.update(cx, |p, cx| p.file_retry(peer, id, entries, cx))
+                                });
+                            }
+                            continue;
+                        }
                         Command::LanView(state) => {
+                            if state.files.rows.iter().any(|r| {
+                                !r.out
+                                    && r.state == "pending"
+                                    && !network.files.rows.iter().any(|old| old.id == r.id)
+                            }) {
+                                tray.invite();
+                            }
                             network = *state;
                             if let Some((_, view)) = &handle {
                                 cx.update(|cx| {
@@ -394,7 +410,12 @@ fn main() {
                         }
                         Command::Deactivated => {
                             // WM_ACTIVATEAPP is queued, so foreground changes can settle first.
-                            if !shown || native::app_active() {
+                            if !shown
+                                || native::app_active()
+                                || handle
+                                    .as_ref()
+                                    .is_some_and(|(_, view)| cx.update(|cx| view.read(cx).picking))
+                            {
                                 continue;
                             }
                         }
@@ -544,6 +565,18 @@ fn main() {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(350))
                             .await;
+                        if check.show_files()
+                            && let Some((id, view)) = &handle
+                        {
+                            cx.update(|cx| {
+                                let _ = id.update(cx, |_, w, cx| {
+                                    view.update(cx, |p, cx| p.check_files(w, cx))
+                                });
+                            });
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(300))
+                                .await;
+                        }
                         cx.update(|cx| check.advance(cx, &tray, &db, &tx));
                     }
                 }

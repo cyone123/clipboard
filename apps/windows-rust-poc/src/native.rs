@@ -155,6 +155,28 @@ impl Tray {
 }
 
 impl Tray {
+    pub fn invite(&self) {
+        let mut data = self.data;
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        for (c, n) in data
+            .szInfoTitle
+            .iter_mut()
+            .zip("Clip · 文件传输".encode_utf16())
+        {
+            *c = n;
+        }
+        for (c, n) in data
+            .szInfo
+            .iter_mut()
+            .zip("收到新的文件邀请，请打开右下角的文件传输查看。".encode_utf16())
+        {
+            *c = n;
+        }
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
     pub fn owner(&self) -> HWND {
         self.data.hWnd
     }

@@ -208,6 +208,7 @@ async fn connect_test(external: Option<SocketAddr>) -> Result<()> {
     let mut p = client::Progress::default();
     client::exchange(&b, &c, &peer, &mut p).await?;
     assert!(replica::id(&b.borrow().db, &hash("跨语言 A\r\n"))?.is_some());
+    files::test_pull(external.is_none().then_some(a.clone()), b.clone(), &peer).await?;
     if external.is_none() {
         assert!(replica::id(&a.borrow().db, &hash("Rust → LAN"))?.is_some());
         copy(&a, "online")?;
@@ -269,6 +270,9 @@ fn android_fixture() -> Result<()> {
         let s=Rc::new(RefCell::new(Node::new(store.db,addr.port(),async_channel::unbounded().0)?));
         s.borrow_mut().allow();
         std::fs::write(&fixture,json!({"rust":true,"address":format!("https://{addr}/"),"hello":s.borrow().id.hello}).to_string())?;
+        let test_dir=std::env::temp_dir().join(format!("clip-android-{}",random(16)));
+        std::fs::create_dir(&test_dir)?;
+        let mut seeded=false;
         let mut tick=tokio::time::interval(Duration::from_millis(20));
         loop{
             tokio::select!{
@@ -282,11 +286,24 @@ fn android_fixture() -> Result<()> {
                     if let Some(code)=n.pair.as_ref().filter(|p|!p.ours).and_then(|p|p.code.clone()){
                         n.control(Action::Confirm(code),s.clone())?;
                     }
+                    if !seeded && n.files.view().caps.contains_key(&"9".repeat(32)){
+                        let source=test_dir.join("rust.txt");
+                        std::fs::write(&source,"Rust → Android")?;
+                        n.file_action(files::Action::Send("9".repeat(32),files::scan(vec![source])?,None),s.clone())?;
+                        seeded=true;
+                    }
+                    for row in n.files.view().rows{
+                        if !row.out && row.state=="pending"{
+                            n.file_action(files::Action::Accept(row.id,test_dir.clone()),s.clone())?;
+                        }
+                    }
                     if !Path::new(&fixture).exists(){break}
                     ensure!(n.active());
                 }
             }
         }
+        drop(s);
+        std::fs::remove_dir_all(test_dir)?;
         Ok(())
     })
 }

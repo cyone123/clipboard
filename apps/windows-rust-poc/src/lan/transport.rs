@@ -206,7 +206,7 @@ async fn collect(b: Incoming) -> Result<Bytes> {
 pub struct Client {
     pub addr: SocketAddr,
     pin: Arc<Pin>,
-    tls: TlsConnector,
+    pub(super) tls: TlsConnector,
 }
 impl Client {
     pub fn new(addr: SocketAddr, key: Option<String>) -> Result<Self> {
@@ -320,24 +320,38 @@ async fn respond(
 }
 pub async fn serve(state: Shared, tcp: TcpStream, ip: IpAddr) -> Result<()> {
     let tls = state.borrow().id.tls.clone();
-    let io = TokioIo::new(tls.accept(tcp).await?);
-    hyper::server::conn::http1::Builder::new()
+    let io = TokioIo::new(timeout(Duration::from_secs(15), tls.accept(tcp)).await??);
+    let heartbeat = Rc::new(std::cell::Cell::new(Instant::now()));
+    let beat = heartbeat.clone();
+    let conn = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
         .serve_connection(
             io,
-            service_fn(move |req| {
+            service_fn(move |req: Request<Incoming>| {
                 let s = state.clone();
+                let beat = beat.clone();
                 async move {
-                    let response = respond(s, ip, req).await.unwrap_or_else(|_| {
-                        Response::builder()
-                            .status(400)
-                            .body(Full::default())
-                            .unwrap()
-                    });
+                    let response = if req.uri().path().starts_with("/file-transfer/") {
+                        files::serve(s, req, beat).await
+                    } else {
+                        respond(s, ip, req)
+                            .await
+                            .map(|r| r.map(files::full))
+                            .unwrap_or_else(|_| files::empty(400))
+                    };
                     Ok::<_, std::convert::Infallible>(response)
                 }
             }),
-        )
-        .await?;
-    Ok(())
+        );
+    tokio::pin!(conn);
+    loop {
+        let remaining = Duration::from_secs(60).saturating_sub(heartbeat.get().elapsed());
+        if remaining.is_zero() {
+            bail!("idle")
+        }
+        if let Ok(r) = timeout(remaining, &mut conn).await {
+            r?;
+            return Ok(());
+        }
+    }
 }

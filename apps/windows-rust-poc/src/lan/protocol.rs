@@ -46,9 +46,12 @@ pub fn proof(target: &str, action: &str, nonce: &str, body: &str) -> String {
 
 // Reject duplicate keys before JSON is converted to a map.
 pub fn parse(data: &[u8]) -> Result<Value> {
+    parse_json::<LIMIT>(data)
+}
+pub fn parse_json<const MAX: u64>(data: &[u8]) -> Result<Value> {
     use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-    struct Json(u8);
-    impl<'de> DeserializeSeed<'de> for Json {
+    struct Json<const B: u64>(u8);
+    impl<'de, const B: u64> DeserializeSeed<'de> for Json<B> {
         type Value = Value;
         fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<Value, D::Error> {
             if self.0 > 16 {
@@ -57,7 +60,7 @@ pub fn parse(data: &[u8]) -> Result<Value> {
             d.deserialize_any(self)
         }
     }
-    impl<'de> Visitor<'de> for Json {
+    impl<'de, const B: u64> Visitor<'de> for Json<B> {
         type Value = Value;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("LAN JSON")
@@ -66,7 +69,7 @@ pub fn parse(data: &[u8]) -> Result<Value> {
             let mut out = serde_json::Map::new();
             while let Some(k) = m.next_key::<String>()? {
                 if out
-                    .insert(k, m.next_value_seed(Json(self.0 + 1))?)
+                    .insert(k, m.next_value_seed(Json::<B>(self.0 + 1))?)
                     .is_some()
                 {
                     return Err(de::Error::custom("duplicate"));
@@ -76,13 +79,13 @@ pub fn parse(data: &[u8]) -> Result<Value> {
         }
         fn visit_seq<S: SeqAccess<'de>>(self, mut s: S) -> std::result::Result<Value, S::Error> {
             let mut a = Vec::new();
-            while let Some(v) = s.next_element_seed(Json(self.0 + 1))? {
+            while let Some(v) = s.next_element_seed(Json::<B>(self.0 + 1))? {
                 a.push(v)
             }
             Ok(Value::Array(a))
         }
         fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Value, E> {
-            if v > LIMIT {
+            if v > B {
                 return Err(E::custom("integer"));
             }
             Ok(v.into())
@@ -98,7 +101,7 @@ pub fn parse(data: &[u8]) -> Result<Value> {
         }
     }
     let mut d = serde_json::Deserializer::from_slice(data);
-    let v = Json(0).deserialize(&mut d)?;
+    let v = Json::<MAX>(0).deserialize(&mut d)?;
     d.end()?;
     Ok(v)
 }
@@ -152,7 +155,11 @@ impl Hello {
                 &bytes(field(v, "signature")?)?,
             )
             .map_err(|_| anyhow!("signature"))?;
-        parse(body.as_bytes())
+        if action.starts_with("file-v2-") {
+            parse_json::<{ i64::MAX as u64 }>(body.as_bytes())
+        } else {
+            parse(body.as_bytes())
+        }
     }
 }
 

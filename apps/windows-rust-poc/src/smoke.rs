@@ -20,6 +20,9 @@ pub struct Smoke {
 }
 
 impl Smoke {
+    pub fn show_files(&self) -> bool {
+        self.step == 4
+    }
     pub fn advance(&mut self, cx: &mut App, tray: &native::Tray, db: &Store, tx: &Sender<Command>) {
         let windows = cx.windows();
         assert!(tray.hotkey, "Hotkey registration failed");

@@ -25,6 +25,73 @@ private actor Server: DavTransport {
     }
 }
 
+private actor ProgressLog {
+    var updates = [DavProgress]()
+    var refreshes = 0
+    func record(_ item: DavProgress) { updates.append(item) }
+    func refresh() { refreshes += 1 }
+}
+
+@Test func davPagedProgress() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let a = try History(directory: root)
+    let b = try History(directory: root.appendingPathComponent("receiver"))
+    let server = Server(interrupt: false)
+    let sender = DavSync(server,history: a)
+    let log = ProgressLog()
+    let receiver = DavSync(server,history: b) { await log.record($0) }
+    let repo = try await sender.join(create: true)
+    for index in 1...130 { try await a.paste(text: "private \(index)") }
+    _ = try await sender.run(repository: repo) {}
+    _ = try await receiver.run(repository: repo) { await log.refresh() }
+    let updates = await log.updates
+    #expect(updates.first?.stage == "核对仓库")
+    #expect(updates.filter { $0.stage.hasSuffix("下载批次") }.map(\.completed) == [0,1,2])
+    #expect(updates.filter { $0.stage.hasPrefix("提交批次") }.map(\.completed) == [0,64,128])
+    #expect(updates.filter { $0.stage == "核对正文" }.map(\.completed) == [0,64,128,130])
+    #expect(updates.last?.total == 130)
+    #expect(updates.allSatisfy { !$0.description.contains("private") && !$0.description.contains(a.deviceID) })
+    #expect(await log.refreshes == 1)
+    #expect(try await receiver.pending(repo) == 0)
+    #expect(try await b.items().count == 130)
+}
+
+private extension History {
+    func injectInvalidCursor() throws {
+        try db.run("INSERT INTO cursors VALUES(?,?)", [newID(),"invalid"])
+    }
+}
+
+@Test func davInvalidCursorIsRecoverable() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let history = try History(directory: root)
+    try await history.injectInvalidCursor()
+    await #expect(throws: ClipError.storage) { try await history.cursors() }
+}
+
+#if canImport(ImageIO)
+@Test func davImageOriginalRoundTrip() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let a = try History(directory: root)
+    let b = try History(directory: root.appendingPathComponent("receiver"))
+    let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+    try await a.paste(picture: Picture.importing(png))
+    let server = Server(interrupt: false)
+    let sender = DavSync(server,history: a)
+    let repo = try await sender.join(create: true)
+    _ = try await sender.run(repository: repo) {}
+    let log = ProgressLog()
+    let receiver = DavSync(server,history: b) { await log.record($0) }
+    #expect(try await receiver.run(repository: repo) {} == 0)
+    let event = try #require(try await b.events().first)
+    #expect(try await b.read(event) == png)
+    #expect(await log.updates.contains { $0.stage == "下载正文" })
+}
+#endif
+
 @Test func davResume() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
     defer { try? FileManager.default.removeItem(at: root) }

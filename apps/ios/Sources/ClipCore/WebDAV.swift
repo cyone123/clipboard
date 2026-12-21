@@ -18,7 +18,7 @@ struct DavDownload: Sendable {
     init(file: URL, total: Int) {
         self.file = file
         self.total = total
-        let saved = (try? Data(contentsOf: file)) ?? Data()
+        let saved = (try? Data(contentsOf: file, options: .mappedIfSafe)) ?? Data()
         prefix = saved.count < total ? saved : Data()
     }
 
@@ -76,6 +76,7 @@ private final class DavSession: Sendable {
         }
         let hash = url.lastPathComponent
         let verify = method == "GET" && hash.isHex(64)
+        if verify { result.bytes.reserveCapacity(limit) }
         var digest = SHA256()
         var checked = 0
         do {
@@ -181,7 +182,8 @@ public actor WebDAV: DavTransport {
         try Task.checkCancellation()
         if let stored = try await history.value(account,"cooldown") {
             let parts = stored.split(separator: ":")
-            if let code = Int(parts[0]), let time = Double(parts[1]), time > Date().timeIntervalSince1970 {
+            if parts.count == 2, let code = Int(parts[0]), let time = Double(parts[1]),
+               time.isFinite, time > Date().timeIntervalSince1970 {
                 throw DavError.cooling(code,Date(timeIntervalSince1970: time))
             }
         }

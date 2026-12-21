@@ -122,8 +122,7 @@ extension History {
             guard String(data: bytes, encoding: .utf8) != nil else { return nil }
         } else {
             #if canImport(ImageIO)
-            guard let image = try? Picture.importing(bytes), !image.normalized, image.mime == event.mime,
-                  image.width == event.width, image.height == event.height else { return nil }
+            guard Picture.matches(bytes, asset: event, checkDecoding: false) else { return nil }
             #else
             return nil
             #endif
@@ -161,6 +160,7 @@ extension History {
         var size = try encoder.encode(batch).count
         var end = ""
         for row in entries {
+            try Task.checkCancellation()
             let event = try Change.decode(Data(row[1].utf8))
             var next = record(event, version: version)
             var length = try encoder.encode(next).count + (batch.records.isEmpty ? 0 : 1)

@@ -51,7 +51,13 @@ extension History {
     public func cursors() throws -> [String:Int] {
         let rows = try db.rows("SELECT origin,seq FROM cursors")
         guard rows.count <= 256 else { throw ClipError.invalidEvent }
-        return Dictionary(uniqueKeysWithValues: rows.map { ($0[0], Int($0[1])!) })
+        var result = [String:Int]()
+        for row in rows {
+            guard row[0].isHex(32), let seq = Int(row[1]), (0...Change.maxInteger).contains(seq)
+            else { throw ClipError.storage }
+            result[row[0]] = seq
+        }
+        return result
     }
 
     public func page(after remote: [String:Int]) throws -> [Change] {
@@ -88,7 +94,9 @@ extension History {
 
     public func read(_ asset: Change) throws -> Data? {
         guard let hash = asset.payloadHash, hash.isHex(64), hasBody(hash) else { return nil }
-        let data = try Data(contentsOf: bodies.appendingPathComponent(hash))
+        let file = bodies.appendingPathComponent(hash)
+        guard try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == asset.byteSize else { throw ClipError.invalidPayload }
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
         guard data.count == asset.byteSize, data.digest.hex == hash else { throw ClipError.invalidPayload }
         return data
     }
@@ -101,9 +109,7 @@ extension History {
             guard String(data: data, encoding: .utf8) != nil else { throw ClipError.invalidPayload }
         } else {
             #if canImport(ImageIO)
-            let picture = try Picture.importing(data)
-            guard !picture.normalized, picture.mime == asset.mime, picture.width == asset.width,
-                  picture.height == asset.height else { throw ClipError.invalidPayload }
+            guard Picture.matches(data, asset: asset, checkDecoding: true) else { throw ClipError.invalidPayload }
             #else
             throw ClipError.unsupportedImage
             #endif

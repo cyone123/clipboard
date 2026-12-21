@@ -4,6 +4,22 @@ import ImageIO
 import UniformTypeIdentifiers
 
 extension Picture {
+    // Synced originals are already encoded. Do not normalize or render a full-size
+    // replacement while verifying the journal or installing an incoming blob.
+    static func matches(_ bytes: Data, asset: Change, checkDecoding: Bool) -> Bool {
+        autoreleasepool {
+            let options = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard let source = CGImageSourceCreateWithData(bytes as CFData, options),
+                  CGImageSourceGetStatus(source) == .statusComplete,
+                  let type = CGImageSourceGetType(source) as String?,
+                  UTType(type)?.preferredMIMEType == asset.mime,
+                  let info = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+                  info[kCGImagePropertyPixelWidth] as? Int == asset.width,
+                  info[kCGImagePropertyPixelHeight] as? Int == asset.height else { return false }
+            return !checkDecoding || thumbnail(bytes, pixels: 128) != nil
+        }
+    }
+
     public static func importing(_ bytes: Data) throws -> Picture {
         guard (1...Change.imageLimit).contains(bytes.count) else { throw ClipError.invalidPayload }
         guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),

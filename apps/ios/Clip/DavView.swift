@@ -49,6 +49,7 @@ struct DavView: View {
                 Button(migration ? "检查旧库并准备迁移" : "保存并同步") { confirm = true }
                 if !message.isEmpty { Text(message) }
                 if !migration && model.mode == .dav { Text(model.status).foregroundStyle(.secondary) }
+                DavProgressRow(activity: model.davActivity)
             }
             if !saved.repository.isEmpty {
                 Section("已保存的仓库 · v\(saved.version)") {
@@ -99,7 +100,12 @@ struct DavView: View {
         guard job == nil else { return }
         message = action == .prepare ? "正在核对旧库…" : "连接中…"
         job = Task {
-            defer { job = nil; model.finishConfiguration() }
+            defer {
+                job = nil
+                if migration { model.refresh += 1 }
+                model.davActivity.finish()
+                model.finishConfiguration()
+            }
             await model.beginConfiguration()
             do {
                 try Task.checkCancellation()
@@ -112,20 +118,25 @@ struct DavView: View {
                 }
                 let same = !saved.repository.isEmpty && key == (try? saved.target())
                 let version = same ? saved.version : 2
-                let sync = DavSync(transport, history: model.history, version: version)
+                let activity = model.davActivity
+                let sync = DavSync(transport, history: model.history, version: version) { value in
+                    await activity.update(value)
+                }
                 let id: String
                 if action == .save {
                     id = try await sync.join(create: !same, expected: same ? saved.repository : nil)
                 } else {
                     guard !same else { throw DavError.occupied }
                     model.switchTo(.off)
-                    let source = try DavSync(saved.connect(model.history), history: model.history, version: 1)
+                    let source = try DavSync(saved.connect(model.history), history: model.history, version: 1) { value in
+                        await activity.update(value)
+                    }
                     if action == .prepare {
-                        missing = try await source.prepareMigration(saved.repository) { @MainActor in model.refresh += 1 }
+                        missing = try await source.prepareMigration(saved.repository) {}
                         message = "检查完成，当前同步已暂停"
                         return
                     }
-                    id = try await source.migrate(saved.repository, to: sync, targetKey: key) { @MainActor in model.refresh += 1 }
+                    id = try await source.migrate(saved.repository, to: sync, targetKey: key) {}
                 }
                 try Task.checkCancellation()
                 account.repository = id

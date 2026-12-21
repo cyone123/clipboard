@@ -34,15 +34,35 @@ public protocol DavTransport: Sendable {
 
 private struct Library: Codable { let protocolVersion: Int; let repositoryId: String }
 
+public struct DavProgress: Sendable, Equatable {
+    public let stage: String
+    public let completed: Int
+    public let total: Int
+
+    init(_ stage: String, _ completed: Int = 0, _ total: Int = 0) {
+        self.stage = stage
+        self.completed = completed
+        self.total = total
+    }
+
+    public var description: String {
+        total > 0 ? "\(stage) · \(completed)/\(total)" : stage
+    }
+}
+
 public struct DavSync: Sendable {
     private let transport: any DavTransport
     private let history: History
     private let version: Int
     private let metadata = "metadata/protocol.json"
-    public init(_ transport: any DavTransport, history: History, version: Int = 2) {
+    private let progress: @Sendable (DavProgress) async -> Void
+
+    public init(_ transport: any DavTransport, history: History, version: Int = 2,
+                progress: @escaping @Sendable (DavProgress) async -> Void = { _ in }) {
         self.transport = transport
         self.history = history
         self.version = version
+        self.progress = progress
     }
 
     private func scope(_ repo: String) -> String {
@@ -59,6 +79,7 @@ public struct DavSync: Sendable {
     }
 
     public func join(create: Bool, expected: String? = nil, migrationID: String? = nil) async throws -> String {
+        await progress(DavProgress("核对仓库"))
         guard [1,2].contains(version) else { throw DavError.version }
         if let id = try await library() {
             guard expected == nil || expected == id else { throw DavError.identity }
@@ -92,25 +113,32 @@ public struct DavSync: Sendable {
 
     private func pull(_ repo: String, refresh: @Sendable () async -> Void) async throws -> Bool {
         let key = scope(repo)
+        await progress(DavProgress("获取设备列表"))
         try await history.drainInline(key)
         let writers = try await transport.writers()
         guard writers.count <= 256, writers.count < 256 || writers.contains(history.deviceID) else { throw DavError.invalid }
         var broken = try await !history.knownWriters(key).isSubset(of: writers)
-        for id in writers where id != history.deviceID {
+        let peers = writers.filter { $0 != history.deviceID }
+        for (index,id) in peers.enumerated() {
             guard id.isHex(32) else { throw DavError.invalid }
             do {
+                let device = "设备 \(index+1)/\(peers.count)"
+                await progress(DavProgress("\(device) · 核对进度"))
                 let end = try await head(repo, id).seq
                 var read = try await history.position(key, "read:" + id)
                 guard read <= end else { throw DavError.gap }
+                let start = read
                 while read < end {
                     try Task.checkCancellation()
+                    await progress(DavProgress("\(device) · 下载批次",read-start,end-start))
                     let path = DavBatch.path(id, read+1)
                     guard let bytes = try await transport.get(path, limit: 262144) else { throw DavError.gap }
+                    await progress(DavProgress("\(device) · 合并批次",read-start,end-start))
                     let batch = try DavBatch.decode(bytes, repo: repo, writer: id, seq: read+1, version: version)
                     try await history.merge(batch, scope: key)
                     read += 1
-                    await refresh()
                 }
+                if read > start { await refresh() }
             } catch let error as DavError {
                 guard case .gap = error else { throw error }
                 broken = true
@@ -121,13 +149,16 @@ public struct DavSync: Sendable {
 
     private func blob(_ hash: String) -> String { "blobs/\(hash.prefix(2))/\(hash)" }
 
-    private func upload(_ event: Change, key: String, retry: Bool) async throws {
+    private func upload(_ event: Change, key: String, retry: Bool, original: Data? = nil) async throws {
         guard let hash = event.payloadHash, try await history.value(key,"ack:" + hash) == nil else { return }
         let path = blob(hash)
         if retry, let existing = try await transport.get(path, limit: event.byteSize) {
             guard existing.count == event.byteSize, existing.digest.hex == hash else { throw DavError.invalid }
         } else {
-            guard let bytes = await history.original(event) else { throw DavError.frozen }
+            let bytes: Data
+            if let original { bytes = original }
+            else if let local = await history.original(event) { bytes = local }
+            else { throw DavError.frozen }
             try await transport.create(path, bytes: bytes, version: version)
         }
         try await history.set(key,"ack:" + hash,"1")
@@ -135,25 +166,36 @@ public struct DavSync: Sendable {
 
     private func push(_ repo: String) async throws {
         let key = scope(repo), writer = history.deviceID
+        await progress(DavProgress("核对本机发布进度"))
         var published = try await history.position(key, "published")
         var remote = try await head(repo, writer)
         var retry = try await history.value(key, "pending") != nil
         guard remote.seq == published || (retry && remote.seq == published + 1) else { throw DavError.gap }
-        while let bytes = try await history.freeze(key, repo: repo, version: version, published: published) {
+        var sent = 0
+        let total = try await history.unpublishedCount(key)
+        while true {
             try Task.checkCancellation()
+            await progress(DavProgress("整理待发布事件",sent,max(sent,total)))
+            guard let bytes = try await history.freeze(key, repo: repo, version: version, published: published) else { break }
             let seq = published + 1
             let batch = try DavBatch.decode(bytes, repo: repo, writer: writer, seq: seq, version: version)
             let path = DavBatch.path(writer, seq)
+            let count = max(total,sent + batch.records.count)
+            if retry { await progress(DavProgress("恢复批次 \(seq)",sent,count)) }
             if retry, let existing = try await transport.get(path, limit: 262144) {
                 guard existing == bytes else { throw DavError.gap }
             } else {
                 guard remote.seq == published else { throw DavError.gap }
-                for record in batch.records where record.payload?.kind == .blob {
+                let blobs = batch.records.filter { $0.payload?.kind == .blob }
+                for (index,record) in blobs.enumerated() {
+                    await progress(DavProgress("批次 \(seq) · 上传正文",index,blobs.count))
                     try await upload(record.event, key: key, retry: retry)
                 }
+                await progress(DavProgress("上传批次 \(seq) · 已发布事件",sent,count))
                 try await transport.create(path, bytes: bytes, version: version)
             }
             if remote.seq != seq {
+                await progress(DavProgress("提交批次 \(seq) · 已发布事件",sent,count))
                 let next: Data
                 if let stored = try await history.value(key, "head") {
                     next = Data(stored.utf8)
@@ -169,6 +211,7 @@ public struct DavSync: Sendable {
                 remote = (seq,next)
             }
             try await history.commitHead(key, batch: batch)
+            sent += batch.records.count
             published = seq
             retry = false
         }
@@ -176,37 +219,52 @@ public struct DavSync: Sendable {
 
     private func repair(_ repo: String, readOnly: Bool = false, refresh: @Sendable () async -> Void) async throws -> Int {
         let key = scope(repo)
-        var failed = 0
-        for asset in try await history.activeAssets() {
+        await progress(DavProgress("统计正文"))
+        let total = try await history.activeAssetCount()
+        var failed = 0, checked = 0
+        var cursor = ""
+        while true {
             try Task.checkCancellation()
-            guard let hash = asset.payloadHash else { continue }
-            let retry = "retry:" + hash
-            do {
-                let present = await history.hasBody(hash)
-                if present && version == 2, try await history.value(key,"missing:" + hash) == nil { continue }
-                if present && version == 1 && !readOnly, try await history.value(key,"ack:" + hash) != nil { continue }
-                if present, await history.original(asset) != nil {
-                    if readOnly { continue }
-                    try await upload(asset, key: key, retry: try await history.value(key,retry) != nil)
-                } else {
-                    if !readOnly, try await history.position(key,retry) > Int(Date().timeIntervalSince1970) {
-                        failed += 1
-                        continue
-                    }
-                    guard asset.byteSize <= Change.imageLimit else { throw ClipError.unavailable }
-                    let data = try await transport.download(blob(hash),hash: hash,size: asset.byteSize)
-                    try await history.install(data, for: asset)
-                    try await history.set(key, "ack:" + hash, "1")
-                    await refresh()
-                }
-                try await history.clear(key, "missing:" + hash)
-                try await history.clear(key,retry)
-            } catch {
+            await progress(DavProgress("核对正文",checked,max(total,checked)))
+            let page = try await history.davAssets(after: cursor)
+            guard let last = page.last else { break }
+            cursor = last.contentId
+            var changed = false
+            for asset in page {
+                defer { checked += 1 }
                 try Task.checkCancellation()
-                if case DavError.cooling = error { throw error }
-                try await history.set(key,retry,String(Int(Date().timeIntervalSince1970) + 300))
-                failed += 1
+                guard let hash = asset.payloadHash else { continue }
+                let retry = "retry:" + hash
+                do {
+                    let present = await history.hasBody(hash)
+                    if present && version == 2, try await history.value(key,"missing:" + hash) == nil { continue }
+                    if present && version == 1 && !readOnly, try await history.value(key,"ack:" + hash) != nil { continue }
+                    if present, let bytes = await history.original(asset) {
+                        if readOnly { continue }
+                        await progress(DavProgress("补传正文",checked,total))
+                        try await upload(asset, key: key, retry: try await history.value(key,retry) != nil, original: bytes)
+                    } else {
+                        if !readOnly, try await history.position(key,retry) > Int(Date().timeIntervalSince1970) {
+                            failed += 1
+                            continue
+                        }
+                        guard asset.byteSize <= Change.imageLimit else { throw ClipError.unavailable }
+                        await progress(DavProgress("下载正文",checked,total))
+                        let data = try await transport.download(blob(hash),hash: hash,size: asset.byteSize)
+                        try await history.install(data, for: asset)
+                        try await history.set(key, "ack:" + hash, "1")
+                        changed = true
+                    }
+                    try await history.clear(key, "missing:" + hash)
+                    try await history.clear(key,retry)
+                } catch {
+                    try Task.checkCancellation()
+                    if case DavError.cooling = error { throw error }
+                    try await history.set(key,retry,String(Int(Date().timeIntervalSince1970) + 300))
+                    failed += 1
+                }
             }
+            if changed { await refresh() }
         }
         return failed
     }
@@ -226,16 +284,44 @@ public struct DavSync: Sendable {
 }
 
 extension History {
-    func pendingDav(_ scope: String) throws -> Int {
+    func unpublishedCount(_ scope: String) throws -> Int {
         let offset = try position(scope,"position")
         let rows = try db.rows("SELECT count(*) FROM events WHERE rowid>?", [String(offset)])
-        var count = Int(rows[0][0]) ?? 0
-        for event in try activeAssets() {
-            guard let hash = event.payloadHash else { continue }
-            if !hasBody(hash) { count += 1 }
-            else if try value(scope,"missing:" + hash) != nil { count += 1 }
-        }
+        guard let value = rows.first?.first, let count = Int(value) else { throw ClipError.storage }
         return count
+    }
+
+    func activeAssetCount() throws -> Int {
+        let rows = try db.rows("SELECT count(DISTINCT content) FROM lives WHERE removed=0 AND asset IS NOT NULL")
+        guard let value = rows.first?.first, let count = Int(value) else { throw ClipError.storage }
+        return count
+    }
+
+    // Page by content identity so deletes during a transfer do not shift an OFFSET.
+    func davAssets(after cursor: String) throws -> [Change] {
+        let rows = try db.rows("""
+            SELECT events.json FROM lives JOIN events ON events.op=lives.asset
+            WHERE lives.content>? AND removed=0
+            GROUP BY lives.content ORDER BY lives.content LIMIT 64
+            """, [cursor])
+        let decoder = JSONDecoder()
+        return try rows.map { try decoder.decode(Change.self, from: Data($0[0].utf8)) }
+    }
+
+    func pendingDav(_ scope: String) throws -> Int {
+        var count = try unpublishedCount(scope)
+        var cursor = ""
+        while true {
+            try Task.checkCancellation()
+            let page = try davAssets(after: cursor)
+            guard let last = page.last else { return count }
+            cursor = last.contentId
+            for event in page {
+                guard let hash = event.payloadHash else { continue }
+                if !hasBody(hash) { count += 1 }
+                else if try value(scope,"missing:" + hash) != nil { count += 1 }
+            }
+        }
     }
 }
 

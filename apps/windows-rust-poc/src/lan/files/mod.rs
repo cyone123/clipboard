@@ -87,6 +87,8 @@ struct Job {
     #[serde(skip)]
     abort: Option<tokio::task::AbortHandle>,
     #[serde(skip)]
+    cancelled: Rc<tokio::sync::Notify>,
+    #[serde(skip)]
     rate: (u64, u64, u64),
 }
 impl Job {
@@ -113,6 +115,7 @@ impl Job {
             activity: now(),
             dirty: true,
             abort: None,
+            cancelled: Default::default(),
             rate: (now(), 0, 0),
         }
     }
@@ -174,6 +177,7 @@ impl Job {
             abort.abort()
         }
         if terminal(state) {
+            self.cancelled.notify_waiters();
             self.file = None;
             self.pages.clear();
             for e in &mut self.entries {
@@ -232,9 +236,24 @@ impl Job {
         e.receipt = self.remote;
         self.aggregate();
     }
+    // Journal only the completed item between checkpoints. A large batch must
+    // not serialize its entire manifest for each file that reaches disk.
+    fn journal(&mut self, db: &Connection, i: usize) -> Result<()> {
+        if !self.batch() || terminal(&self.state) {
+            return self.save(db);
+        }
+        db.execute(
+            "INSERT OR REPLACE INTO ft_result VALUES(?,?,?)",
+            params![self.id, i, serde_json::to_vec(&self.entries[i])?],
+        )?;
+        Ok(())
+    }
     fn save(&mut self, db: &Connection) -> Result<()> {
         if self.dirty && !self.entries.is_empty() {
-            db.execute("INSERT INTO ft_jobs(id,body) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![self.id,serde_json::to_vec(self)?])?;
+            let tx = db.unchecked_transaction()?;
+            tx.execute("INSERT INTO ft_jobs(id,body) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![self.id,serde_json::to_vec(self)?])?;
+            tx.execute("DELETE FROM ft_result WHERE job=?", [&self.id])?;
+            tx.commit()?;
             self.dirty = false;
         }
         Ok(())
@@ -283,6 +302,7 @@ impl Files {
     pub fn load(db: &Connection) -> Result<Self> {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS ft_jobs(id TEXT PRIMARY KEY,body BLOB);
+            CREATE TABLE IF NOT EXISTS ft_result(job TEXT,idx INTEGER,body BLOB,PRIMARY KEY(job,idx));
             CREATE TABLE IF NOT EXISTS ft_partial(path TEXT PRIMARY KEY);",
         )?;
         for row in db
@@ -296,6 +316,15 @@ impl Files {
         let mut q = db.prepare("SELECT body FROM ft_jobs ORDER BY rowid DESC LIMIT 256")?;
         for x in q.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
             let mut job: Job = serde_json::from_slice(&x?)?;
+            for row in db
+                .prepare("SELECT idx,body FROM ft_result WHERE job=?")?
+                .query_map([&job.id], |r| {
+                    Ok((r.get::<_, usize>(0)?, r.get::<_, Vec<u8>>(1)?))
+                })?
+            {
+                let (i, body) = row?;
+                job.entries[i] = serde_json::from_slice(&body)?;
+            }
             if !terminal(&job.state) {
                 job.set("interrupted")
             }
@@ -325,6 +354,7 @@ impl Files {
                 .context("任务已满")?
                 .id
                 .clone();
+            db.execute("DELETE FROM ft_result WHERE job=?", [&oldest])?;
             db.execute("DELETE FROM ft_jobs WHERE id=?", [&oldest])?;
             self.jobs.remove(&oldest);
         }
@@ -379,6 +409,9 @@ impl Files {
         let time = now();
         for j in self.jobs.values_mut() {
             if stop.is_some_and(|p| p.is_empty() || p == j.peer) {
+                if let Some(operation) = j.abort.take() {
+                    operation.abort()
+                }
                 j.set("cancelled")
             }
             if !terminal(&j.state) {
@@ -511,6 +544,7 @@ impl Node {
                     peer::decide(state, id.clone(), if reject { "reject" } else { "cancel" })
                 }
                 j.set(if reject { "rejected" } else { "cancelled" });
+                j.save(&self.db)?;
             }
         }
         self.files.revision = random(16);

@@ -32,7 +32,10 @@ impl Remote {
         batch: bool,
         action: &str,
         value: Value,
-    ) -> Result<hyper::Response<Incoming>> {
+    ) -> Result<(
+        hyper::Response<Incoming>,
+        hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    )> {
         let version = if batch { "v2" } else { "v1" };
         let nonce = self
             .client
@@ -61,17 +64,16 @@ impl Remote {
         let req = req
             .header("Host", addr.to_string())
             .header("X-Clip-File-Versions", "1,2")
-            .header("Connection", "close")
             .body(Full::new(if action == "download" {
                 Bytes::new()
             } else {
                 Bytes::from(bytes)
             }))?;
-        Ok(sender.send_request(req).await?)
+        Ok((sender.send_request(req).await?, sender))
     }
     async fn call(&self, batch: bool, action: &str, value: Value) -> Result<Value> {
         timeout(Duration::from_secs(36), async {
-            let r = self.request(batch, action, value).await?;
+            let (r, _connection) = self.request(batch, action, value).await?;
             if r.status() == 404 && action == "capabilities" {
                 return Ok(Value::Null);
             }
@@ -113,6 +115,7 @@ impl Remote {
             .values()
             .filter(|j| {
                 j.remote
+                    && j.abort.as_ref().is_none_or(|a| a.is_finished())
                     && j.peer == *p
                     && batch == j.batch()
                     && j.entries.iter().any(|e| e.receipt)
@@ -120,7 +123,7 @@ impl Remote {
             .map(|j| j.id.clone())
             .collect::<Vec<_>>();
         for id in pending {
-            self.receipts(state, &id).await?
+            let _ = self.receipts(state, &id).await;
         }
         let value = if batch {
             json!({"receive":true,"send":true})
@@ -206,9 +209,12 @@ impl Remote {
                     },
                 )
             };
-            self.call(batch, action, key).await?;
+            let result = self.request(batch, action, key);
+            let (response, _connection) = timeout(Duration::from_secs(35), result).await??;
+            ensure!(matches!(response.status().as_u16(), 200 | 400 | 403 | 404));
             let mut n = state.borrow_mut();
             if let Some(j) = n.files.jobs.get_mut(id) {
+                j.activity = now();
                 j.entries[i].receipt = false;
                 j.dirty = true
             }
@@ -234,7 +240,9 @@ impl Remote {
             i,
             Rc::new(Cell::new(Instant::now())),
         )?;
-        let r = timeout(
+        // Kestrel can flush a zero-length response before the host has
+        // committed its receipt. Closing then signals RequestAborted.
+        let (r, connection) = timeout(
             Duration::from_secs(60),
             self.request(batch, "download", key.clone()),
         )
@@ -245,7 +253,16 @@ impl Remote {
             let mut query = key.clone();
             query["index"] = json!(i / 128);
             query["entry"] = Value::Null;
-            let page = self.call(true, "details", query).await?;
+            // The original Windows host can finish writing HTTP before it
+            // commits the digest. Poll metadata only, never redownload bytes.
+            let mut page = self.call(true, "details", query.clone()).await?;
+            for _ in 0..20 {
+                if page["results"][i % 128]["state"] != "transferring" {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+                page = self.call(true, "details", query.clone()).await?;
+            }
             let detail = &page["results"][i % 128];
             ensure!(
                 detail["id"] == key["entry"]
@@ -254,7 +271,12 @@ impl Remote {
                     && detail["state"] == "delivered"
             );
         }
-        stream.publish(temp, hash)
+        stream.publish(temp, hash)?;
+        if !batch {
+            self.receipts(state, id).await?;
+        }
+        drop(connection);
+        Ok(())
     }
     async fn receive(&self, state: &Shared, id: &str) -> Result<()> {
         let (batch, key, indices) = {
@@ -282,13 +304,18 @@ impl Remote {
                 }
             }
             if batch {
-                j.aggregate()
+                j.aggregate();
             }
+            let Node { files, db, .. } = &mut *n;
+            files.jobs.get_mut(id).unwrap().save(db)?;
         }
         self.receipts(state, id).await?;
         stream::iter(indices)
             .for_each_concurrent(2, |i| async move {
-                let _ = self.file(state, id, i).await;
+                if let Err(_error) = self.file(state, id, i).await {
+                    #[cfg(test)]
+                    eprintln!("file {i} failed: {_error:?}");
+                }
             })
             .await;
         self.receipts(state, id).await?;
@@ -415,7 +442,7 @@ pub(crate) async fn test_pull(host: Option<Shared>, client: Shared, peer: &Hello
                 ensure!(
                     j.state != "failed" && j.state != "partial",
                     "transfer failed: {:?}",
-                    j.entries
+                    j.entries.iter().map(|e| &e.state).collect::<Vec<_>>()
                 );
                 j.state == "saved" && !j.entries.iter().any(|e| e.receipt)
             };

@@ -93,3 +93,40 @@ async fn safe_publish_and_retry() -> Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn checkpoint_recovers_only_published_items() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let mut files = Files::load(&db)?;
+    let entries = (0..3)
+        .map(|i| {
+            Entry::new(Item {
+                id: random(16),
+                kind: "file".into(),
+                path: format!("{i}"),
+                size: Some(0),
+            })
+        })
+        .collect::<Vec<_>>();
+    let id = random(16);
+    let summary = disk::validate(&entries, &id, None)?;
+    let mut j = Job::new(id.clone(), random(16), false, true, Some(summary), entries);
+    j.set("accepted");
+    files.insert(&db, j)?;
+    let j = files.jobs.get_mut(&id).unwrap();
+    j.begin(0)?;
+    j.begin(1)?;
+    assert!(j.begin(2).is_err());
+    j.finish(0, hash([]));
+    j.journal(&db, 0)?;
+    let restored = Files::load(&db)?;
+    let recovered = &restored.jobs[&id];
+    assert_eq!(recovered.state, "interrupted");
+    assert!(recovered.entries[0].receipt);
+    assert_eq!(recovered.entries[0].state, "saved");
+    assert_eq!(recovered.entries[1].state, "failed");
+    j.set("cancelled");
+    assert!(j.begin(2).is_err());
+    assert_eq!(j.entries[0].state, "saved");
+    Ok(())
+}

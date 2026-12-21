@@ -10,6 +10,8 @@ pub(super) struct Page {
     retry: Option<String>,
     detail: Option<String>,
     page: usize,
+    more: usize,
+    roots: usize,
 }
 fn size(n: u64) -> String {
     if n < 1024 {
@@ -127,34 +129,39 @@ impl Panel {
                 Ok(Ok(_)) => Ok(Vec::new()),
                 _ => Err("无法打开系统文件选择器".into()),
             };
-            let _ = view.update(cx, |this, cx| {
-                this.picking = false;
-                if let Some(page) = &mut this.transfer {
-                    match result {
-                        Ok(items) if !items.is_empty() => {
-                            if items.len() + page.entries.len() > 10000 {
-                                this.error = Some("每次最多 10000 项".into())
-                            } else {
-                                page.entries.extend(items);
-                                page.detail = None;
-                                if page.peer.is_empty()
-                                    && let Some(peer) = this
-                                        .network
-                                        .peers
-                                        .iter()
-                                        .find(|p| p.2)
-                                        .or_else(|| this.network.peers.first())
-                                {
-                                    page.peer = peer.0.clone()
+            let _ =
+                view.update(cx, |this, cx| {
+                    this.picking = false;
+                    if let Some(page) = &mut this.transfer {
+                        match result {
+                            Ok(items) if !items.is_empty() => {
+                                if items.len() + page.entries.len() > 10000 {
+                                    this.error = Some("每次最多 10000 项".into())
+                                } else if items.iter().filter(|e| !e.item.path.contains('/')).any(
+                                    |e| page.entries.iter().any(|old| old.item.path == e.item.path),
+                                ) {
+                                    this.error = Some("有同名项目，请移除后重新选择".into())
+                                } else {
+                                    page.entries.extend(items);
+                                    page.detail = None;
+                                    if page.peer.is_empty()
+                                        && let Some(peer) = this
+                                            .network
+                                            .peers
+                                            .iter()
+                                            .find(|p| p.2)
+                                            .or_else(|| this.network.peers.first())
+                                    {
+                                        page.peer = peer.0.clone()
+                                    }
                                 }
                             }
+                            Err(e) => this.error = Some(e.into()),
+                            _ => {}
                         }
-                        Err(e) => this.error = Some(e.into()),
-                        _ => {}
                     }
-                }
-                cx.notify();
-            });
+                    cx.notify();
+                });
         })
         .detach();
         cx.notify();
@@ -371,20 +378,52 @@ impl Panel {
             if page.retry.is_some() {
                 draft = draft.child(hint(p, "请核对当前源文件和大小，确认后创建新邀请。"))
             }
-            for e in page
+            let roots = page
                 .entries
                 .iter()
                 .filter(|e| !e.item.path.contains('/'))
-                .take(16)
-            {
-                draft = draft.child(hint(
-                    p,
-                    format!(
-                        "{}   {}",
-                        e.item.path,
-                        e.item.size.map(size).unwrap_or_else(|| "文件夹".into())
-                    ),
-                ));
+                .collect::<Vec<_>>();
+            for (i, e) in roots.iter().enumerate().skip(page.roots * 8).take(8) {
+                let path = e.item.path.clone();
+                draft = draft.child(
+                    bar()
+                        .child(hint(p, path.clone()).flex_1().min_w_0().truncate())
+                        .child(hint(
+                            p,
+                            e.item.size.map(size).unwrap_or_else(|| "文件夹".into()),
+                        ))
+                        .when(page.retry.is_none(), |d| {
+                            d.child(
+                                tip(icon_button(("drop-root", i), "\u{e711}", p), "移除").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let page = this.transfer.as_mut().unwrap();
+                                        page.entries.retain(|e| {
+                                            e.item.path.split('/').next() != Some(path.as_str())
+                                        });
+                                        page.roots = 0;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        }),
+                );
+            }
+            if roots.len() > 8 {
+                let next = (page.roots + 1) % roots.len().div_ceil(8);
+                draft = draft.child(
+                    bar()
+                        .child(hint(
+                            p,
+                            format!("{}/{} 页", page.roots + 1, roots.len().div_ceil(8)),
+                        ))
+                        .child(
+                            self.button("切换清单页", "", false, w, cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.transfer.as_mut().unwrap().roots = next;
+                                    cx.notify()
+                                })),
+                        ),
+                );
             }
             draft = draft.child("选择接收设备");
             for (i, (id, name, online)) in self.network.peers.iter().enumerate() {
@@ -457,8 +496,24 @@ impl Panel {
         if self.network.enabled && self.network.files.rows.is_empty() {
             body = body.child(hint(p, "暂无传输记录。对方接受邀请后才会开始发送。"));
         }
-        for (i, r) in self.network.files.rows.iter().take(64).enumerate() {
+        for (i, r) in self
+            .network
+            .files
+            .rows
+            .iter()
+            .take(20 + page.more)
+            .enumerate()
+        {
             body = body.child(self.file_card(r, i, w, cx));
+        }
+        if self.network.files.rows.len() > 20 + page.more {
+            body = body.child(
+                self.button("查看更多传输", "", false, w, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.transfer.as_mut().unwrap().more += 20;
+                        cx.notify()
+                    })),
+            );
         }
         stack()
             .flex_1()

@@ -254,10 +254,14 @@ impl Node {
                 }
                 if e.state != "saved" {
                     e.state = "saved".into();
-                    j.aggregate()
+                    j.aggregate();
+                    j.journal(&self.db, i)?;
                 }
             }
             _ => bail!("action"),
+        }
+        if terminal(&j.state) || action == "commit" {
+            j.save(&self.db)?;
         }
         if !batch {
             f.revision = random(16)
@@ -508,7 +512,7 @@ impl Transfer {
             .body(Box::pin(StreamBody::new(data)) as Payload)?)
     }
     pub async fn write(&self, mut body: Incoming) -> Result<(disk::Temp, String, u64)> {
-        let mut tmp = {
+        let (mut tmp, cancelled) = {
             let n = self.state.borrow();
             let tmp = disk::Temp::new(
                 n.files.jobs[&self.id].entries[self.i]
@@ -520,15 +524,16 @@ impl Transfer {
                 "INSERT INTO ft_partial VALUES(?)",
                 [tmp.path.to_string_lossy()],
             )?;
-            tmp
+            (tmp, n.files.jobs[&self.id].cancelled.clone())
         };
         let mut h = Sha256::new();
         let mut pos = 0u64;
         loop {
-            let Some(frame) = tokio::time::timeout(Duration::from_secs(60), body.frame()).await?
-            else {
-                break;
+            let frame = tokio::select! {
+                _=cancelled.notified()=>bail!("cancelled"),
+                f=tokio::time::timeout(Duration::from_secs(60),body.frame())=>f?
             };
+            let Some(frame) = frame else { break };
             if let Ok(data) = frame?.into_data() {
                 for bytes in data.chunks(65536) {
                     pos = pos.checked_add(bytes.len() as u64).context("size")?;
@@ -553,9 +558,7 @@ impl Transfer {
         if !j.batch() {
             files.revision = random(16)
         }
-        if j.remote || terminal(&j.state) {
-            j.save(db)?;
-        }
+        j.journal(db, self.i)?;
         db.execute(
             "DELETE FROM ft_partial WHERE path=?",
             [path.to_string_lossy()],
@@ -573,5 +576,37 @@ impl Drop for Transfer {
             j.entries[self.i].receipt = j.remote;
             j.aggregate();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_cross_peer_and_replayed_decisions() -> Result<()> {
+        let db = crate::store::Store::open(Path::new(":memory:"))?.db;
+        let mut n = Node::new(db, 47381, async_channel::unbounded().0)?;
+        let mut a = n.id.hello.clone();
+        a.device_id = random(16);
+        a.listen_port = 0;
+        let mut b = a.clone();
+        b.device_id = random(16);
+        let id = random(16);
+        let offer = json!({"id":id,"name":"one","size":42});
+        let result = n.control_file(&a, false, "offer", offer.clone())?;
+        assert_eq!(n.control_file(&a, false, "offer", offer.clone())?, result);
+        assert!(n.control_file(&b, false, "offer", offer).is_err());
+        assert!(n.control_file(&a, false, "accept", json!(id)).is_err());
+        assert!(n.control_file(&b, false, "cancel", json!(id)).is_err());
+        assert_eq!(
+            n.control_file(&b, false, "list", json!({}))?["transfers"],
+            json!([])
+        );
+        n.files.jobs.get_mut(&id).unwrap().set("rejected");
+        assert_eq!(
+            n.control_file(&a, false, "cancel", json!(id))?["state"],
+            "rejected"
+        );
+        Ok(())
     }
 }

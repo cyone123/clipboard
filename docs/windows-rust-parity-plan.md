@@ -55,7 +55,8 @@
 - [ ] 按[原型说明](../apps/windows-rust-poc/README.md)验收真实 WebDAV 服务、跨设备同步和通道切换。
 - [x] 按 [WebDAV v2 设计](../protocol/webdav-v2.md)实现批量内联文本、单次回读、限流恢复与跨端迁移。v1 已弃用，迁移前保留兼容。已用隔离 HTTPS 服务验证正常及降级发布、Head 中断恢复、旧库迟到写入与 Rust 迁移。
 - [ ] 验收坚果云等实际服务的 v2 请求量、迁移与多端互通。其他客户端需独立实现 v2。
-- [ ] 单独落实 [文件传输 v1](../protocol/file-transfer-v1.md) 与 [批量和目录 v2](../protocol/file-transfer-v2.md)，含设备选择、接收确认、保存位置、进度、取消和失败清理。
+- [x] 在 Rust 进程和 GPUI 右下角传输页落实 [文件传输 v1](../protocol/file-transfer-v1.md) 与 [批量和目录 v2](../protocol/file-transfer-v2.md)，含设备选择、接收确认、保存位置、进度、取消和失败清理。
+- [ ] 按[原型说明](../apps/windows-rust-poc/README.md)真机验收文件选择、跨设备批量收发、大文件、系统通知和锁屏行为。
 - **验收**　加入 Rust 与原版、Android 的互操作测试。验证离线重连、重复回放、传输中断和拒收。同步不改系统剪贴板，不上传本机队列、文件历史、来源或设置。
 
 ### 7. 迁移与发布

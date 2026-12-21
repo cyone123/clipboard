@@ -238,11 +238,14 @@ pub fn prepare(job: &mut Job, dir: &Path, reuse: &HashMap<String, PathBuf>) -> R
     order.sort_by_key(|&i| job.entries[i].item.path.matches('/').count());
     let mut dirs = HashMap::from([(String::new(), dir.to_owned())]);
     let mut taken = HashSet::new();
+    // Resolve the complete mapping before changing the job or its directory tree.
+    let mut plans = Vec::new();
     for i in order {
-        let e = &mut job.entries[i];
+        let e = &job.entries[i];
         let (parent, name) = e.item.path.rsplit_once('/').unwrap_or(("", &e.item.path));
         let parent = dirs.get(parent).context("directory")?;
         let folder = e.item.kind == "directory";
+        let mut create = false;
         let path = if folder
             && let Some(p) = reuse.get(&e.item.path)
             && p.parent() == Some(parent)
@@ -252,13 +255,29 @@ pub fn prepare(job: &mut Job, dir: &Path, reuse: &HashMap<String, PathBuf>) -> R
             p.clone()
         } else {
             let p = unique(parent, name, &mut taken)?;
-            if folder {
-                fs::create_dir(&p)?
-            }
+            create = folder;
             p
         };
         if folder {
             dirs.insert(e.item.path.clone(), path.clone());
+        }
+        plans.push((i, path, create));
+    }
+    let mut created = Vec::new();
+    for (_, path, create) in &plans {
+        if *create {
+            if let Err(error) = fs::create_dir(path) {
+                for p in created.into_iter().rev() {
+                    let _ = fs::remove_dir(p);
+                }
+                return Err(error.into());
+            }
+            created.push(path);
+        }
+    }
+    for (i, path, _) in plans {
+        let e = &mut job.entries[i];
+        if e.item.kind == "directory" {
             e.state = "saved".into();
         }
         e.local = Some(path);

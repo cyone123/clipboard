@@ -1,6 +1,6 @@
 # Clip WebDAV v2 设计草案
 
-> **Rust 原型和 iOS 已实现 v2，WinUI 和 Android 待迁移。** [WebDAV v1](webdav-v1.md) 已弃用，现有配置不会自动迁移。Rust 原型已通过坚果云同步实测，跨端互操作待验证。iOS 的[配置和迁移说明](../apps/ios/README.md)、[批次 Schema](schema/webdav-batch.v2.json) 和[共享测试向量](fixtures/webdav.v2.json) 已加入本分支。iOS 目前通过本机 Swift 测试和模拟服务验证，尚待真机互操作测试。
+> **Rust 原型和 iOS 已实现 v2，Android 待迁移。** [WebDAV v1](webdav-v1.md) 已弃用，现有配置不会自动迁移。iOS 的[配置和迁移说明](../apps/ios/README.md)、[批次 Schema](schema/webdav-batch.v2.json) 和[共享测试向量](fixtures/webdav.v2.json) 已加入本分支。
 
 ## 目标与取舍
 

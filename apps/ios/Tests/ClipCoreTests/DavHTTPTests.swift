@@ -15,6 +15,7 @@ private actor MockDAV {
 
     init(conditional: Bool = true) { self.conditional = conditional }
     func reset() { requests.removeAll() }
+    func addDirectory(_ path: String) { directories.insert(path) }
     func removeDirectory(_ path: String) { directories.remove(path) }
     func weakTag() { tag = "W/\"weak\"" }
     func limit(_ code: Int) { throttle = code }
@@ -86,6 +87,69 @@ private actor MockDAV {
     #expect(await mock.created == [base + "/metadata", base + "/streams", stream, stream + "/batches", stream + "/batches/0"])
 }
 
+private actor ListingStages {
+    var stages = [String]()
+    func record(_ progress: DavProgress) { stages.append(progress.stage) }
+}
+
+@Test func davListingCreatesOnlyWhenMissing() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let mock = MockDAV()
+    let history = try History(directory: root)
+    let dav = try WebDAV(location: location(),history: history,request: mock.request)
+    let stages = ListingStages()
+    _ = try await dav.writers { await stages.record($0) }
+    #expect(await mock.requests == ["PROPFIND","MKCOL","PROPFIND"])
+    #expect(await stages.stages.last?.hasPrefix("解析设备列表") == true)
+    await mock.reset()
+    _ = try await dav.writers { _ in }
+    #expect(await mock.requests == ["PROPFIND"])
+    await mock.reset()
+    await mock.limit(403)
+    await #expect(throws: DavError.self) { try await dav.writers { _ in } }
+    #expect(await mock.requests == ["PROPFIND"])
+}
+
+@Test func davStalledListingTimesOut() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let history = try History(directory: root)
+    let dav = try WebDAV(location: location(),history: history,listingTimeout: .milliseconds(50)) {
+        method,url,body,headers,_,_ in
+        #expect(method == "PROPFIND")
+        #expect(url.absoluteString == "https://example.org/dav/clipboard/v2/streams/")
+        #expect(body == nil && headers["Depth"] == "1")
+        try await Task.sleep(for: .seconds(5))
+        return DavResponse(status: 207)
+    }
+    let start = ContinuousClock.now
+    do {
+        _ = try await dav.writers { _ in }
+        Issue.record("stalled listing accepted")
+    } catch DavError.listingTimeout {}
+    #expect(start.duration(to: .now) < .seconds(2))
+}
+
+@Test func davListingIgnoresLockPropertiesAndBoundsXML() throws {
+    let base = URL(string:"https://example.org/dav/clipboard/v2/streams/")!
+    let id = newID()
+    let entry = """
+    <D:response><D:href>\(base.absoluteString)\(id)/</D:href><D:propstat><D:prop>
+    <D:resourcetype><D:collection/></D:resourcetype>
+    <D:lockdiscovery><D:activelock><D:owner><D:href>ignored</D:href></D:owner></D:activelock></D:lockdiscovery>
+    </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+    """
+    func parse(_ content: String) throws -> [String] {
+        let xml = "<D:multistatus xmlns:D=\"DAV:\">\(content)</D:multistatus>"
+        return try WriterList().parse(Data(xml.utf8),folder: base)
+    }
+    #expect(try parse(entry) == [id])
+    #expect(throws: DavError.self) { try parse(entry.replacingOccurrences(of: "200 OK",with: "404 Not Found")) }
+    #expect(throws: DavError.self) { try parse(String(repeating: entry,count: 258)) }
+    #expect(throws: DavError.self) { try parse(String(repeating: "<a>",count: 40) + entry + String(repeating: "</a>",count: 40)) }
+}
+
 @Test func davNestedRootAndStaleDirectory() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
     defer { try? FileManager.default.removeItem(at: root) }
@@ -137,6 +201,7 @@ private func location(_ dir: String = "clipboard/v2/") throws -> DavLocation {
     let sync = DavSync(dav,history: history)
     let repo = try await sync.join(create: true)
     #expect(try await sync.join(create: true) == repo)
+    await mock.addDirectory("/dav/clipboard/v2/streams")
     for n in 1...64 { try await history.paste(text: "test \(n)") }
     await mock.reset()
     if interrupt {

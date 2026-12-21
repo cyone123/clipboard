@@ -1,10 +1,13 @@
 import Foundation
 
 public enum DavError: LocalizedError {
+    case listingTimeout, invalidListing
     case badRequest(method: String, resource: String)
     case identity, invalid, http(Int), gap, version, occupied, incompatible, changed, cooling(Int, Date), frozen
     public var errorDescription: String? {
         switch self {
+        case .listingTimeout: "获取设备列表超时，已停止本次同步。请检查网络后重试。"
+        case .invalidListing: "服务器返回的设备列表无效或超出限制，已保留原同步进度。"
         case .identity: "仓库信息缺失或身份变化，已暂停。请核对服务器和同步目录。"
         case .invalid: "WebDAV 地址、响应或文件校验无效。"
         case .badRequest(let method, let resource): "WebDAV 请求被拒绝（HTTP 400 · \(method) · \(resource)）。"
@@ -29,7 +32,7 @@ public protocol DavTransport: Sendable {
     func create(_ path: String, bytes: Data, version: Int) async throws
     func replaceHead(_ path: String, bytes: Data, previous: Data?) async throws
     func emptyRoot() async throws -> Bool
-    func writers() async throws -> [String]
+    func writers(progress: @Sendable (DavProgress) async -> Void) async throws -> [String]
 }
 
 private struct Library: Codable { let protocolVersion: Int; let repositoryId: String }
@@ -113,9 +116,10 @@ public struct DavSync: Sendable {
 
     private func pull(_ repo: String, refresh: @Sendable () async -> Void) async throws -> Bool {
         let key = scope(repo)
-        await progress(DavProgress("获取设备列表"))
+        await progress(DavProgress("恢复本地正文"))
         try await history.drainInline(key)
-        let writers = try await transport.writers()
+        let writers = try await transport.writers(progress: progress)
+        await progress(DavProgress("核对设备列表 · \(writers.count) 台"))
         guard writers.count <= 256, writers.count < 256 || writers.contains(history.deviceID) else { throw DavError.invalid }
         var broken = try await !history.knownWriters(key).isSubset(of: writers)
         let peers = writers.filter { $0 != history.deviceID }
@@ -329,7 +333,7 @@ extension DavSync {
     private func snapshot(_ repo: String) async throws -> [String:Int] {
         _ = try await join(create: false, expected: repo)
         var result = [String:Int]()
-        for id in try await transport.writers() {
+        for id in try await transport.writers(progress: progress) {
             guard id.isHex(32) else { throw DavError.invalid }
             let seq = try await head(repo,id).seq
             let local = try await history.position(scope(repo), id == history.deviceID ? "published" : "read:" + id)

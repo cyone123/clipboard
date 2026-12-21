@@ -12,7 +12,7 @@ private actor Server: DavTransport {
         return data
     }
     func remove(_ path: String) { files[path] = nil }
-    func writers() -> [String] {
+    func writers(progress: @Sendable (DavProgress) async -> Void) -> [String] {
         files.keys.filter { $0.hasSuffix("/head.json") }.map { String($0.split(separator: "/")[1]) }
     }
     func emptyRoot() -> Bool { files.isEmpty }

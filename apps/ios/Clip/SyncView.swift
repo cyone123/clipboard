@@ -182,13 +182,15 @@ final class SyncModel: ObservableObject {
                     if Task.isCancelled { return }
                     var reason = (error as? DavError)?.localizedDescription ??
                         (error as? ClipError)?.localizedDescription ?? "同步失败，请检查网络及服务器配置"
+                    status = reason
                     if let sync, let pending = try? await sync.pending(account.repository) {
                         reason += " · 待处理 \(pending) 项"
                     }
                     if Task.isCancelled { return }
                     status = reason
                     switch error {
-                    case DavError.identity, DavError.version, DavError.incompatible, DavError.gap, DavError.frozen: return
+                    case DavError.identity, DavError.version, DavError.incompatible, DavError.gap,
+                         DavError.frozen, DavError.invalidListing: return
                     case DavError.cooling(_,let until): delay = max(1,until.timeIntervalSinceNow)
                     default: break
                     }

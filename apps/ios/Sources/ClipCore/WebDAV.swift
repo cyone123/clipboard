@@ -71,6 +71,18 @@ private final class DavSession: Sendable {
         result.etag = http.value(forHTTPHeaderField: "ETag")
         guard (200..<300).contains(http.statusCode) else { return result }
         guard response.expectedContentLength <= limit else { throw DavError.invalid }
+        if method == "PROPFIND" || method == "MKCOL" {
+            let task = stream.task
+            result.bytes = try await withTaskCancellationHandler {
+                var body = Data()
+                for try await byte in stream {
+                    guard body.count < limit else { throw DavError.invalid }
+                    body.append(byte)
+                }
+                return body
+            } onCancel: { task.cancel() }
+            return result
+        }
         if let download {
             result.bytes = try download.start(status: result.status, contentRange: http.value(forHTTPHeaderField: "Content-Range"))
         }
@@ -109,6 +121,7 @@ private final class DavSession: Sendable {
 
 public struct DavLocation: Sendable {
     let endpoint, root: URL
+    let rootFolders: [URL]
     let accountKey: String
     public let targetKey: String
 
@@ -124,7 +137,14 @@ public struct DavLocation: Sendable {
                   $0 != "." && $0 != ".." && !$0.contains("\\") && !$0.contains("%") })
         else { throw DavError.invalid }
         endpoint = url.hasDirectoryPath ? url : url.appendingPathComponent("", isDirectory: true)
-        root = parts.reduce(endpoint) { $0.appendingPathComponent($1, isDirectory: true) }
+        var current = endpoint
+        var folders = [URL]()
+        for part in parts {
+            current.appendPathComponent(part, isDirectory: true)
+            folders.append(current)
+        }
+        root = current
+        rootFolders = folders
         accountKey = Data("\(host.lowercased()):\(url.port ?? 443)\(endpoint.path)\n\(user)".utf8).digest.hex
         targetKey = Data((accountKey + "\n" + root.path).utf8).digest.hex
     }
@@ -134,14 +154,16 @@ public actor WebDAV: DavTransport {
     private let location: DavLocation
     private let history: History
     private let request: DavRequest
+    private let listingTimeout: Duration
     private var root: URL { location.root }
     private var cache: String { "target:" + location.targetKey }
     private var account: String { "account:" + location.accountKey }
 
-    init(location: DavLocation, history: History, request: @escaping DavRequest) {
+    init(location: DavLocation, history: History, listingTimeout: Duration = .seconds(20), request: @escaping DavRequest) {
         self.location = location
         self.history = history
         self.request = request
+        self.listingTimeout = listingTimeout
     }
 
     #if !os(Windows)
@@ -156,7 +178,12 @@ public actor WebDAV: DavTransport {
     private func resolve(_ path: String) throws -> URL {
         guard !path.hasPrefix("/"), !path.contains("%"), !path.contains("\\"), !path.contains(":"),
               !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else { throw DavError.invalid }
-        return root.appendingPathComponent(path, isDirectory: path.hasSuffix("/"))
+        var url = root
+        let parts = path.split(separator: "/")
+        for (index,part) in parts.enumerated() {
+            url.appendPathComponent(String(part), isDirectory: index < parts.count - 1 || path.hasSuffix("/"))
+        }
+        return url
     }
 
     static func deadline(_ header: String?, now: Date) -> Date {
@@ -252,46 +279,58 @@ public actor WebDAV: DavTransport {
         } catch DavError.http(404) { return false }
     }
 
+    private func directoryKey(_ directory: URL) -> String {
+        "dir:" + Data(directory.path.utf8).digest.hex
+    }
+
     private func initializeRoot() async throws {
-        var directory = root
         var missing = [URL]()
-        while directory.pathComponents.count > location.endpoint.pathComponents.count {
+        for directory in location.rootFolders.reversed() {
             if try await directoryExists(directory) { break }
             missing.append(directory)
-            directory.deleteLastPathComponent()
         }
         for folder in missing.reversed() { try await mkdir(folder) }
     }
 
-    private func restoreParent(_ folder: URL, after error: DavError) async throws {
+    private func checkMissingParent(_ folder: URL, after error: DavError) async throws {
         switch error {
         case .http(404), .http(409): break
         case .badRequest:
-            // Only retry a 400 if the server confirms the cached folder is gone.
             if try await directoryExists(folder) { throw error }
         default: throw error
         }
-        try await ensure(folder,force: true)
     }
 
     private func ensure(_ directory: URL, force: Bool = false) async throws {
-        let key = "dir:" + Data(directory.path.utf8).digest.hex
-        if !force, try await history.value(cache,key) != nil { return }
-        guard directory.pathComponents.starts(with: root.pathComponents) else { throw DavError.invalid }
-        if directory.pathComponents == root.pathComponents {
-            try await initializeRoot()
-        } else {
-            // Create the stream, batches and bucket in order, even on servers that
-            // reject a missing parent with 400 instead of the usual 409.
-            let parent = directory.deletingLastPathComponent()
-            try await ensure(parent,force: force)
-            do { try await mkdir(directory) }
-            catch let error as DavError where !force {
-                try await restoreParent(parent,after: error)
-                try await mkdir(directory)
-            }
+        if !force, try await history.value(cache,directoryKey(directory)) != nil { return }
+        let base = root.pathComponents
+        let parts = directory.pathComponents
+        guard parts.starts(with: base) else { throw DavError.invalid }
+        // Walk a finite list of components, without recursively trimming directory URLs.
+        var folders = [root]
+        var folder = root
+        for part in parts.dropFirst(base.count) {
+            folder.appendPathComponent(part,isDirectory: true)
+            folders.append(folder)
         }
-        try await history.set(cache,key,"1")
+        var rebuild = force
+        for (index, url) in folders.enumerated() {
+            try Task.checkCancellation()
+            let key = directoryKey(url)
+            if !rebuild, try await history.value(cache,key) != nil { continue }
+            if index == 0 {
+                try await initializeRoot()
+            } else {
+                do { try await mkdir(url) }
+                catch let error as DavError where !rebuild {
+                    try await checkMissingParent(folders[index-1],after: error)
+                    rebuild = true
+                    try await initializeRoot()
+                    for ancestor in folders[1...index] { try await mkdir(ancestor) }
+                }
+            }
+            try await history.set(cache,key,"1")
+        }
     }
 
     @discardableResult
@@ -301,7 +340,8 @@ public actor WebDAV: DavTransport {
         let headers = conditional ? ["If-None-Match":"*"] : [:]
         do { return try await execute("PUT",target,bytes: data,headers: headers) }
         catch let error as DavError {
-            try await restoreParent(folder,after: error)
+            try await checkMissingParent(folder,after: error)
+            try await ensure(folder,force: true)
             return try await execute("PUT",target,bytes: data,headers: headers)
         }
     }
@@ -420,16 +460,49 @@ public actor WebDAV: DavTransport {
         return try WriterList().empty(xml,folder: root)
     }
 
-    public func writers() async throws -> [String] {
-        let folder = try resolve("streams/")
-        try await ensure(folder)
+    // Bound the complete network operation, including a stalled response body.
+    private func listingRequest(_ method: String, _ folder: URL) async throws -> Data {
+        let timeout = listingTimeout
+        do {
+            return try await withThrowingTaskGroup(of: Data.self) { group in
+                group.addTask {
+                    if method == "MKCOL" {
+                        try await self.mkdir(folder)
+                        return Data()
+                    }
+                    return try await self.send("PROPFIND",folder,headers: ["Depth":"1"],limit: 1048576)
+                }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    throw DavError.listingTimeout
+                }
+                defer { group.cancelAll() }
+                guard let response = try await group.next() else { throw CancellationError() }
+                return response
+            }
+        } catch URLError.timedOut { throw DavError.listingTimeout }
+    }
+
+    public func writers(progress: @Sendable (DavProgress) async -> Void) async throws -> [String] {
+        let folder = root.appendingPathComponent("streams",isDirectory: true)
         let xml: Data
-        do { xml = try await send("PROPFIND", folder, headers: ["Depth":"1"], limit: 1048576) }
-        catch DavError.http(404) {
-            try await ensure(folder,force: true)
-            xml = try await send("PROPFIND", folder, headers: ["Depth":"1"], limit: 1048576)
+        await progress(DavProgress("请求设备列表 · PROPFIND"))
+        do {
+            xml = try await listingRequest("PROPFIND",folder)
+        } catch DavError.http(404) {
+            await progress(DavProgress("创建设备目录 · MKCOL"))
+            _ = try await listingRequest("MKCOL",folder)
+            await progress(DavProgress("重新请求设备列表 · PROPFIND"))
+            xml = try await listingRequest("PROPFIND",folder)
         }
-        return try WriterList().parse(xml, folder: folder)
+        try Task.checkCancellation()
+        await progress(DavProgress("解析设备列表 · \(xml.count) 字节"))
+        let ids: [String]
+        do { ids = try WriterList().parse(xml,folder: folder) }
+        catch { throw DavError.invalidListing }
+        try await history.set(cache,directoryKey(root),"1")
+        try await history.set(cache,directoryKey(folder),"1")
+        return ids
     }
 }
 
@@ -449,16 +522,20 @@ final class WriterList: NSObject, XMLParserDelegate {
     private var href = "", tag = "", field = ""
     private var collection = false, valid = false
     private var responses = 0
+    private var elements = [String]()
+    private var propertyCollection = false
+    private var status = "", propertyTag = ""
 
     private func decode(_ data: Data) throws {
-        guard let xml = String(data: data, encoding: .utf8), !xml.contains("<!DOCTYPE"), !xml.contains("\0")
+        guard data.count <= 1048576, let xml = String(data: data, encoding: .utf8),
+              !xml.contains("<!DOCTYPE"), !xml.contains("\0")
         else { throw DavError.invalid }
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
         parser.externalEntityResolvingPolicy = .never
         parser.delegate = self
-        guard parser.parse(), valid, responses == entries.count, !entries.isEmpty else { throw DavError.invalid }
+        guard parser.parse(), valid, elements.isEmpty, responses == entries.count, !entries.isEmpty else { throw DavError.invalid }
     }
 
     private func checked(_ value: String, base: URL) throws -> URL {
@@ -491,7 +568,7 @@ final class WriterList: NSObject, XMLParserDelegate {
             let url = try checked(entry.href,base: folder)
             if url.pathComponents == folder.pathComponents { continue }
             let id = url.lastPathComponent
-            guard entry.collection, url.deletingLastPathComponent().pathComponents == folder.pathComponents, id.isHex(32)
+            guard entry.collection, id.isHex(32), url.pathComponents == folder.pathComponents + [id]
             else { throw DavError.invalid }
             ids.insert(id)
         }
@@ -501,25 +578,58 @@ final class WriterList: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String:String]) {
-        guard namespaceURI == "DAV:" else { return }
-        switch elementName {
-        case "multistatus": valid = true
-        case "response": responses += 1; href = ""; collection = false
-        case "href","getetag": field = elementName
-        case "collection": collection = true
+        guard elements.count < 32, field.isEmpty else { parser.abortParsing(); return }
+        elements.append(namespaceURI == "DAV:" ? elementName : "")
+        switch elements {
+        case ["multistatus"]: valid = true
+        case ["multistatus","response"]:
+            responses += 1
+            guard responses <= 257 else { parser.abortParsing(); return }
+            href = ""
+            collection = false
+        // Nested hrefs in lock/owner properties are not resource paths.
+        case ["multistatus","response","href"]:
+            guard href.isEmpty else { parser.abortParsing(); return }
+            field = "href"
+        case ["multistatus","response","propstat"]:
+            status = ""
+            propertyCollection = false
+            propertyTag = ""
+        case ["multistatus","response","propstat","status"]: field = "status"
+        case ["multistatus","response","propstat","prop","getetag"]: field = "getetag"
+        case ["multistatus","response","propstat","prop","resourcetype","collection"]: propertyCollection = true
         default: break
         }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if field == "href" { href += string }
-        if field == "getetag" { tag += string }
+        switch field {
+        case "href": href += string
+        case "getetag": propertyTag += string
+        case "status": status += string
+        default: return
+        }
+        if href.utf8.count > 8192 || propertyTag.utf8.count > 4096 || status.utf8.count > 1024 {
+            parser.abortParsing()
+        }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?) {
-        guard namespaceURI == "DAV:" else { return }
+        defer { _ = elements.popLast() }
         if elementName == field { field = "" }
-        if elementName == "response" && !href.isEmpty { entries.append((href,collection)) }
+        switch elements {
+        case ["multistatus","response","propstat"]:
+            let code = status.split(whereSeparator: { $0.isWhitespace }).dropFirst().first
+            if status.isEmpty || code == "200" {
+                collection = collection || propertyCollection
+                if !propertyTag.isEmpty { tag = propertyTag }
+            }
+        case ["multistatus","response"]:
+            let path = href.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { parser.abortParsing(); return }
+            entries.append((path,collection))
+        default: break
+        }
     }
 }

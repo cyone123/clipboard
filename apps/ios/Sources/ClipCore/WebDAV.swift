@@ -185,8 +185,13 @@ public actor WebDAV: DavTransport {
                 throw DavError.cooling(code,Date(timeIntervalSince1970: time))
             }
         }
+        var headers = headers
+        headers["Cache-Control"] = "no-cache"
         let response = try await request(method,url,bytes,headers,limit,download)
         let status = response.status
+        if status == 400 {
+            throw DavError.badRequest(method: method, resource: resourceName(url))
+        }
         if status == 429 || status == 503 {
             let until = Self.deadline(response.retryAfter, now: Date())
             try await history.set(account,"cooldown","\(status):\(until.timeIntervalSince1970)")
@@ -219,16 +224,70 @@ public actor WebDAV: DavTransport {
         }
     }
 
+    // Only fixed labels go into diagnostics. Never expose the configured URL or object IDs.
+    private func resourceName(_ url: URL) -> String {
+        let path = url.pathComponents.dropFirst(root.pathComponents.count)
+        switch path.first {
+        case "metadata": return "仓库元数据"
+        case "blobs": return "外置正文"
+        case "streams":
+            if path.count == 1 { return "设备列表" }
+            if path.count == 2 { return "设备目录" }
+            return path.contains("batches") ? "同步批次" : "同步进度"
+        default: return "仓库根目录"
+        }
+    }
+
+    private func mkdir(_ directory: URL) async throws {
+        do { try await send("MKCOL", directory) }
+        catch DavError.http(405) { try await send("PROPFIND", directory, headers: ["Depth":"0"]) }
+    }
+
+    private func directoryExists(_ directory: URL) async throws -> Bool {
+        do {
+            try await send("PROPFIND", directory, headers: ["Depth":"0"])
+            return true
+        } catch DavError.http(404) { return false }
+    }
+
+    private func initializeRoot() async throws {
+        var directory = root
+        var missing = [URL]()
+        while directory.pathComponents.count > location.endpoint.pathComponents.count {
+            if try await directoryExists(directory) { break }
+            missing.append(directory)
+            directory.deleteLastPathComponent()
+        }
+        for folder in missing.reversed() { try await mkdir(folder) }
+    }
+
+    private func restoreParent(_ folder: URL, after error: DavError) async throws {
+        switch error {
+        case .http(404), .http(409): break
+        case .badRequest:
+            // Only retry a 400 if the server confirms the cached folder is gone.
+            if try await directoryExists(folder) { throw error }
+        default: throw error
+        }
+        try await ensure(folder,force: true)
+    }
+
     private func ensure(_ directory: URL, force: Bool = false) async throws {
         let key = "dir:" + Data(directory.path.utf8).digest.hex
         if !force, try await history.value(cache,key) != nil { return }
-        do { try await send("MKCOL", directory) }
-        catch DavError.http(405) { try await send("PROPFIND", directory, headers: ["Depth":"0"]) }
-        catch DavError.http(let code) where [404,409].contains(code) {
+        guard directory.pathComponents.starts(with: root.pathComponents) else { throw DavError.invalid }
+        if directory.pathComponents == root.pathComponents {
+            try await initializeRoot()
+        } else {
+            // Create the stream, batches and bucket in order, even on servers that
+            // reject a missing parent with 400 instead of the usual 409.
             let parent = directory.deletingLastPathComponent()
-            guard parent.pathComponents.count > location.endpoint.pathComponents.count else { throw DavError.http(code) }
-            try await ensure(parent,force: true)
-            try await send("MKCOL", directory)
+            try await ensure(parent,force: force)
+            do { try await mkdir(directory) }
+            catch let error as DavError where !force {
+                try await restoreParent(parent,after: error)
+                try await mkdir(directory)
+            }
         }
         try await history.set(cache,key,"1")
     }
@@ -239,8 +298,8 @@ public actor WebDAV: DavTransport {
         try await ensure(folder)
         let headers = conditional ? ["If-None-Match":"*"] : [:]
         do { return try await execute("PUT",target,bytes: data,headers: headers) }
-        catch DavError.http(let code) where [404,409].contains(code) {
-            try await ensure(folder,force: true)
+        catch let error as DavError {
+            try await restoreParent(folder,after: error)
             return try await execute("PUT",target,bytes: data,headers: headers)
         }
     }
@@ -260,7 +319,9 @@ public actor WebDAV: DavTransport {
                 try await put(a,first,conditional: true)
                 do { try await put(a,second,conditional: true) }
                 catch DavError.http(412) { conditional = true }
-            } catch DavError.http(let code) where [400,405,501].contains(code) {}
+            } catch DavError.badRequest(method: "PUT", resource: _) {
+                // Some servers reject If-None-Match. Verify the MOVE fallback below.
+            } catch DavError.http(let code) where [405,409,501].contains(code) {}
             if !conditional { try await put(a,first,conditional: false) }
             guard try await send("GET",a) == first else { throw DavError.incompatible }
             try await move(a,b,replace: false)

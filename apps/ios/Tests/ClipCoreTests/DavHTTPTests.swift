@@ -6,6 +6,8 @@ private actor MockDAV {
     let conditional: Bool
     var files = [String:Data]()
     var requests = [String]()
+    var directories: Set<String> = ["/dav", "/dav/clipboard", "/dav/clipboard/v2"]
+    var created = [String]()
     var tag = "\"strong\""
     var throttle: Int?
     var loseMove = false
@@ -13,6 +15,7 @@ private actor MockDAV {
 
     init(conditional: Bool = true) { self.conditional = conditional }
     func reset() { requests.removeAll() }
+    func removeDirectory(_ path: String) { directories.remove(path) }
     func weakTag() { tag = "W/\"weak\"" }
     func limit(_ code: Int) { throttle = code }
     func truncate() { truncateBatch = true }
@@ -26,8 +29,13 @@ private actor MockDAV {
         requests.append(method)
         if let throttle { return DavResponse(status: throttle,retryAfter: "120") }
         switch method {
-        case "MKCOL": return DavResponse(status: 201)
+        case "MKCOL":
+            guard directories.contains(url.deletingLastPathComponent().path) else { return DavResponse(status: 400) }
+            if !directories.insert(path).inserted { return DavResponse(status: 405) }
+            created.append(path)
+            return DavResponse(status: 201)
         case "PUT":
+            guard directories.contains(url.deletingLastPathComponent().path) else { return DavResponse(status: 400) }
             if conditional, headers["If-None-Match"] == "*", files[path] != nil { return DavResponse(status: 412) }
             if path.hasSuffix("head.json") {
                 #expect(headers["If-Match"] == "\"strong\"")
@@ -52,12 +60,59 @@ private actor MockDAV {
             if loseMove && to.hasSuffix("head.json") { loseMove = false; throw DavError.http(502) }
         case "PROPFIND":
             #expect(bytes == nil)
+            guard directories.contains(path) || files[path] != nil else { return DavResponse(status: 404) }
             let prop = headers["Depth"] == "0" ? "<getetag>\(tag)</getetag>" : "<resourcetype><collection/></resourcetype>"
             let xml = "<multistatus xmlns=\"DAV:\"><response><href>\(path)</href><propstat><prop>\(prop)</prop></propstat></response></multistatus>"
             return DavResponse(status: 207,bytes: Data(xml.utf8))
         default: throw DavError.invalid
         }
         return DavResponse(status: 204)
+    }
+}
+
+@Test func davFirstSyncRequiresParents() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let history = try History(directory: root)
+    let mock = MockDAV()
+    let dav = try WebDAV(location: location(),history: history,request: mock.request)
+    try await dav.probe()
+    let sync = DavSync(dav,history: history)
+    let repo = try await sync.join(create: true)
+    try await history.paste(text: "first sync")
+    _ = try await sync.run(repository: repo) {}
+    let base = "/dav/clipboard/v2"
+    let stream = base + "/streams/" + history.deviceID
+    #expect(await mock.created == [base + "/metadata", base + "/streams", stream, stream + "/batches", stream + "/batches/0"])
+}
+
+@Test func davNestedRootAndStaleDirectory() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let history = try History(directory: root)
+    let mock = MockDAV()
+    let dav = try WebDAV(location: location("nested/v2"),history: history,request: mock.request)
+    try await dav.probe()
+    #expect(await mock.created == ["/dav/nested","/dav/nested/v2"])
+    let folder = "/dav/nested/v2/blobs/ab"
+    try await dav.create("blobs/ab/one",bytes: Data([1]),version: 2)
+    await mock.removeDirectory(folder)
+    try await dav.create("blobs/ab/two",bytes: Data([2]),version: 2)
+    #expect(await mock.created.suffix(3) == ["/dav/nested/v2/blobs",folder,folder])
+}
+
+@Test func davBadRequestDiagnostic() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID())
+    defer { try? FileManager.default.removeItem(at: root) }
+    let history = try History(directory: root)
+    let mock = MockDAV()
+    await mock.limit(400)
+    let dav = try WebDAV(location: location(),history: history,request: mock.request)
+    do {
+        _ = try await dav.get("streams/\(history.deviceID)/head.json",limit: 4096)
+        Issue.record("expected HTTP 400")
+    } catch let error as DavError {
+        #expect(error.errorDescription == "WebDAV 请求被拒绝（HTTP 400 · GET · 同步进度）。")
     }
 }
 

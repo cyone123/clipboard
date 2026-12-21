@@ -1,12 +1,16 @@
 import Foundation
 
 public enum DavError: LocalizedError {
+    case badRequest(method: String, resource: String)
     case identity, invalid, http(Int), gap, version, occupied, incompatible, changed, cooling(Int, Date), frozen
     public var errorDescription: String? {
         switch self {
         case .identity: "仓库信息缺失或身份变化，已暂停。请核对服务器和同步目录。"
         case .invalid: "WebDAV 地址、响应或文件校验无效。"
-        case .http(let status): "WebDAV 请求失败（HTTP \(status)），请检查凭据和目录权限。"
+        case .badRequest(let method, let resource): "WebDAV 请求被拒绝（HTTP 400 · \(method) · \(resource)）。"
+        case .http(401): "WebDAV 身份验证失败（HTTP 401），请检查用户名和应用密码。"
+        case .http(403): "WebDAV 拒绝访问（HTTP 403），请检查目录权限。"
+        case .http(let status): "WebDAV 请求失败（HTTP \(status)）。"
         case .gap: "仓库有缺失或损坏的批次，已保留上次连续进度。"
         case .version: "WebDAV 协议版本不匹配，请升级其他设备或切换同步目录。"
         case .occupied: "目录非空，无法初始化。请选择空目录或已有的 Clip 仓库。"

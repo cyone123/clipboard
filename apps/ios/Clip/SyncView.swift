@@ -30,9 +30,50 @@ enum PeerConnection: Equatable {
 
 enum Mode: String { case off = "关闭", lan = "LAN", dav = "WebDAV" }
 
+// Only the progress row observes frequent transfer updates.
+@MainActor
+final class DavActivity: ObservableObject {
+    private static let key = "davInterruptedStage"
+    @Published private(set) var current: DavProgress?
+    @Published private(set) var interrupted = UserDefaults.standard.string(forKey: DavActivity.key)
+
+    func update(_ value: DavProgress) {
+        guard !Task.isCancelled else { return }
+        current = value
+        // The stage contains fixed labels and counters only.
+        UserDefaults.standard.set(value.description, forKey: Self.key)
+    }
+
+    func finish() {
+        current = nil
+        interrupted = nil
+        UserDefaults.standard.removeObject(forKey: Self.key)
+    }
+}
+
+struct DavProgressRow: View {
+    @ObservedObject var activity: DavActivity
+    var body: some View {
+        if let item = activity.current {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(item.description).font(.subheadline.monospacedDigit())
+                if item.total > 0 {
+                    ProgressView(value: Double(min(item.completed,item.total)), total: Double(item.total))
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+        if let interrupted = activity.interrupted {
+            Text("上次同步中断于\(interrupted)").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 @MainActor
 final class SyncModel: ObservableObject {
     let history: History
+    let davActivity = DavActivity()
     let files: Transfers
     @Published private(set) var mode: Mode
     @Published private(set) var computers: [Computer]
@@ -42,6 +83,22 @@ final class SyncModel: ObservableObject {
     @Published private(set) var connections = [String:PeerConnection]()
     private var loop: Task<Void,Never>?
     private var active = false
+    private var configuring = false
+    private var syncAfterSave = false
+
+    func beginConfiguration() async {
+        configuring = true
+        if mode == .dav {
+            loop?.cancel()
+            await loop?.value
+        }
+    }
+
+    func finishConfiguration() {
+        configuring = false
+        if mode == .dav { restart(manual: syncAfterSave) }
+        syncAfterSave = false
+    }
 
     init(_ history: History) {
         self.history = history
@@ -69,7 +126,7 @@ final class SyncModel: ObservableObject {
         active = enabled
         connections.removeAll()
         files.configure(active && mode == .lan ? computers : [])
-        restart()
+        restart(manual: false)
     }
 
     func switchTo(_ next: Mode) {
@@ -82,7 +139,11 @@ final class SyncModel: ObservableObject {
         restart()
     }
 
-    func restart() {
+    func restart(manual: Bool = true) {
+        if configuring && mode == .dav {
+            syncAfterSave = syncAfterSave || manual
+            return
+        }
         let old = loop
         old?.cancel()
         if mode == .off { status = "已关闭，保留本机历史" }
@@ -95,26 +156,65 @@ final class SyncModel: ObservableObject {
                     try? await Task.sleep(for: .seconds(5))
                     continue
                 }
+                guard let account = try? DavAccount.load(), !account.repository.isEmpty else {
+                    status = "请重新配置 WebDAV"
+                    return
+                }
+                if !manual && !account.automatic {
+                    if status.isEmpty || status == "同步中…" { status = "手动同步" }
+                    return
+                }
                 status = "同步中…"
+                var delay: TimeInterval = 300
+                var sync: DavSync?
                 do {
-                    let account = try Account.load()
-                    let sync = try DavSync(account.connect(), history: history)
-                    let failures = try await sync.run(repository: account.repository) { @MainActor in self.refresh += 1 }
+                    let client = try DavSync(account.connect(history), history: history, version: account.version) {
+                        [davActivity] value in await davActivity.update(value)
+                    }
+                    sync = client
+                    let failures = try await runDav(client, repository: account.repository)
                     try Task.checkCancellation()
                     synced(failures)
-                } catch DavError.identity {
-                    if Task.isCancelled { return }
-                    switchTo(.off)
-                    status = DavError.identity.localizedDescription
-                    return
+                    if failures > 0 {
+                        status += "，可于 \(Date().addingTimeInterval(300).formatted()) 后重试"
+                    }
                 } catch {
                     if Task.isCancelled { return }
-                    status = (error as? LocalizedError)?.errorDescription ?? "同步失败，请检查网络、配对或服务器设置"
+                    var reason = (error as? DavError)?.localizedDescription ??
+                        (error as? ClipError)?.localizedDescription ?? "同步失败，请检查网络及服务器配置"
+                    status = reason
+                    if let sync, let pending = try? await sync.pending(account.repository) {
+                        reason += " · 待处理 \(pending) 项"
+                    }
+                    if Task.isCancelled { return }
+                    status = reason
+                    switch error {
+                    case DavError.identity, DavError.version, DavError.incompatible, DavError.gap,
+                         DavError.frozen, DavError.invalidListing: return
+                    case DavError.cooling(_,let until): delay = max(1,until.timeIntervalSinceNow)
+                    default: break
+                    }
                 }
-                try? await Task.sleep(for: .seconds(5))
+                guard account.automatic else { return }
+                try? await Task.sleep(for: .seconds(delay))
             }
         }
     }
+
+    private func runDav(_ client: DavSync, repository: String) async throws -> Int {
+        defer { davActivity.finish() }
+        do {
+            return try await client.run(repository: repository) {
+                await self.refreshHistory()
+            }
+        } catch {
+            // Partial work can have committed before a later request failed.
+            refreshHistory()
+            throw error
+        }
+    }
+
+    private func refreshHistory() { refresh += 1 }
 
     private func synced(_ failures: Int) {
         last = Date()
@@ -208,6 +308,7 @@ struct SyncView: View {
             Form {
                 Section("同步 · " + model.mode.rawValue) {
                     Text(model.status)
+                    if model.mode == .dav { DavProgressRow(activity: model.davActivity) }
                     if let last = model.last { Text("上次同步 \(last.formatted())").font(.caption) }
                     if model.mode != .off {
                         Button("立即同步") { model.restart() }

@@ -118,7 +118,8 @@ public actor History {
         guard try lives(content).isEmpty else { return }
         let hash = String(content.suffix(64))
         let other = (content.hasPrefix("text:") ? "image:" : "text:") + hash
-        guard try lives(other).isEmpty else { return }
+        guard try lives(other).isEmpty, try db.rows("SELECT 1 FROM dav WHERE key=? LIMIT 1", ["pin:" + hash]).isEmpty else { return }
+        try? FileManager.default.removeItem(at: bodies.appendingPathComponent(hash + ".dav-part"))
         let url = bodies.appendingPathComponent(hash)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }

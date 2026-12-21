@@ -1,6 +1,6 @@
 # Clip LAN Protocol v1
 
-WebDAV 是独立存储适配器。[WebDAV v2](webdav-v2.md) 为新设计草案。[WebDAV v1](webdav-v1.md) 已弃用，各端待迁移，现有批次 Schema 仍对应 v1。复用此处事件身份、哈希、生命周期和收藏规则，不使用LAN配对或实时消息。共享ISyncStore/IDavStore/SyncCoordinator暂保留在既有.NET程序集内，避免无必要的程序集/表重命名；Android共享入口在sync包。
+WebDAV 是独立存储适配器。[WebDAV v2](webdav-v2.md) 为新设计草案。[WebDAV v1](webdav-v1.md) 已弃用，旧库保留。iOS 和 Rust 原型支持 v2，两个版本使用独立的批次 Schema。复用此处事件身份、哈希、生命周期和收藏规则，不使用LAN配对或实时消息。共享ISyncStore/IDavStore/SyncCoordinator暂保留在既有.NET程序集内，避免无必要的程序集/表重命名；Android共享入口在sync包。
 
 Transport: HTTPS TLS 1.2+, default TCP 47381. Discovery type `_clip-sync._tcp`; TXT `v=1`, `id=<deviceId>`. Discovery is untrusted. No public Internet forwarding.
 

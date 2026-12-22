@@ -63,6 +63,20 @@ public struct BatchSummary: Codable, Sendable, Equatable, Identifiable {
     public let retryOf: String?
     public var pageCount: Int { (count + 127) / 128 }
 
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(digest, forKey: .digest)
+        try c.encode(count, forKey: .count)
+        try c.encode(files, forKey: .files)
+        try c.encode(directories, forKey: .directories)
+        try c.encode(knownBytes, forKey: .knownBytes)
+        try c.encode(unknownFiles, forKey: .unknownFiles)
+        try c.encode(roots, forKey: .roots)
+        // The receiver compares all nine fields, including null on a first offer.
+        try c.encode(retryOf, forKey: .retryOf)
+    }
+
     public func validate() throws {
         guard id.isHex(32), digest.isHex(64), retryOf?.isHex(32) ?? true, retryOf != id,
               (1...10000).contains(count), (0...count).contains(files), directories == count-files,

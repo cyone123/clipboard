@@ -1,76 +1,55 @@
 # AGENTS.md
 
-## 项目概览
+## 开发范围
 
-Clip:Windows 11 / Android 双端剪贴板历史工具,本地优先。Windows 使用 C# / WinUI 3 / SQLite,Android 使用 Kotlin / Compose Material 3 / Room。双端通过 LAN(自研协议,HTTPS + TLS pin)与 WebDAV 同步;两者互斥,设置中选择关闭/LAN/WebDAV 之一。
+Clip 是本地优先的 Windows 11、iOS 和 Android 剪贴板历史工具。平台代码在 `apps/`，共享协议在 `protocol/`，阶段计划和验证记录在 `docs/`。
 
-- 协议 v1 已冻结,规范见 `protocol/README.md`(LAN)与 `protocol/webdav-v1.md`(WebDAV),共享 Schema 在 `protocol/schema/`,双向量在 `protocol/fixtures/`。修改同步相关行为必须对照这两份规范。
-- 阶段性开发计划与验证记录在 `docs/`。
+- Windows 默认修改 `apps/windows-rust-poc/`。目录和二进制保留原型命名，Rust 版承担后续功能开发。
+- **旧 WinUI 3 客户端（`apps/windows/`）已弃用，仅做维护。** 新功能无需向旧版移植。部分互操作测试仍使用 .NET 隔离服务。
+- iOS 在 `apps/ios/`，Android 在 `apps/android/`。涉及跨端行为时，按各端支持的协议版本核对实现。
 
-## 常用命令
+以下命令均从仓库根目录运行。
 
-### Windows (.NET 8, SDK 8.0.427, global.json 固定)
+## Windows · Rust / GPUI Kit / Win32 / SQLite
 
-```powershell
-# 构建 / 运行(必须带平台)
-dotnet build apps/windows/Clipboard.App -p:Platform=x64
-dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
-
-# 发布测试包 → artifacts/Clip-Windows-x64/(固定覆盖该目录,构建前先从托盘退出运行中的程序)
-scripts/Publish-Windows.ps1
-```
-
-本仓库自带 .NET SDK 于 `.tools/dotnet/dotnet.exe`,脚本优先使用它;用户目录安装的 SDK 也可通过 `$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe` 调用。
-
-### Android (Gradle,脚本自动设置 JAVA_HOME/ANDROID_HOME/GRADLE_USER_HOME)
+需要 rustup、Visual Studio C++ x64 工具和 Windows SDK。`build.cmd` 初始化 MSVC x64 环境并按 `Cargo.lock` 构建。
 
 ```powershell
-# 构建 + 单测 + lint,APK 输出到 artifacts/Clip-Android/
-scripts/Build-Android.ps1 [-Verify] [-RefreshLocks]
+rustup toolchain install 1.100.1 --profile minimal
+.\apps\windows-rust-poc\build.cmd
+.\apps\windows-rust-poc\target\debug\clip-poc.exe
+.\apps\windows-rust-poc\build.cmd verify
 ```
 
-### 测试
+- `src/main.rs` 协调应用生命周期和后台任务。`native.rs`、`clipboard.rs` 处理托盘、热键和系统剪贴板。`panel.rs`、`panel/`、`appearance.rs`、`placement.rs` 负责界面、外观与窗口位置。
+- `store.rs`、`content.sql`、`retention.rs` 负责持久化与清理。自动清理保留收藏和队列快照，不向其他设备传播删除。测试使用隔离数据，避免操作用户的 `%LOCALAPPDATA%\ClipRustPoc\history.sqlite3`。
+- `lan/` 实现配对、同步和文件传输，`dav/` 实现 WebDAV。隐藏或释放面板时保持托盘监听和已启用的同步。
+- `build.cmd verify` 执行构建、Rust 测试和窗口自检。日志在 `apps/windows-rust-poc/target/smoke.log`。涉及显隐和重建时，另见 [Windows 连续显隐回归](apps/windows-rust-poc/README.md#连续显隐回归)。
 
-```powershell
-# Windows 单元/自检测试(轻量,首选)
-dotnet run --project tests/Clipboard.SelfTest
-dotnet run --project tests/Clipboard.SelfTest -- --native-clipboard-test   # 原生剪贴板回归(隔离进程)
+## iOS · SwiftUI / ClipCore / SQLite
 
-# LAN 协议测试
-dotnet run --project tests/Clipboard.Lan.Tests
+- `apps/ios/Clip/` 包含 SwiftUI 页面、系统剪贴板和网络接入。仅在用户操作时导入或复制，不监听剪贴板，不实现粘贴队列。自动同步仅在前台运行。
+- `apps/ios/Sources/ClipCore/` 是 Swift Package 核心代码，负责历史、事件合并、配对、WebDAV 和文件传输。测试见 `apps/ios/Tests/`。
+- Windows 安装 Swift、MSVC x64 和 Windows SDK 后运行 `.\scripts\Test-iOS.ps1` 验证核心逻辑。该测试不覆盖 Apple SDK 编译或真机交互。
 
-# .NET ↔ Android 跨语言互操作(脚本自动起隔离服务端,再跑 Android Robolectric 测试)
-scripts/Test-Lan-Interop.ps1 [-AllTests]     # 默认只跑 LanInteropTest
-scripts/Test-WebDav.ps1 [-AllTests]          # WebDAV 版,双向验证日志流与负载
+macOS 使用 Xcode 27 验证 Swift 包和模拟器构建。签名、IPA 和真机核对步骤见 [iOS README](apps/ios/README.md)。
+
+```sh
+swift test --package-path apps/ios
+xcodebuild -project apps/ios/Clip.xcodeproj -scheme Clip -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-测试不是 xUnit/NUnit:两个测试项目都是自写 `Program.cs` 检查器(`Check`/`Reject` 辅助),`Clipboard.Lan.Tests` 还可作 `--interop-server` / `--dav-server` 长驻进程供跨语言测试使用。Android 测试用 Robolectric,单测运行于 `:app:testDebugUnitTest`,可用 `--tests 'com.clipboard.clip.XxxTest'` 跑单个类。
+## Android · Kotlin / Compose Material 3 / Room
 
-### 发布程序自检开关
+命名空间为 `com.clipboard.clip`。`data/`、`domain/` 管理历史与队列，`platform/` 负责捕获和可选的 Shizuku 增强，`lan/`、`sync/` 负责互通，`ui/` 为 Compose 界面。
 
-`artifacts/Clip-Windows-x64/Clipboard.App.exe --smoke-test`(临时数据,不碰真实剪贴板)、`--settings-memory-test`(设置页复用 100 次回归)、`--settings-memory-natural`。强制 GC 仅限这些隔离诊断流程。
+运行 `.\scripts\Build-Android.ps1 -Verify` 构建 APK、执行单测和 lint。Gradle 依赖变更时加 `-RefreshLocks`。Room 升级需新增迁移并更新 `apps/android/app/schemas/`。
 
-## 架构
+## 同步协议与互操作验证
 
-### Windows(apps/windows,RootNamespace `Clip`)
-
-- `Clipboard.App` 依赖 `Clipboard.Lan`(同步协议实现)。MainWindow 按 partial class 拆分(`Queue` / `Selection` / `Filters` / `InteractionChecks` / `MemoryChecks`)。
-- 分层:`Domain/`(HistoryItem、PasteQueue、AppSettings)→ `Application/`(HistoryService、CaptureQueue、LanManager、WebDavManager、BoundedLruCache)→ `Storage/`(HistoryRepository 及其 Lan/WebDav partial、ImageStore、PasteQueueRepository,SQLite via Microsoft.Data.Sqlite)→ `Platform/`(ClipboardAccess、DibCodec、PasteInput、Native,Win32 互操作)→ `UI/`(SettingsPage、同步设置控件、缩略图呈现)。
-- 关键机制:复制捕获经 CaptureQueue 入队;粘贴队列 `Ctrl+Alt+Q` 开始/结束、`Ctrl+Alt+J` 下一项、`Ctrl+Alt+K` 回退,快捷键可在设置中修改;自动收集按相邻复制间隔分组(默认 30 秒),见 `docs/windows-automatic-queue.md`。
-- 内存敏感:BoundedLruCache 管缩略图,图片解码有上限(见 `docs/windows-memory-optimization.md` 与内存基线文档);改动涉及位图/缓存时注意既有测量基线,可用 `scripts/Measure-Memory.ps1` + `Summarize-Memory.py`。
-
-### Android(apps/android,namespace `com.clipboard.clip`)
-
-- `data/`(Room:ClipDatabase、LocalHistoryRepository、PrivateBlobStore)→ `domain/`(History、PasteQueue)→ `lan/` 与 `sync/`(与 .NET `Clipboard.Lan` 对应的双端实现)→ `platform/`(剪贴板捕获、Shizuku 增强、ImageProvider)→ `ui/`(Compose)。
-- Shizuku 增强为可选能力(增强捕获服务、生命周期管理),基础 MVP 不依赖它。
-
-### 同步协议核心(双端镜像实现)
-
-- 事件模型:`change.v1.json` 定义事件;内容按 SHA-256 寻址;生命周期(lifecycle)是按 contentId 的 observed-remove 集合,墓碑支配后续重放;收藏是 LWW 寄存器,序为 (logicalCounter, originDeviceId)。队列、设置、来源应用不同步。
-- WebDAV:每上传设备独立日志流,批次最多 64 条 / 256 KiB,每 256 批分桶;先持久冻结 → 上传临时文件 → 回读验证 → MOVE 发布 → 更新 head → 提交本地进度。正文可用性与事件接收相互独立。
-- 两侧实现必须保持对称:改 `Clipboard.Lan/*.cs`(Windows)通常需同步改 Android 的 `lan/` 或 `sync/` 包,并跑 `scripts/Test-Lan-Interop.ps1` 或 `scripts/Test-WebDav.ps1` 验证跨语言一致性。
-
-## 约定
-
-- NuGet 与 Gradle 锁文件均已提交;Gradle 依赖变更需 `--write-locks` 刷新(经 `Build-Android.ps1 -RefreshLocks`)。
-- Room schema 导出至 `apps/android/app/schemas`,数据库升级需新增迁移并更新 schema。
+- LAN 与 WebDAV 互斥。修改前查阅 [LAN v1](protocol/README.md)、[WebDAV v1](protocol/webdav-v1.md) 或 [WebDAV v2](protocol/webdav-v2.md)。文件传输走 LAN，参照 [单文件 v1](protocol/file-transfer-v1.md) 和 [批量传输 v2](protocol/file-transfer-v2.md)。
+- 共享 Schema 在 `protocol/schema/`，测试向量在 `protocol/fixtures/`。内容按 SHA-256 寻址，删除墓碑阻止已删除的生命周期被重放恢复，收藏按 `(logicalCounter, originDeviceId)` 决定先后。队列、设置和来源应用不同步。
+- WebDAV 先持久化冻结批次，发布 Head 后再提交本地进度。事件接收和正文可用性分别跟踪。Rust 和 iOS 新配置默认 v2，保留 v1 兼容路径。Android 当前使用 v1。迁移到独立的 v2 目录，保留旧库。
+- 修改 LAN 或文件传输后运行 `.\apps\windows-rust-poc\test-android.ps1`。修改 WebDAV 后运行 `.\apps\windows-rust-poc\test-webdav.ps1`，需要 .NET SDK 和 Android 工具链。涉及 iOS 时同时运行 ClipCore 测试。
+- 验证记录区分本地单测、隔离互操作、平台构建和真机验收。发现、防火墙、后台行为和系统剪贴板交互需在对应环境核对。

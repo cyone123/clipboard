@@ -2,7 +2,9 @@
 
 最低系统为 iOS 18.0，支持 iOS 27。用 Xcode 27 打开 [Clip.xcodeproj](Clip.xcodeproj)，选择 Clip 和 iPhone 模拟器。真机运行需在 Signing & Capabilities 选择自己的团队，按签名要求调整 Bundle Identifier。工程引用当前目录的 [ClipCore](Package.swift)，无第三方依赖。
 
-当前版本提供离线历史页。点底部系统粘贴按钮导入一条文本或图片，点行尾按钮复制，点正文预览。右滑收藏，左滑删除，长按可查看操作。系统剪贴板只在用户操作时参与导入或复制。同步默认关闭。Debug 左上角的听诊器用于隔离测试，退出后不保留配对身份。正式同步和传输功能见[开发计划](../../docs/ios-development-plan.md)。
+点底部系统粘贴按钮导入文本或图片，点行尾按钮复制，点正文预览。右滑收藏，左滑删除，长按可查看操作。Clip 仅在用户操作时访问系统剪贴板。
+
+同步默认关闭。可在设置中选择 LAN 或 WebDAV，自动同步仅在前台运行。通过 LAN 与电脑配对后，可双向传输文件和文件夹。Debug 左上角的听诊器用于隔离测试，退出后不保留测试配对身份。开发记录见[阶段计划](../../docs/ios-development-plan.md)。
 
 ## 手动连接 TCP 转发地址
 

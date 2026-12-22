@@ -1,40 +1,42 @@
 # Clip
 
-Windows 11 / Android 原生剪贴板历史工具，本地优先。Windows 使用 C# / WinUI 3 / SQLite，Android 使用 Kotlin / Compose Material 3 / Room。
+Clip 是一款本地优先的剪贴板历史工具，支持 Windows 11、Android 和 iPhone。可以离线搜索、预览和收藏文本与图片，也可以按需开启跨设备同步。
 
-已实现 Windows 历史、收藏和顺序粘贴队列。默认 `Ctrl+Alt+Q` 开始/结束收集，`Ctrl+Alt+J` 粘贴下一项，`Ctrl+Alt+K` 回退一项；快捷键均可在设置中修改。
+| 平台 | 使用方式 | 开发入口 |
+| --- | --- | --- |
+| Windows 11 x64 | 自动记录复制内容，按 `Ctrl+Alt+B` 唤出面板，点击记录粘贴，也可加入顺序粘贴队列 | [Rust / GPUI Kit](apps/windows-rust-poc/README.md) |
+| iOS 18 及以上 | 点系统粘贴按钮导入，点记录旁的复制按钮写回剪贴板。不监听系统剪贴板 | [SwiftUI / ClipCore](apps/ios/README.md) |
+| Android | 支持本地历史和可选的 Shizuku 增强捕获 | [Kotlin / Compose](apps/android/) |
 
-设置中可选择自动收集，按相邻复制间隔分组（默认 30 秒），超时新建前保留一份可恢复的上一队列。默认仍为手动模式，详见[自动队列说明与验证](docs/windows-automatic-queue.md)。
+**Windows 新功能统一在 Rust 版开发。** 旧版 WinUI 3 已弃用，仅做维护。Rust 版使用独立的本地数据库和设备身份，切换前请从托盘退出旧版，使用 LAN 时需重新配对。
 
-## 开发
+## 快速开始
 
-安装 .NET SDK 8.0.427（x64）及 Windows 10/11 SDK。在 Windows 上运行：
+### Windows
+
+安装 rustup、Visual Studio C++ x64 构建工具和 Windows SDK。在仓库根目录打开 PowerShell，首次构建时安装指定的 Rust 工具链。
 
 ```powershell
-dotnet build apps/windows/Clipboard.App -p:Platform=x64
-dotnet run --project apps/windows/Clipboard.App -p:Platform=x64
+rustup toolchain install 1.100.1 --profile minimal
+.\apps\windows-rust-poc\build.cmd
+.\apps\windows-rust-poc\target\debug\clip-poc.exe
 ```
 
-用户目录安装的 SDK 可通过 `$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe` 调用。
+启动后从托盘或用快捷键打开面板。历史和偏好设置保存在 `%LOCALAPPDATA%\ClipRustPoc\history.sqlite3`。目录和程序名沿用原型时期的命名。更多操作见 [Windows 使用说明](apps/windows-rust-poc/README.md)。
 
-## 文档
+### iPhone
 
-- [LAN 配对与使用](docs/lan-user-guide.md)
-- [WebDAV 配置与使用](docs/webdav-user-guide.md)
-- [需求与架构](docs/clipboard-app-prd-architecture-v1.md)
-- [Android 构建与使用](docs/windows-p2-progress.md)
-- [自动队列收集与恢复](docs/windows-automatic-queue.md)
-- [Windows 后台与 UI 分进程](docs/windows-ui-lifecycle.md)
-- [使用与验收说明](docs/windows-mvp-user-guide.md)
+用 Xcode 27 打开 [Clip.xcodeproj](apps/ios/Clip.xcodeproj/)，选择 Clip 和 iPhone 模拟器运行。真机安装需配置自己的签名团队，也可按[测试包下载说明](apps/ios/README.md#下载真机测试包)获取未签名 IPA 后自行重签。详见 [iOS 安装与使用说明](apps/ios/README.md)。
 
-P4 LAN 与 P5 WebDAV 双端同步已实现。设置中选择关闭/LAN/WebDAV，默认手动WebDAV、可选5分钟自动（Android仅前台）；WebDAV不更新剪贴板，无E2EE或云端自动清理。Android本地MVP及可选Shizuku增强已实现。构建、阶段证据与包校验见相应记录。
+### Android
 
-## 测试包
+在仓库根目录运行 `.\scripts\Build-Android.ps1`，从 `artifacts/Clip-Android/` 获取调试 APK。基础功能无需 Shizuku。
 
-运行 `scripts/Publish-Windows.ps1`，输出自包含目录 `artifacts/Clip-Windows-x64/`。保留整个目录并启动 `Clipboard.App.exe`。默认 `Ctrl+Alt+V` 唤出浮窗，托盘右键退出。
+## 跨设备同步与文件传输
 
-后续构建固定覆盖此目录，不再创建按功能命名的新输出目录。发布前若此目录的程序正在运行，先从托盘退出后再构建。
+同步默认关闭。启用前请检查历史中的敏感内容。LAN 和 WebDAV 二选一，两者都会合并已有和新增的文本、图片、收藏与删除记录。队列、来源应用和设置留在本机。
 
-轻量自检：`dotnet run --project tests/Clipboard.SelfTest`。发布程序支持 `--smoke-test`，使用临时数据检查启动资源，不读取或修改实际剪贴板。
+- **LAN** 在电脑上开启「允许新设备配对」，从另一台设备发现电脑或输入其 HTTPS 地址，核对两端六位码后确认。配对后可单独发送文件或文件夹，由接收方选择保存目录。
+- **WebDAV** 各端需使用相同的协议版本和远端目录。Rust 和 iOS 新配置默认使用 v2（`clipboard/v2/`）。Android 当前使用 v1，需要与 Android 同步时请保留 v1 仓库。WebDAV 只更新历史，不写入系统剪贴板，也不提供端到端加密。
 
-原生剪贴板回归：`dotnet run --project tests/Clipboard.SelfTest -- --native-clipboard-test`。使用独立进程和非交互窗口站的隔离剪贴板，检查自身写回抑制及队列不会循环追加，不触碰用户桌面的剪贴板。
+开发命令、互操作测试和协议索引见 [AGENTS.md](AGENTS.md)。

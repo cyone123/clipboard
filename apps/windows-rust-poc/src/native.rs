@@ -214,12 +214,15 @@ pub fn hwnd(window: &gpui_kit::Window) -> HWND {
     raw.hwnd.get() as HWND
 }
 
-pub fn visible(window: &gpui_kit::Window, show: bool) {
+pub fn visible(window: &mut gpui_kit::Window, show: bool, cx: &mut gpui_kit::App) {
     let panel = hwnd(window);
     unsafe {
         let flags = SWP_NOMOVE | SWP_NOSIZE;
         if show {
             crate::placement::constrain(panel, None);
+            // SetWindowPos delivers WM_SIZE synchronously while GPUI already
+            // borrows this window. Read back the final client size before drawing.
+            window.bounds_changed(cx);
             SetWindowPos(panel, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
             SetForegroundWindow(panel);
         } else {

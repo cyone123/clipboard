@@ -364,11 +364,11 @@ fn main() {
                             }
                             // Never raise the old editor after a deliberate focus change.
                             let hidden = cx.update(|cx| {
-                                id.update(cx, |_, w, _| {
+                                id.update(cx, |_, w, cx| {
                                     if !native::foreground(w) {
                                         return false;
                                     }
-                                    native::visible(w, false);
+                                    native::visible(w, false, cx);
                                     true
                                 })
                                 .unwrap_or(false)
@@ -396,7 +396,7 @@ fn main() {
                                 cx.update(|cx| {
                                     let _ = id.update(cx, |_, w, cx| {
                                         view.update(cx, |p, cx| p.status(message.into(), cx));
-                                        native::visible(w, true);
+                                        native::visible(w, true, cx);
                                     });
                                 });
                                 shown = true;
@@ -437,6 +437,7 @@ fn main() {
                             cx.update(|cx| {
                                 let _ = id.update(cx, |_, w, cx| {
                                     placement::constrain(native::hwnd(w), None);
+                                    w.bounds_changed(cx);
                                     view.update(cx, |panel, cx| panel.appearance(w, cx))
                                 });
                             });
@@ -498,7 +499,7 @@ fn main() {
                                         }
                                         native::watch_activation(window);
                                         placement::install(native::hwnd(window), &db);
-                                        native::visible(window, true);
+                                        native::visible(window, true, cx);
                                         base::Root::update(window, cx, |root, _, cx| {
                                             root.style().background =
                                                 Some(transparent_black().into());
@@ -540,7 +541,7 @@ fn main() {
                         let result = cx.update(|cx| {
                             id.update(cx, |_, window, cx| {
                                 if release {
-                                    native::visible(window, false);
+                                    native::visible(window, false, cx);
                                     window.remove_window();
                                 } else {
                                     if show {
@@ -551,7 +552,7 @@ fn main() {
                                             }
                                         });
                                     }
-                                    native::visible(window, show);
+                                    native::visible(window, show, cx);
                                 }
                             })
                         });

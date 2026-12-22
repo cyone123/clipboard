@@ -27,7 +27,7 @@ if /i "%~1"=="verify" (
         type target\smoke.log
         exit /b 1
     )
-    findstr /B "PASS:" target\smoke.log >nul || exit /b 1
+    findstr /B /C:"PASS: tray, hotkey, hide, reuse, destroy, reopen" target\smoke.log >nul || exit /b 1
     type target\smoke.log
 )
 echo Built %CD%\target\debug\clip-poc.exe

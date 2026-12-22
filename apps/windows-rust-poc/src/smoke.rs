@@ -115,7 +115,22 @@ impl Smoke {
                     assert_ne!(Some(identity.0), self.initial.map(|pair| pair.0));
                     let restored = crate::placement::Placement::load(db).expect("saved placement");
                     assert_eq!(Some(restored), crate::placement::Placement::current(hwnd));
-                    eprintln!("PASS: resized tool window restored after release");
+                    id.update(cx, |_, window, _| {
+                        let mut client = windows_sys::Win32::Foundation::RECT::default();
+                        assert_ne!(unsafe { GetClientRect(hwnd, &mut client) }, 0);
+                        let viewport = window.viewport_size();
+                        let scale = window.scale_factor();
+                        assert_eq!(
+                            (
+                                (f32::from(viewport.width) * scale).round() as i32,
+                                (f32::from(viewport.height) * scale).round() as i32,
+                            ),
+                            (client.right, client.bottom),
+                            "GPUI viewport must match the restored client area"
+                        );
+                    })
+                    .unwrap();
+                    eprintln!("PASS: resized tool window and GPUI viewport restored after release");
                     eprintln!("PASS: tray, hotkey, hide, reuse, destroy, reopen");
                     tx.try_send(Command::Quit).unwrap();
                 }

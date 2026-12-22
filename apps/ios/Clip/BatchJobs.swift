@@ -47,10 +47,18 @@ extension Transfers {
         })
     }
 
-    func explain(_ error: Error) {
-        if !Task.isCancelled {
-            message = (error as? BatchError)?.localizedDescription ?? "批量操作失败，请检查连接、文件授权及存储空间。"
+    func explain(_ error: Error, step: String = "批量传输") {
+        guard !Task.isCancelled else { return }
+        let reason: String
+        switch error {
+        case let batch as BatchError: reason = batch.localizedDescription
+        case PairDiagnostic.http(let code): reason = "电脑未接受请求（HTTP \(code)）。"
+        case is DecodingError: reason = "电脑响应格式不符合文件传输 v2 协议。"
+        case is URLError: reason = PairDiagnostic.describe(error)
+        case ClipError.storage: reason = ClipError.storage.localizedDescription
+        default: reason = "请检查连接、文件授权及存储空间（错误码 \((error as NSError).code)）。"
         }
+        message = "\(step)失败 · \(reason)"
     }
 
     func retry(_ row: BatchStatus, peer: String) {
@@ -90,25 +98,31 @@ extension Transfers {
         guard let link = links[peer], v2.contains(peer) else { message = "等待电脑重新连接。"; return }
         let key = peer + plan.id
         controls.append(Task {
+            var step = "取消上次传输"
             do {
                 if let previous = task.retryOf, let old = batches[peer]?.first(where: { $0.id == previous }),
                    old.state == "interrupted" {
                     try await link.batchStatus("cancel", BatchKey(old.task), task: old.task)
                 }
+                step = "发送批量邀请"
                 let stage = try await link.batchStatus("offer", task, task: task)
                 guard stage.sender == history.deviceID else { throw BatchError.manifest }
+                step = "保存本地传输记录"
                 try await history.saveBatch(peer, stage, sources: plan.saved)
-                for page in plan.manifest.pages {
+                for (index, page) in plan.manifest.pages.enumerated() {
+                    step = "上传清单第 \(index + 1)/\(task.pageCount) 页"
                     try await link.batchStatus("manifest-put", page, task: task)
                 }
                 try Task.checkCancellation()
                 outgoing[key] = plan
+                step = "提交文件清单"
                 let row = try await link.batchStatus("commit", BatchKey(task), task: task)
+                step = "更新本地传输记录"
                 try await history.saveBatch(peer, row)
             } catch {
                 outgoing[key] = nil
+                explain(error, step: step)
                 _ = try? await link.batchStatus("cancel", BatchKey(task), task: task)
-                explain(error)
             }
         })
     }

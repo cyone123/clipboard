@@ -2,6 +2,25 @@ import Foundation
 import Testing
 @testable import ClipCore
 
+@Test func batchOfferIncludesNullableRetryOf() throws {
+    let items = [BatchItem(path: "目录", directory: true, size: nil),
+                 BatchItem(path: "目录/a", directory: false, size: 1),
+                 BatchItem(path: "b", directory: false, size: 2)]
+    let first = try Manifest(items).summary
+    let retry = try Manifest(items, retryOf: first.id).summary
+    for summary in [first, retry] {
+        let data = try JSONEncoder().encode(summary)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String:Any])
+        #expect(Set(body.keys) == ["id","digest","count","files","directories","knownBytes","unknownFiles","roots","retryOf"])
+        if summary == first {
+            #expect(body["retryOf"] is NSNull)
+        } else {
+            #expect(body["retryOf"] as? String == first.id)
+        }
+        #expect(try JSONDecoder().decode(BatchSummary.self, from: data) == summary)
+    }
+}
+
 @Test func batchVectors() throws {
     var root = URL(fileURLWithPath: #filePath)
     for _ in 0..<5 { root.deleteLastPathComponent() }

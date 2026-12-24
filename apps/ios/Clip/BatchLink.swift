@@ -96,8 +96,8 @@ extension LAN {
 // LANTransport reads the file directly. Re-read in bounded chunks to compare with the receiver's receipt.
 func uploadBatchFile(_ item: BatchItem, root: URL, source: BatchSource, request: URLRequest,
                      session: LANTransport, progress: @escaping @Sendable (Int) -> Void) async throws -> (Int,String) {
-    guard root.startAccessingSecurityScopedResource() else { throw BatchError.changed }
-    defer { root.stopAccessingSecurityScopedResource() }
+    let scoped = try root.beginSending()
+    defer { if scoped { root.stopAccessingSecurityScopedResource() } }
     let url = try source.openLocation(root, item: item)
     let size: Int
     if let known = item.size { size = known }

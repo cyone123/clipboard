@@ -15,8 +15,7 @@ struct BatchPlan: Sendable, Identifiable {
             Set(failed.compactMap { old.selection.sources[$0]?.root })
         }
         for (index,url) in urls.enumerated() where needed?.contains(index) ?? true {
-            guard url.startAccessingSecurityScopedResource() else { throw BatchError.changed }
-            opened.append(url)
+            if try url.beginSending() { opened.append(url) }
         }
         let selection: BatchSelection
         if let (old, failed, _) = retry {
@@ -97,7 +96,9 @@ extension Transfers {
         let peer = plan.peer, task = plan.manifest.summary
         guard let link = links[peer], v2.contains(peer) else { message = "等待电脑重新连接。"; return }
         let key = peer + plan.id
+        inviting = true
         controls.append(Task {
+            defer { if !Task.isCancelled { inviting = false } }
             var step = "取消上次传输"
             do {
                 if let previous = task.retryOf, let old = batches[peer]?.first(where: { $0.id == previous }),
@@ -117,6 +118,8 @@ extension Transfers {
                 outgoing[key] = plan
                 step = "提交文件清单"
                 let row = try await link.batchStatus("commit", BatchKey(task), task: task)
+                try Task.checkCancellation()
+                shared.remove(plan.roots)
                 step = "更新本地传输记录"
                 try await history.saveBatch(peer, row)
             } catch {

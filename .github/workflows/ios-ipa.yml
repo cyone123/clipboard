@@ -46,6 +46,8 @@ jobs:
           app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphoneos/Clip.app"
           test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
           test "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = 18.0
+          test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$app/Info.plist")" = true
+          plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes json -o - "$app/Info.plist" | grep -q '"public.data"'
           lipo "$app/Clip" -verify_arch arm64
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"

@@ -448,6 +448,8 @@ struct Dashboard: View {
 }
 
 private struct Tabs: View {
+    private enum Tab { case history, transfer, settings }
+    @State private var tab: Tab = .history
     @ObservedObject var model: SyncModel
     @ObservedObject var transfers: Transfers
     private var pendingCount: Int {
@@ -457,12 +459,20 @@ private struct Tabs: View {
         return single.count + batches.count
     }
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             HistoryView(history: model.history, sync: model).tabItem { Label("历史", systemImage: "clipboard") }
-            TransferView(model: model, files: model.files)
+                .tag(Tab.history)
+            TransferView(model: model, files: model.files, openSettings: { tab = .settings })
                 .tabItem { Label("传输", systemImage: "arrow.left.arrow.right") }
                 .badge(pendingCount)
+                .tag(Tab.transfer)
             SyncView(model: model).tabItem { Label("设置", systemImage: "gearshape") }
+                .tag(Tab.settings)
+        }
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            transfers.shared.add(url)
+            tab = .transfer
         }
 
     }

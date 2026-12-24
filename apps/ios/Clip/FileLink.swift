@@ -1,6 +1,17 @@
 import Foundation
 import ClipCore
 
+extension URL {
+    // Only a security-scoped grant needs a matching stop call.
+    func beginSending() throws -> Bool {
+        if startAccessingSecurityScopedResource() { return true }
+        guard SharedDocuments.isInboxCopy(self, documents: .documentsDirectory,
+                                          temporary: FileManager.default.temporaryDirectory)
+        else { throw BatchError.changed }
+        return false
+    }
+}
+
 struct Transfer: Decodable, Identifiable, Sendable {
     let file: Invite
     let sender, recipient, state: String
@@ -88,8 +99,8 @@ final class FileStream: @unchecked Sendable {
 
 func sendFile(_ url: URL, file: Invite, session: LANTransport, request: URLRequest,
               progress: @escaping @Sendable (Int) -> Void) async throws {
-    guard url.startAccessingSecurityScopedResource() else { throw ClipError.storage }
-    defer { url.stopAccessingSecurityScopedResource() }
+    let scoped = try url.beginSending()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     let source = try FileHandle(forReadingFrom: url)
     defer { try? source.close() }
     // Freeze a bounded snapshot so a changing provider cannot exceed the offered size.

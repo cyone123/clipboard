@@ -17,6 +17,8 @@ final class Transfers: ObservableObject {
     @Published var batchBytes = [String:[String:Int]]()
     @Published var completed = [String:Int]()
     @Published var scanning = false
+    @Published var inviting = false
+    @Published var shared = SharedDocuments()
     var outgoing = [String:BatchPlan]()
     private var monitors = [Task<Void,Never>]()
     var links = [String:LAN]()
@@ -36,6 +38,7 @@ final class Transfers: ObservableObject {
         v2.removeAll()
         proposal = nil
         scanning = false
+        inviting = false
         for monitor in monitors { monitor.cancel() }
         for job in jobs.values { job.cancel() }
         for control in controls { control.cancel() }
@@ -124,13 +127,18 @@ final class Transfers: ObservableObject {
         } catch { note[peer+id] = "已保存，等待补发回执" }
     }
 
-    func offer(_ url: URL, peer: String) {
-        guard let link = links[peer] else { return }
+    func send(_ urls: [URL], peer: String) {
+        guard let url = urls.first, !inviting, !scanning else { return }
+        guard urls.count == 1 else { prepareBatch(urls, peer: peer); return }
+        guard let link = links[peer], ready.contains(peer) else { message = "等待电脑重新连接。"; return }
         message = ""
+        inviting = true
         controls.append(Task {
+            defer { if !Task.isCancelled { inviting = false } }
             do {
-                guard url.startAccessingSecurityScopedResource() else { throw ClipError.storage }
-                defer { url.stopAccessingSecurityScopedResource() }
+                try Task.checkCancellation()
+                let scoped = try url.beginSending()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let values = try url.resourceValues(forKeys: [.fileSizeKey,.isRegularFileKey,.isDirectoryKey,.isSymbolicLinkKey])
                 if values.isDirectory == true || (values.fileSize ?? 0) > Invite.limit {
                     prepareBatch([url], peer: peer)
@@ -139,11 +147,13 @@ final class Transfers: ObservableObject {
                 guard values.isRegularFile == true, values.isSymbolicLink != true else { throw ClipError.invalidPayload }
                 let file = try Invite(name: url.lastPathComponent, size: values.fileSize)
                 sources[peer+file.id] = url
-                do { _ = try await link.offer(file) }
+                do {
+                    _ = try await link.offer(file)
+                    try Task.checkCancellation()
+                    shared.remove(urls)
+                }
                 catch { sources[peer+file.id] = nil; throw error }
-            } catch {
-                if !Task.isCancelled { message = "发送邀请失败，请检查文件权限、文件名和大小（最大 1 GiB）。" }
-            }
+            } catch { explain(error, step: "发送文件邀请") }
         })
     }
 
@@ -212,6 +222,7 @@ final class Transfers: ObservableObject {
 struct TransferView: View {
     @ObservedObject var model: SyncModel
     @ObservedObject var files: Transfers
+    let openSettings: () -> Void
     @State private var peer = ""
     @State private var incoming: Transfer?
     @State private var incomingBatch: BatchStatus?
@@ -222,21 +233,23 @@ struct TransferView: View {
     var body: some View {
         NavigationStack {
             List {
-                if model.mode != .lan {
+                if !files.shared.urls.isEmpty { sharedSection }
+                if model.mode != .lan && files.shared.urls.isEmpty {
                     Text("请先在设置中启用 LAN 并配对 Windows 电脑。")
-                } else {
+                } else if model.mode == .lan {
                     Text("支持多文件、文件夹和大文件。传输期间请保持 Clip 在前台。").font(.footnote)
                     if files.scanning { ProgressView("正在检查文件…") }
+                    if files.inviting { ProgressView("正在发送邀请…") }
                     if !files.message.isEmpty { Text(files.message).foregroundStyle(.orange) }
                     ForEach(model.computers) { computer in
                         Section(computer.peer.name) {
                             if files.ready.contains(computer.id) {
                                 Button("选择文件", systemImage: "doc.on.doc") {
                                     choose(computer.id, folders: false)
-                                }.disabled(files.scanning)
+                                }.disabled(files.scanning || files.inviting)
                                 Button("选择文件夹", systemImage: "folder") {
                                     choose(computer.id, folders: true)
-                                }.disabled(files.scanning)
+                                }.disabled(files.scanning || files.inviting)
                                 if !files.v2.contains(computer.id) {
                                     Text("电脑仅支持单文件，请升级后使用批量传输。").font(.caption)
                                 }
@@ -264,8 +277,7 @@ struct TransferView: View {
                 guard let urls = try? result.get(), let first = urls.first else { return }
                 if let incoming { files.run(incoming, peer: peer, source: nil, folder: first) }
                 else if let incomingBatch { files.startBatch(incomingBatch, peer: peer, plan: nil, folder: first) }
-                else if urls.count == 1 && !folders { files.offer(first, peer: peer) }
-                else { files.prepareBatch(urls, peer: peer) }
+                else { files.send(urls, peer: peer) }
             }
             .alert("确认发送", isPresented: Binding(get: { files.proposal != nil }, set: {
                 if !$0 { files.proposal = nil }
@@ -278,6 +290,39 @@ struct TransferView: View {
                 Text(hint + describe(summary) + "\n" + summary.roots.joined(separator: "、"))
             }
         }
+    }
+
+    private var sharedSection: some View {
+        Section("待发送 · \(files.shared.urls.count) 项") {
+            ForEach(files.shared.urls, id: \.self) { url in
+                Label(url.lastPathComponent, systemImage: url.hasDirectoryPath ? "folder" : "doc")
+                    .swipeActions {
+                        Button("移除", role: .destructive) { files.shared.remove([url]) }
+                    }
+            }
+            if model.mode != .lan || model.computers.isEmpty {
+                Button("前往设置，启用 LAN 并配对电脑", action: openSettings)
+            } else {
+                ForEach(model.computers) { computer in
+                    let online = files.ready.contains(computer.id)
+                    Button {
+                        files.send(files.shared.urls, peer: computer.id)
+                    } label: {
+                        HStack {
+                            Label("发送到 \(computer.peer.name)", systemImage: "paperplane")
+                            Spacer()
+                            if !online {
+                                Text((model.connections[computer.id] ?? .checking) == .checking ? "连接中…" : "暂不可用")
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                    .disabled(!online)
+                }
+            }
+            Button("取消分享", role: .cancel) { files.shared = SharedDocuments() }
+        }
+        .disabled(files.scanning || files.inviting)
     }
 
     private func choose(_ id: String, folders: Bool) {

@@ -261,15 +261,31 @@ extension LAN {
         try await history.install(body, for: asset, peer: trusted?.deviceId)
     }
 
-    func sync(_ history: History, connected: () -> Void, refresh: () -> Void) async throws -> Int {
+    private func firstExchange(_ request: Request, verifying: () -> Void) async throws -> Data {
+        // Both requests pin the saved key. Only send the signed cursors after checking hello.
+        let body = try JSONEncoder().encode(request)
+        async let signed = proof("exchange", body)
         try await verify()
+        try Task.checkCancellation()
+        verifying()
+        return try await post("v1/exchange", signed)
+    }
+
+    func sync(_ history: History, verifying: () -> Void, connected: () -> Void,
+              refresh: () -> Void) async throws -> Int {
         guard let id = trusted?.deviceId else { throw ClipError.pairing }
         var outgoing = [Change]()
         var uploads = [String:Change]()
         var previousRemote: [String:Int]?
         repeat {
             let request = Request(cursors: try await history.cursors(), changes: outgoing)
-            let page = try ExchangePage(await send("exchange", request))
+            let data: Data
+            if previousRemote == nil {
+                data = try await firstExchange(request, verifying: verifying)
+            } else {
+                data = try await send("exchange", request)
+            }
+            let page = try ExchangePage(data)
             try Task.checkCancellation()
             if previousRemote == nil { connected() }
             try await history.receive(page.changes, peer: id)

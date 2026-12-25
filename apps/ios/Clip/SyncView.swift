@@ -8,11 +8,12 @@ struct Computer: Codable, Identifiable {
 }
 
 enum PeerConnection: Equatable {
-    case checking, online, offline(String), syncFailed
+    case checking, verifying, online, offline(String), syncFailed
 
     var label: String {
         switch self {
         case .checking: "正在连接…"
+        case .verifying: "正在验证配对…"
         case .online: "已连接"
         case .offline: "未连接"
         case .syncFailed: "已连接 · 同步失败"
@@ -21,7 +22,7 @@ enum PeerConnection: Equatable {
 
     var color: Color {
         switch self {
-        case .checking: .secondary
+        case .checking, .verifying: .secondary
         case .online: .green
         case .offline, .syncFailed: .orange
         }
@@ -222,34 +223,48 @@ final class SyncModel: ObservableObject {
         status = failures == 0 ? "已同步" : "有 \(failures) 项正文待重试"
     }
 
-    private func synchronizeLAN() async {
-        var failures = 0
-        for computer in computers {
-            if Task.isCancelled { return }
-            let id = computer.id
-            var authenticated = false
-            do {
-                let link = try LAN(computer.address, identity: history.deviceID, trusted: computer.peer)
-                defer { link.close() }
-                failures += try await link.sync(history, connected: {
-                    authenticated = true
-                    if connections[id] != .online {
-                        connections[id] = .online
-                        status = "已连接，正在同步…"
-                    }
-                }) { self.refresh += 1 }
-            } catch {
-                if Task.isCancelled { return }
-                switch error {
-                case PairDiagnostic.http(403), ClipError.pairing:
-                    connections[id] = .offline("身份验证失败，请检查电脑端配对。")
-                case let network as URLError:
-                    let hint = PairDiagnostic.describe(network).components(separatedBy: "\n")[0]
-                    connections[id] = .offline(hint)
-                default:
-                    connections[id] = authenticated ? .syncFailed : .offline("请检查电脑端 LAN 设置和配对。")
+    private func syncComputer(_ computer: Computer) async -> Int {
+        let id = computer.id
+        var authenticated = false
+        do {
+            let link = try LAN(computer.address, identity: history.deviceID, trusted: computer.peer)
+            defer { link.close() }
+            return try await link.sync(history, verifying: {
+                guard connections[id] != .online else { return }
+                connections[id] = .verifying
+                if !connections.values.contains(.online) {
+                    status = "已连到电脑，正在验证配对…"
                 }
+            }, connected: {
+                authenticated = true
+                if connections[id] != .online {
+                    connections[id] = .online
+                    status = "已连接，正在同步…"
+                }
+            }) { self.refresh += 1 }
+        } catch {
+            if Task.isCancelled { return 0 }
+            switch error {
+            case PairDiagnostic.http(403), ClipError.pairing:
+                connections[id] = .offline("身份验证失败，请检查电脑端配对。")
+            case let network as URLError:
+                let hint = PairDiagnostic.describe(network).components(separatedBy: "\n")[0]
+                connections[id] = .offline(hint)
+            default:
+                connections[id] = authenticated ? .syncFailed : .offline("请检查电脑端 LAN 设置和配对。")
             }
+            return 0
+        }
+    }
+
+    private func synchronizeLAN() async {
+        let failures = await withTaskGroup(of: Int.self) { group in
+            for computer in computers {
+                group.addTask { await self.syncComputer(computer) }
+            }
+            var total = 0
+            for await count in group { total += count }
+            return total
         }
         if Task.isCancelled { return }
         let count = connections.values.filter { $0 == .online }.count

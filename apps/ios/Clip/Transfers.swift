@@ -255,7 +255,7 @@ struct TransferView: View {
                                 }
                             } else {
                                 switch model.connections[computer.id] ?? .checking {
-                                case .checking: Text("正在连接…").foregroundStyle(.secondary)
+                                case .checking, .verifying: Text("正在连接…").foregroundStyle(.secondary)
                                 case .offline: Text("未连接，将自动重试").foregroundStyle(.orange)
                                 case .online, .syncFailed:
                                     Text("电脑已连接，文件传输暂不可用").foregroundStyle(.secondary)

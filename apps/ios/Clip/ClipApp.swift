@@ -29,7 +29,12 @@ struct HistoryView: View {
     @State private var items = [Item]()
     @State private var query = ""
     @State private var favorites = false
+    @Environment(\.scenePhase) private var phase
     @State private var deleting: [Item]?
+    @State private var pending = [Item.ID: Item]()
+    @State private var committing = Set<Item.ID>()
+    @State private var deadline: Task<Void, Never>?
+    @State private var openRow: Item.ID?
     @State private var selecting = false
     @State private var selected = Set<Item.ID>()
     @State private var applying = false
@@ -49,8 +54,15 @@ struct HistoryView: View {
                 }
             }
             .disabled(applying)
-            .onChange(of: query) { selected.removeAll() }
-            .onChange(of: favorites) { selected.removeAll() }
+            .onChange(of: phase) {
+                if phase == .background { finishDeletion() }
+            }
+            .onChange(of: selecting) { openRow = nil }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { openRow = nil }
+            }
+            .onChange(of: query) { selected.removeAll(); openRow = nil }
+            .onChange(of: favorites) { selected.removeAll(); openRow = nil }
             .overlay {
                 if items.isEmpty {
                     if query.isEmpty {
@@ -76,16 +88,19 @@ struct HistoryView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if selecting {
-                    batchBar
-                } else {
-                    PasteControl { provider in
-                        perform {
-                            try await Clipboard.paste(provider, into: history)
-                            query = ""
-                            favorites = false
-                        }
-                    }.frame(width: 156, height: 56)
+                VStack(spacing: 4) {
+                    if !pending.isEmpty { undoBar }
+                    if selecting {
+                        batchBar
+                    } else {
+                        PasteControl { provider in
+                            perform {
+                                try await Clipboard.paste(provider, into: history)
+                                query = ""
+                                favorites = false
+                            }
+                        }.frame(width: 156, height: 56)
+                    }
                 }
             }
             .task(id: Filter(query: query, favorites: favorites, revision: revision + sync.refresh)) {
@@ -93,8 +108,8 @@ struct HistoryView: View {
                     if !query.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
                     let results = try await history.items(search: query, favoritesOnly: favorites)
                     if !Task.isCancelled {
-                        items = results
-                        selected.formIntersection(results.map(\.id))
+                        items = results.filter { pending[$0.id] == nil && !committing.contains($0.id) }
+                        selected.formIntersection(items.map(\.id))
                     }
                 } catch is CancellationError {} catch { failure = error.localizedDescription }
             }
@@ -103,17 +118,61 @@ struct HistoryView: View {
                    presenting: deleting) { targets in
                 Button("取消", role: .cancel) {}
                 Button("删除", role: .destructive) {
-                    apply {
-                        try await history.delete(targets)
-                        let ids = Set(targets.map(\.id))
-                        withAnimation { items.removeAll { ids.contains($0.id) } }
-                    }
+                    stageDeletion(targets)
                 }
             }
         }
         .alert("操作未完成", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好") {}
         } message: { Text(failure ?? "") }
+    }
+
+    private var undoBar: some View {
+        HStack {
+            Label("已删除 \(pending.count) 条记录", systemImage: "trash")
+            Spacer()
+            Button("撤销") {
+                deadline?.cancel()
+                deadline = nil
+                pending.removeAll()
+                revision += 1
+            }.fontWeight(.semibold).frame(minHeight: 44)
+        }
+        .padding(.horizontal)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal)
+    }
+
+    private func stageDeletion(_ targets: [Item]) {
+        deadline?.cancel()
+        for item in targets { pending[item.id] = item }
+        withAnimation {
+            items.removeAll { pending[$0.id] != nil }
+            selected.removeAll()
+            selecting = false
+            openRow = nil
+        }
+        deadline = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .seconds(5))
+                try Task.checkCancellation()
+            } catch { return }
+            finishDeletion()
+        }
+    }
+
+    private func finishDeletion() {
+        guard !pending.isEmpty else { return }
+        deadline?.cancel()
+        deadline = nil
+        let targets = Array(pending.values)
+        let ids = Set(pending.keys)
+        committing.formUnion(ids)
+        pending.removeAll()
+        perform {
+            defer { committing.subtract(ids) }
+            try await history.delete(targets)
+        }
     }
 
     private func summary(_ item: Item) -> some View {
@@ -141,21 +200,21 @@ struct HistoryView: View {
                     .toolbar { copyButton(item) }
             } label: {
                 summary(item)
-            }.disabled(!item.available)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(!item.available)
             if item.available { copyButton(item) }
             else {
                 Button("重试") { sync.restart() }.buttonStyle(.borderless).disabled(sync.mode == .off)
             }
         }
-        .swipeActions(edge: .leading) { favoriteButton(item) }
-        .swipeActions(allowsFullSwipe: false) {
-            // A destructive swipe removes the row before the alert is answered.
-            Button("删除", systemImage: "trash") { deleting = [item] }.tint(.red)
-        }
+        .modifier(HistorySwipe(item: item, openRow: $openRow,
+                               favorite: { toggleFavorite(item) },
+                               delete: { stageDeletion([item]) }))
         .contextMenu {
             copyButton(item)
             favoriteButton(item)
-            Button("删除", systemImage: "trash", role: .destructive) { deleting = [item] }
+            Button("删除", systemImage: "trash", role: .destructive) { stageDeletion([item]) }
         }
     }
 
@@ -231,10 +290,102 @@ struct HistoryView: View {
         }.buttonStyle(.borderless).labelStyle(.iconOnly).disabled(!item.available)
     }
 
+    private func toggleFavorite(_ item: Item) {
+        openRow = nil
+        perform { try await history.setFavorite(!item.favorite, for: item) }
+    }
+
     private func favoriteButton(_ item: Item) -> some View {
         Button(item.favorite ? "取消收藏" : "收藏", systemImage: item.favorite ? "star.slash" : "star") {
-            perform { try await history.setFavorite(!item.favorite, for: item) }
+            toggleFavorite(item)
         }.tint(.orange)
+    }
+}
+
+private struct HistorySwipe: ViewModifier {
+    let item: Item
+    @Binding var openRow: Item.ID?
+    let favorite: () -> Void
+    let delete: () -> Void
+
+    private let buttonWidth: CGFloat = 76
+    private let trigger: CGFloat = 132
+    @State private var resting: CGFloat = 0
+    @GestureState private var drag = Drag()
+
+    private struct Drag {
+        var horizontal: Bool?
+        var distance: CGFloat = 0
+    }
+
+    private var start: CGFloat { openRow == item.id ? resting : 0 }
+    private var offset: CGFloat { start + drag.distance }
+    private var favoriteTitle: String { item.favorite ? "取消收藏" : "收藏" }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .overlay {
+                if start != 0 {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { close() }
+                }
+            }
+            .offset(x: offset)
+            .background(alignment: offset > 0 ? .leading : .trailing) {
+                if offset != 0 {
+                    let leading = offset > 0
+                    Button {
+                        close()
+                        if leading { favorite() } else { delete() }
+                    } label: {
+                        Image(systemName: leading ? (item.favorite ? "star.slash.fill" : "star.fill") : "trash.fill")
+                            .foregroundStyle(.white)
+                            .scaleEffect(abs(offset) >= trigger ? 1.3 : 1)
+                            .frame(width: abs(offset))
+                            .frame(maxHeight: .infinity)
+                            .background(leading ? Color.orange : Color.red, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(leading ? favoriteTitle : "删除")
+                }
+            }
+            .clipped()
+            .simultaneousGesture(swipe)
+            .sensoryFeedback(.impact, trigger: abs(offset) >= trigger) { _, armed in armed }
+            .accessibilityAction(named: Text(favoriteTitle)) { favorite() }
+            .accessibilityAction(named: Text("删除")) { delete() }
+    }
+
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 16, coordinateSpace: .global)
+            .updating($drag) { value, state, _ in
+                let delta = value.translation
+                if state.horizontal == nil {
+                    state.horizontal = abs(delta.width) > abs(delta.height) * 1.5
+                }
+                if state.horizontal == true { state.distance = delta.width }
+            }
+            .onEnded { value in
+                let delta = value.translation
+                guard drag.horizontal != false, abs(delta.width) > abs(delta.height) else { return }
+                let distance = start + delta.width
+                if abs(distance) >= trigger {
+                    close()
+                    if distance > 0 { favorite() } else { delete() }
+                } else if abs(distance) >= 32 {
+                    withAnimation(.snappy) {
+                        resting = distance > 0 ? buttonWidth : -buttonWidth
+                        openRow = item.id
+                    }
+                } else {
+                    close()
+                }
+            }
+    }
+
+    private func close() {
+        withAnimation(.snappy) { openRow = nil }
     }
 }
 

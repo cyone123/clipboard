@@ -40,6 +40,22 @@ private func directory() -> URL {
     #expect(try await reopened.items().map { $0.preview } == ["other"])
 }
 
+@Test func delayedDeletePreservesNewCopies() async throws {
+    let root = directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try History(directory: root)
+    for text in ["recopied", "recreated", "removed"] { try await store.paste(text: text) }
+    let pending = try await store.items()
+    let recreated = try #require(pending.first { $0.preview == "recreated" })
+    try await store.delete(recreated)
+    try await store.paste(text: "recreated")
+    try await Task.sleep(for: .milliseconds(10))
+    try await store.paste(text: "recopied")
+    try await store.delete(pending)
+    let remaining = try await store.items()
+    #expect(Set(remaining.compactMap { $0.preview }) == ["recopied", "recreated"])
+}
+
 @Test func offlineHistory() async throws {
     let root = directory()
     defer { try? FileManager.default.removeItem(at: root) }

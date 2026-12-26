@@ -8,6 +8,7 @@ public struct Item: Sendable, Identifiable {
     public let copiedAt: Date
     public let preview: String?
     public let available: Bool
+    fileprivate let lifecycles: [String]
 }
 
 public struct Picture: Sendable {
@@ -35,10 +36,11 @@ public actor History {
         let rows = try db.rows("""
             WITH active AS (
               SELECT asset, favorite, content, max(copied) OVER (PARTITION BY content) AS latest,
+                     group_concat(life) OVER (PARTITION BY content) AS lifecycles,
                      row_number() OVER (PARTITION BY content ORDER BY clock DESC, origin DESC, life) AS rank
               FROM lives WHERE removed=0 AND asset IS NOT NULL
             )
-            SELECT events.json, favorite, latest FROM active JOIN events ON events.op=active.asset
+            SELECT events.json, favorite, latest, lifecycles FROM active JOIN events ON events.op=active.asset
             WHERE rank=1 AND favorite>=CAST(? AS INTEGER) ORDER BY latest DESC, content
             """, [favoritesOnly ? "1" : "0"])
         return try rows.compactMap { row in
@@ -52,7 +54,8 @@ public actor History {
             guard search.isEmpty || label.localizedCaseInsensitiveContains(search) else { return nil }
             return Item(asset: asset, favorite: row[1] == "1", copiedAt: Date(timeIntervalSince1970: at / 1000),
                         preview: text.map { String($0.prefix(180)) },
-                        available: asset.mime == "text/plain" ? text != nil : FileManager.default.fileExists(atPath: file.path))
+                        available: asset.mime == "text/plain" ? text != nil : FileManager.default.fileExists(atPath: file.path),
+                        lifecycles: row[3].split(separator: ",").map(String.init))
         }
     }
 
@@ -123,7 +126,16 @@ public actor History {
 
     public func delete(_ items: [Item]) throws {
         try db.transaction {
-            for item in items { try update(.delete, item.id, lives(item.id)) }
+            for item in items {
+                // A new copy or a new lifecycle can arrive while the undo button is visible.
+                let cutoff = String(Int64((item.copiedAt.timeIntervalSince1970 * 1000).rounded()))
+                let rows = try db.rows("""
+                    SELECT life FROM lives WHERE content=? AND removed=0 AND asset IS NOT NULL
+                    AND copied<=CAST(? AS INTEGER) ORDER BY life
+                    """, [item.id, cutoff])
+                let original = Set(item.lifecycles)
+                try update(.delete, item.id, rows.map { $0[0] }.filter(original.contains))
+            }
         }
         for item in items { try purge(item.id) }
     }

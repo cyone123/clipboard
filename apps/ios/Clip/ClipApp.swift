@@ -34,7 +34,6 @@ struct HistoryView: View {
     @State private var pending = [Item.ID: Item]()
     @State private var committing = Set<Item.ID>()
     @State private var deadline: Task<Void, Never>?
-    @State private var openRow: Item.ID?
     @State private var selecting = false
     @State private var selected = Set<Item.ID>()
     @State private var applying = false
@@ -57,12 +56,8 @@ struct HistoryView: View {
             .onChange(of: phase) {
                 if phase == .background { finishDeletion() }
             }
-            .onChange(of: selecting) { openRow = nil }
-            .onScrollPhaseChange { _, phase in
-                if phase == .interacting { openRow = nil }
-            }
-            .onChange(of: query) { selected.removeAll(); openRow = nil }
-            .onChange(of: favorites) { selected.removeAll(); openRow = nil }
+            .onChange(of: query) { selected.removeAll() }
+            .onChange(of: favorites) { selected.removeAll() }
             .overlay {
                 if items.isEmpty {
                     if query.isEmpty {
@@ -150,7 +145,6 @@ struct HistoryView: View {
             items.removeAll { pending[$0.id] != nil }
             selected.removeAll()
             selecting = false
-            openRow = nil
         }
         deadline = Task { @MainActor in
             do {
@@ -200,21 +194,22 @@ struct HistoryView: View {
                     .toolbar { copyButton(item) }
             } label: {
                 summary(item)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!item.available)
+            }.disabled(!item.available)
             if item.available { copyButton(item) }
             else {
                 Button("重试") { sync.restart() }.buttonStyle(.borderless).disabled(sync.mode == .off)
             }
         }
-        .modifier(HistorySwipe(item: item, openRow: $openRow,
-                               favorite: { toggleFavorite(item) },
-                               delete: { stageDeletion([item]) }))
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            favoriteButton(item)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            deleteButton(item)
+        }
         .contextMenu {
             copyButton(item)
             favoriteButton(item)
-            Button("删除", systemImage: "trash", role: .destructive) { stageDeletion([item]) }
+            deleteButton(item)
         }
     }
 
@@ -290,102 +285,14 @@ struct HistoryView: View {
         }.buttonStyle(.borderless).labelStyle(.iconOnly).disabled(!item.available)
     }
 
-    private func toggleFavorite(_ item: Item) {
-        openRow = nil
-        perform { try await history.setFavorite(!item.favorite, for: item) }
+    private func deleteButton(_ item: Item) -> some View {
+        Button("删除", systemImage: "trash", role: .destructive) { stageDeletion([item]) }
     }
 
     private func favoriteButton(_ item: Item) -> some View {
         Button(item.favorite ? "取消收藏" : "收藏", systemImage: item.favorite ? "star.slash" : "star") {
-            toggleFavorite(item)
+            perform { try await history.setFavorite(!item.favorite, for: item) }
         }.tint(.orange)
-    }
-}
-
-private struct HistorySwipe: ViewModifier {
-    let item: Item
-    @Binding var openRow: Item.ID?
-    let favorite: () -> Void
-    let delete: () -> Void
-
-    private let buttonWidth: CGFloat = 76
-    private let trigger: CGFloat = 132
-    @State private var resting: CGFloat = 0
-    @GestureState private var drag = Drag()
-
-    private struct Drag {
-        var horizontal: Bool?
-        var distance: CGFloat = 0
-    }
-
-    private var start: CGFloat { openRow == item.id ? resting : 0 }
-    private var offset: CGFloat { start + drag.distance }
-    private var favoriteTitle: String { item.favorite ? "取消收藏" : "收藏" }
-
-    func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-            .overlay {
-                if start != 0 {
-                    Color.clear.contentShape(Rectangle()).onTapGesture { close() }
-                }
-            }
-            .offset(x: offset)
-            .background(alignment: offset > 0 ? .leading : .trailing) {
-                if offset != 0 {
-                    let leading = offset > 0
-                    Button {
-                        close()
-                        if leading { favorite() } else { delete() }
-                    } label: {
-                        Image(systemName: leading ? (item.favorite ? "star.slash.fill" : "star.fill") : "trash.fill")
-                            .foregroundStyle(.white)
-                            .scaleEffect(abs(offset) >= trigger ? 1.3 : 1)
-                            .frame(width: abs(offset))
-                            .frame(maxHeight: .infinity)
-                            .background(leading ? Color.orange : Color.red, in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(leading ? favoriteTitle : "删除")
-                }
-            }
-            .clipped()
-            .simultaneousGesture(swipe)
-            .sensoryFeedback(.impact, trigger: abs(offset) >= trigger) { _, armed in armed }
-            .accessibilityAction(named: Text(favoriteTitle)) { favorite() }
-            .accessibilityAction(named: Text("删除")) { delete() }
-    }
-
-    private var swipe: some Gesture {
-        DragGesture(minimumDistance: 16, coordinateSpace: .global)
-            .updating($drag) { value, state, _ in
-                let delta = value.translation
-                if state.horizontal == nil {
-                    state.horizontal = abs(delta.width) > abs(delta.height) * 1.5
-                }
-                if state.horizontal == true { state.distance = delta.width }
-            }
-            .onEnded { value in
-                let delta = value.translation
-                guard drag.horizontal != false, abs(delta.width) > abs(delta.height) else { return }
-                let distance = start + delta.width
-                if abs(distance) >= trigger {
-                    close()
-                    if distance > 0 { favorite() } else { delete() }
-                } else if abs(distance) >= 32 {
-                    withAnimation(.snappy) {
-                        resting = distance > 0 ? buttonWidth : -buttonWidth
-                        openRow = item.id
-                    }
-                } else {
-                    close()
-                }
-            }
-    }
-
-    private func close() {
-        withAnimation(.snappy) { openRow = nil }
     }
 }
 

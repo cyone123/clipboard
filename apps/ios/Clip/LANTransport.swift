@@ -9,11 +9,9 @@ import ClipCore
 final class LANPin: @unchecked Sendable {
     private let lock = NSLock()
     private var key: String?
-    private var rejected = false
     private var result = "尚未收到服务器证书"
     var tlsResult: String { lock.withLock { result } }
     var pin: String? { lock.withLock { key } }
-    var rejectedKey: Bool { lock.withLock { rejected } }
 
     init(expected: String?) { key = expected }
 
@@ -28,7 +26,7 @@ final class LANPin: @unchecked Sendable {
         let presented = candidate.derRepresentation.base64EncodedString()
         return lock.withLock {
             if key == nil { key = presented }
-            rejected = key != presented
+            let rejected = key != presented
             result = rejected ? "证书公钥与固定值不符" : "已接受并固定证书公钥"
             return !rejected
         }

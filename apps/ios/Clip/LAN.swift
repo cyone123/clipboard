@@ -75,7 +75,6 @@ final class LAN {
     struct Commit: Decodable { let commitment: String }
     struct Reveal: Decodable { let nonce: String }
     struct Status: Decodable { let complete: Bool }
-    struct Exchange: Decodable { let cursors: [String: Int] }
 
     let peerState: LANPeerState?
     var supportsResume = false
@@ -84,7 +83,7 @@ final class LAN {
     let client: Peer
     let candidate: LANPin
     let trusted: Peer?
-    private(set) var session: LANTransport
+    let session: LANTransport
     private var pair: Pairing?
     private(set) var code = ""
     private var stage = "建立连接"
@@ -95,20 +94,17 @@ final class LAN {
         return "配对失败 · \(step)\n" + PairDiagnostic.describe(error) + tls
     }
 
-    init(_ address: String, identity: String? = nil, trusted: Peer? = nil, peerState: LANPeerState? = nil) throws {
-        self.peerState = peerState
+    init(_ address: String, identity: String, trusted: Peer? = nil) throws {
         self.trusted = trusted
         candidate = LANPin(expected: trusted?.publicKey)
-        if let identity {
-            let account = "lan-" + identity
-            if let data = try Vault.read(account) {
-                key = try P256.Signing.PrivateKey(rawRepresentation: data)
-            } else {
-                guard trusted == nil else { throw ClipError.pairing }
-                key = P256.Signing.PrivateKey()
-                try Vault.save(account, key.rawRepresentation)
-            }
-        } else { key = P256.Signing.PrivateKey() }
+        let account = "lan-" + identity
+        if let data = try Vault.read(account) {
+            key = try P256.Signing.PrivateKey(rawRepresentation: data)
+        } else {
+            guard trusted == nil else { throw ClipError.pairing }
+            key = P256.Signing.PrivateKey()
+            try Vault.save(account, key.rawRepresentation)
+        }
         client = Peer(publicKey: key.publicKey.derRepresentation, id: identity)
         guard let url = URL(string: address), url.scheme == "https", url.host != nil,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
@@ -170,7 +166,7 @@ final class LAN {
         pair = p
     }
 
-    @discardableResult func confirm() async throws -> Peer {
+    func confirm() async throws -> Peer {
         guard let pair else { throw ClipError.pairing }
         var status: Status = try await step("pair-confirm", pair, code)
         while !status.complete {
@@ -179,24 +175,6 @@ final class LAN {
         }
         close()
         return pair.server
-    }
-
-    func probe() async throws {
-        let _ = try await confirm()
-        guard let pair else { throw ClipError.pairing }
-        // A failed connection alone is insufficient. The verifier must see and reject the actual key.
-        let wrong = LANPin(expected: pair.client.publicKey)
-        session = LANTransport(wrong)
-        do {
-            let _: String = try await call("challenge", pair.client.deviceId)
-            throw ClipError.pairing
-        } catch {
-            guard wrong.rejectedKey else { throw ClipError.pairing }
-        }
-        close()
-        session = LANTransport(LANPin(expected: pair.server.publicKey))
-        let nonce: String = try await call("challenge", pair.client.deviceId)
-        let _: Exchange = try await signed("exchange", pair, #"{"cursors":{},"changes":[],"wait":false}"#, nonce)
     }
 }
 

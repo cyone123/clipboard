@@ -26,6 +26,20 @@ private func directory() -> URL {
     }
 }
 
+@Test func batchHistoryActions() async throws {
+    let root = directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try History(directory: root)
+    for text in ["batch one", "batch two", "other"] { try await store.paste(text: text) }
+    let selected = try await store.items(search: "batch")
+    #expect(selected.count == 2)
+    try await store.setFavorite(true, for: selected)
+    #expect(try await store.items(favoritesOnly: true).count == 2)
+    try await store.delete(selected)
+    let reopened = try History(directory: root)
+    #expect(try await reopened.items().map { $0.preview } == ["other"])
+}
+
 @Test func offlineHistory() async throws {
     let root = directory()
     defer { try? FileManager.default.removeItem(at: root) }

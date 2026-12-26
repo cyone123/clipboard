@@ -29,7 +29,10 @@ struct HistoryView: View {
     @State private var items = [Item]()
     @State private var query = ""
     @State private var favorites = false
-    @State private var deleting: Item?
+    @State private var deleting: [Item]?
+    @State private var selecting = false
+    @State private var selected = Set<Item.ID>()
+    @State private var applying = false
     @State private var copied: String?
     @State private var failure: String?
     @State private var revision = 0
@@ -38,44 +41,16 @@ struct HistoryView: View {
         NavigationStack {
             List {
                 ForEach(items) { item in
-                    HStack(spacing: 12) {
-                        NavigationLink {
-                            Preview(history: history, item: item)
-                                .toolbar { copyButton(item) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                if !item.available {
-                                    Label("正文待下载", systemImage: "icloud.and.arrow.down")
-                                } else if let text = item.preview {
-                                    Text(text).lineLimit(3)
-                                } else {
-                                    PictureView(history: history, item: item, pixels: 360)
-                                        .frame(height: 86)
-                                }
-                                HStack {
-                                    if item.favorite { Image(systemName: "star.fill").foregroundStyle(.orange) }
-                                    Text(item.copiedAt, format: .dateTime.month().day().hour().minute())
-                                    if !item.isText { Text("\(item.asset.width) × \(item.asset.height)") }
-                                }.font(.caption).foregroundStyle(.secondary)
-                            }.padding(.vertical, 5)
-                        }.disabled(!item.available)
-                        if item.available { copyButton(item) }
-                        else {
-                            Button("重试") { sync.restart() }.buttonStyle(.borderless).disabled(sync.mode == .off)
-                        }
-                    }
-                    .swipeActions(edge: .leading) { favoriteButton(item) }
-                    .swipeActions(allowsFullSwipe: false) {
-                        // A destructive swipe removes the row before the alert is answered.
-                        Button("删除", systemImage: "trash") { deleting = item }.tint(.red)
-                    }
-                    .contextMenu {
-                        copyButton(item)
-                        favoriteButton(item)
-                        Button("删除", systemImage: "trash", role: .destructive) { deleting = item }
+                    if selecting {
+                        selectionRow(item)
+                    } else {
+                        historyRow(item)
                     }
                 }
             }
+            .disabled(applying)
+            .onChange(of: query) { selected.removeAll() }
+            .onChange(of: favorites) { selected.removeAll() }
             .overlay {
                 if items.isEmpty {
                     if query.isEmpty {
@@ -93,35 +68,45 @@ struct HistoryView: View {
                         favorites.toggle()
                     }
                 }
-                #if DEBUG
                 ToolbarItem(placement: .topBarLeading) {
-                    NavigationLink { ProbeView() } label: { Label("互操作测试", systemImage: "stethoscope") }
+                    Button(selecting ? "取消" : "多选") {
+                        selected.removeAll()
+                        selecting.toggle()
+                    }.disabled(applying)
                 }
-                #endif
             }
             .safeAreaInset(edge: .bottom) {
-                PasteControl { provider in
-                    perform {
-                        try await Clipboard.paste(provider, into: history)
-                        query = ""
-                        favorites = false
-                    }
-                }.frame(width: 156, height: 56)
+                if selecting {
+                    batchBar
+                } else {
+                    PasteControl { provider in
+                        perform {
+                            try await Clipboard.paste(provider, into: history)
+                            query = ""
+                            favorites = false
+                        }
+                    }.frame(width: 156, height: 56)
+                }
             }
             .task(id: Filter(query: query, favorites: favorites, revision: revision + sync.refresh)) {
                 do {
                     if !query.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
                     let results = try await history.items(search: query, favoritesOnly: favorites)
-                    if !Task.isCancelled { items = results }
+                    if !Task.isCancelled {
+                        items = results
+                        selected.formIntersection(results.map(\.id))
+                    }
                 } catch is CancellationError {} catch { failure = error.localizedDescription }
             }
-            .alert("删除这条历史？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                   presenting: deleting) { item in
+            .alert("删除这 \(deleting?.count ?? 0) 条历史？",
+                   isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { targets in
                 Button("取消", role: .cancel) {}
                 Button("删除", role: .destructive) {
-                    perform {
-                        try await history.delete(item)
-                        withAnimation { items.removeAll { $0.id == item.id } }
+                    apply {
+                        try await history.delete(targets)
+                        let ids = Set(targets.map(\.id))
+                        withAnimation { items.removeAll { ids.contains($0.id) } }
                     }
                 }
             }
@@ -131,11 +116,104 @@ struct HistoryView: View {
         } message: { Text(failure ?? "") }
     }
 
+    private func summary(_ item: Item) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !item.available {
+                Label("正文待下载", systemImage: "icloud.and.arrow.down")
+            } else if let text = item.preview {
+                Text(text).lineLimit(3)
+            } else {
+                PictureView(history: history, item: item, pixels: 360)
+                    .frame(height: 86)
+            }
+            HStack {
+                if item.favorite { Image(systemName: "star.fill").foregroundStyle(.orange) }
+                Text(item.copiedAt, format: .dateTime.month().day().hour().minute())
+                if !item.isText { Text("\(item.asset.width) × \(item.asset.height)") }
+            }.font(.caption).foregroundStyle(.secondary)
+        }.padding(.vertical, 5)
+    }
+
+    private func historyRow(_ item: Item) -> some View {
+        HStack(spacing: 12) {
+            NavigationLink {
+                Preview(history: history, item: item)
+                    .toolbar { copyButton(item) }
+            } label: {
+                summary(item)
+            }.disabled(!item.available)
+            if item.available { copyButton(item) }
+            else {
+                Button("重试") { sync.restart() }.buttonStyle(.borderless).disabled(sync.mode == .off)
+            }
+        }
+        .swipeActions(edge: .leading) { favoriteButton(item) }
+        .swipeActions(allowsFullSwipe: false) {
+            // A destructive swipe removes the row before the alert is answered.
+            Button("删除", systemImage: "trash") { deleting = [item] }.tint(.red)
+        }
+        .contextMenu {
+            copyButton(item)
+            favoriteButton(item)
+            Button("删除", systemImage: "trash", role: .destructive) { deleting = [item] }
+        }
+    }
+
+    private func selectionRow(_ item: Item) -> some View {
+        let checked = selected.contains(item.id)
+        return Button {
+            if checked { selected.remove(item.id) }
+            else { selected.insert(item.id) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                summary(item)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+    }
+
+    private var batchBar: some View {
+        let targets = items.filter { selected.contains($0.id) }
+        let unfavorited = targets.filter { !$0.favorite }
+        return HStack {
+            Button("收藏", systemImage: "star") {
+                apply { try await history.setFavorite(true, for: unfavorited) }
+            }.disabled(unfavorited.isEmpty)
+            Spacer()
+            Text("已选 \(targets.count) 条").font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Button("删除", systemImage: "trash", role: .destructive) {
+                deleting = targets
+            }.disabled(targets.isEmpty)
+        }
+        .disabled(applying)
+        .padding(.horizontal, 24)
+        .frame(minHeight: 56)
+        .background(.bar)
+    }
+
+    private func apply(_ operation: @escaping @MainActor () async throws -> Void) {
+        applying = true
+        perform {
+            defer { applying = false }
+            try await operation()
+            selected.removeAll()
+            selecting = false
+        }
+    }
+
     private struct Filter: Equatable { let query: String; let favorites: Bool; let revision: Int }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task {
-            do { try await operation(); revision += 1 }
+            defer { revision += 1 }
+            do { try await operation() }
             catch { failure = error.localizedDescription }
         }
     }

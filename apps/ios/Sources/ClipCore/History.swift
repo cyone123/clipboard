@@ -106,12 +106,26 @@ public actor History {
     }
 
     public func setFavorite(_ value: Bool, for item: Item) throws {
-        try db.transaction { try update(.favorite, item.id, lives(item.id), favorite: value) }
+        try setFavorite(value, for: [item])
+    }
+
+    public func setFavorite(_ value: Bool, for items: [Item]) throws {
+        try db.transaction {
+            for item in items {
+                try update(.favorite, item.id, lives(item.id), favorite: value)
+            }
+        }
     }
 
     public func delete(_ item: Item) throws {
-        try db.transaction { try update(.delete, item.id, lives(item.id)) }
-        try purge(item.id)
+        try delete([item])
+    }
+
+    public func delete(_ items: [Item]) throws {
+        try db.transaction {
+            for item in items { try update(.delete, item.id, lives(item.id)) }
+        }
+        for item in items { try purge(item.id) }
     }
 
     func purge(_ content: String) throws {

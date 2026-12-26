@@ -83,7 +83,7 @@ final class LAN {
     let client: Peer
     let candidate: LANPin
     let trusted: Peer?
-    let session: LANTransport
+    private(set) var session: LANTransport
     private var pair: Pairing?
     private(set) var code = ""
     private var stage = "建立连接"

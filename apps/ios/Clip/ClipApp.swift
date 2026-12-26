@@ -204,12 +204,14 @@ struct HistoryView: View {
             favoriteButton(item)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            deleteButton(item)
+            // A destructive swipe animates removal itself. Let stageDeletion own the row animation.
+            Button("删除", systemImage: "trash") { stageDeletion([item]) }
+                .tint(.red)
         }
         .contextMenu {
             copyButton(item)
             favoriteButton(item)
-            deleteButton(item)
+            Button("删除", systemImage: "trash", role: .destructive) { stageDeletion([item]) }
         }
     }
 
@@ -283,10 +285,6 @@ struct HistoryView: View {
                 } catch { failure = error.localizedDescription }
             }
         }.buttonStyle(.borderless).labelStyle(.iconOnly).disabled(!item.available)
-    }
-
-    private func deleteButton(_ item: Item) -> some View {
-        Button("删除", systemImage: "trash", role: .destructive) { stageDeletion([item]) }
     }
 
     private func favoriteButton(_ item: Item) -> some View {

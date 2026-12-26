@@ -94,7 +94,8 @@ final class LAN {
         return "配对失败 · \(step)\n" + PairDiagnostic.describe(error) + tls
     }
 
-    init(_ address: String, identity: String, trusted: Peer? = nil) throws {
+    init(_ address: String, identity: String, trusted: Peer? = nil, peerState: LANPeerState? = nil) throws {
+        self.peerState = peerState
         self.trusted = trusted
         candidate = LANPin(expected: trusted?.publicKey)
         let account = "lan-" + identity

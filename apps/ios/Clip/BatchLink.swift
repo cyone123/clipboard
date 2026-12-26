@@ -11,7 +11,7 @@ extension LAN {
         return try await post("file-transfer/v2/" + action, signed)
     }
 
-    func negotiateFiles() async throws -> Bool {
+    func negotiateFiles() async throws -> FileCapabilities {
         struct Capabilities: Decodable {
             let version, pageSize, maxEntries: Int
             let receive, send: Bool
@@ -22,11 +22,10 @@ extension LAN {
             let info = try JSONDecoder().decode(Capabilities.self, from: bytes)
             guard info.version == 2, info.receive, info.send, info.pageSize == 128, info.maxEntries == 10000
             else { throw BatchError.manifest }
-            supportsResume = info.resume == true
-            return true
+            return FileCapabilities(batch: true, resume: info.resume == true)
         } catch PairDiagnostic.http(404) {
             try await capabilities()
-            return false
+            return FileCapabilities(batch: false, resume: false)
         }
     }
 
@@ -81,10 +80,12 @@ extension LAN {
         throw BatchError.interrupted
     }
 
-    func batchRequest(_ row: BatchStatus, _ item: BatchItem, offset: Int? = nil, hash: String? = nil) async throws -> URLRequest {
+    func batchRequest(_ row: BatchStatus, _ item: BatchItem, offset: Int? = nil, hash: String? = nil,
+                      manualResumes: Int = 0) async throws -> URLRequest {
         let upload = row.sender == client.deviceId
         let action = upload ? "upload" : "download"
-        let body = try JSONEncoder().encode(BatchKey(row.task, entry: item.id, hash: hash, offset: offset))
+        let body = try JSONEncoder().encode(BatchKey(row.task, entry: item.id, hash: hash, offset: offset,
+            manualResumes: offset != nil && manualResumes > 0 ? manualResumes : nil))
         let signed = try await proof("file-v2-" + action, body)
         var request = URLRequest(url: base.appending(path: "file-transfer/v2/" + action))
         request.httpMethod = upload ? "PUT" : "GET"

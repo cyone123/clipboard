@@ -225,6 +225,15 @@ impl Panel {
                 )
                 .child(hint(p, format!("{}/s", size(r.speed))));
         }
+        if r.retries > 0 || r.manual_resumes > 0 {
+            card = card.child(hint(
+                p,
+                format!("重试 {} 次 · 手动继续 {} 次", r.retries, r.manual_resumes),
+            ));
+        }
+        if let Some(issue) = &r.issue {
+            card = card.child(hint(p, issue.clone()));
+        }
         let mut actions = bar()
             .child(
                 self.button(if expanded { "收起" } else { "明细" }, "", false, w, cx)

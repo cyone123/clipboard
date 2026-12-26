@@ -99,7 +99,7 @@ extension Transfers {
                 interrupted = true
                 if !expired {
                     paused.insert(key)
-                    note[key] = "连接中断，点继续传输可从断点恢复"
+                    note[key] = failureReason(error) + " 点继续传输可从断点恢复。"
                 }
             }
         }
@@ -130,7 +130,7 @@ extension Transfers {
                         let offset = remote?.bytes ?? 0
                         guard (0...count).contains(offset) else { throw BatchError.integrity }
                         let request = try await link.batchRequest(row, item, offset: resume ? offset : nil,
-                                                                  hash: resume ? hash : nil)
+                                                                  hash: resume ? hash : nil, manualResumes: manualResumes[key] ?? 0)
                         let scoped = try root.beginSending()
                         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
                         let url = try source.openLocation(root, item: item)
@@ -147,7 +147,8 @@ extension Transfers {
                 let sink = try BatchSink(target: target, size: item.size)
                 defer { sink.discard() }
                 let receipt = try await withResume(row, link: link, key: key, item: item, index: index) { _, resume in
-                    let request = try await link.batchRequest(row, item, offset: resume ? sink.count : nil)
+                    let request = try await link.batchRequest(row, item, offset: resume ? sink.count : nil,
+                                                              manualResumes: manualResumes[key] ?? 0)
                     try await FileStream(batch: sink, progress: progress).receive(link.session, request)
                     return try await link.detail(row, index: index, item: item)
                 }
@@ -158,8 +159,17 @@ extension Transfers {
             }
         } catch {
             try Task.checkCancellation()
-            note[key] = (error as? BatchError)?.localizedDescription ?? "部分条目无法读取、传输或保存"
-            result = BatchKey(row.task, entry: item.id, error: "文件变化、校验失败或目标不可写")
+            note[key] = "\(item.path) · \(failureReason(error))"
+            let code: String
+            switch error {
+            case BatchError.changed: code = "source-changed"
+            case BatchError.integrity: code = "integrity"
+            case BatchError.space: code = "storage-full"
+            case BatchError.path, is CocoaError, ClipError.storage: code = "file-access"
+            case is URLError: code = "connection"
+            default: code = "transfer"
+            }
+            result = BatchKey(row.task, entry: item.id, error: code)
         }
         if let result { try await record(result, peer: peer, link: link) }
         completed[key, default: 0] += 1

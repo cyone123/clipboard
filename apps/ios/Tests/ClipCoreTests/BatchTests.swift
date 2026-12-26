@@ -28,11 +28,13 @@ import Testing
     let encoded = try JSONEncoder().encode(legacy)
     let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String:Any])
     #expect(fields["offset"] == nil)
+    #expect(fields["manualResumes"] == nil)
     #expect(try JSONDecoder().decode(BatchKey.self, from: encoded).offset == nil)
     for offset in [0, 4_300_000_000] {
-        let resume = BatchKey(summary, entry: file.id, hash: String(repeating: "a", count: 64), offset: offset)
+        let resume = BatchKey(summary, entry: file.id, hash: String(repeating: "a", count: 64), offset: offset, manualResumes: 2)
         let decoded = try JSONDecoder().decode(BatchKey.self, from: JSONEncoder().encode(resume))
         #expect(decoded.offset == offset)
+        #expect(decoded.manualResumes == 2)
         #expect(decoded.hash == resume.hash)
         #expect(decoded.entry == file.id)
     }

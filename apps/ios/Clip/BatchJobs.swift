@@ -46,18 +46,31 @@ extension Transfers {
         })
     }
 
-    func explain(_ error: Error, step: String = "批量传输") {
-        guard !Task.isCancelled else { return }
+    func failureReason(_ error: Error) -> String {
         let reason: String
         switch error {
         case let batch as BatchError: reason = batch.localizedDescription
         case PairDiagnostic.http(let code): reason = "电脑未接受请求（HTTP \(code)）。"
         case is DecodingError: reason = "电脑响应格式不符合文件传输 v2 协议。"
         case is URLError: reason = PairDiagnostic.describe(error)
-        case ClipError.storage: reason = ClipError.storage.localizedDescription
+        case ClipError.storage: reason = "无法读写文件或记录，请检查授权和可用空间。"
+        case ClipError.pairing: reason = "电脑身份验证失败，请检查配对。"
+        case ClipError.invalidPayload: reason = "文件长度或响应格式不符合预期。"
+        case let file as CocoaError:
+            switch file.code {
+            case .fileReadNoSuchFile, .fileNoSuchFile: reason = "源文件已移动或删除。"
+            case .fileReadNoPermission, .fileWriteNoPermission: reason = "文件或目录授权已失效，请重新选择。"
+            case .fileWriteOutOfSpace: reason = "保存位置空间不足。"
+            default: reason = "文件读写失败（系统错误码 \((file as NSError).code)）。"
+            }
         default: reason = "请检查连接、文件授权及存储空间（错误码 \((error as NSError).code)）。"
         }
-        message = "\(step)失败 · \(reason)"
+        return reason
+    }
+
+    func explain(_ error: Error, step: String = "批量传输") {
+        guard !Task.isCancelled else { return }
+        message = "\(step)失败 · \(failureReason(error))"
     }
 
     func retry(_ row: BatchStatus, peer: String) {
@@ -205,7 +218,7 @@ extension Transfers {
         let link: LAN
         do {
             link = try LAN(monitor.base.absoluteString, identity: history.deviceID, trusted: monitor.trusted,
-                           pool: monitor.session.pool)
+                           peerState: monitor.peerState)
             link.supportsResume = monitor.supportsResume
         } catch { explain(error); return }
         sessions[key] = link
@@ -237,7 +250,9 @@ extension Transfers {
                     try await link.batchStatus("finish", BatchKey(row.task), task: row.task)
                     success = true
                 }
-            } catch { explain(error) }
+            } catch {
+                if !Task.isCancelled { note[key] = failureReason(error) }
+            }
         }
     }
 }

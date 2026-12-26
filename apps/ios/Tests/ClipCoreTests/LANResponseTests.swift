@@ -77,3 +77,31 @@ import Testing
     #expect(!LANResponse.poolable(method: "GET", path: "/file-transfer/v2/download"))
     #expect(!LANResponse.poolable(method: "PUT", path: "/file-transfer/v2/upload"))
 }
+
+@Test @MainActor func lanSharesOnlySuccessfulHello() async throws {
+    let state = LANVerification()
+    var calls = 0
+    let check: @MainActor () async throws -> Void = {
+        calls += 1
+        await Task.yield()
+    }
+    async let first: Void = state.verify(check)
+    async let second: Void = state.verify(check)
+    _ = try await (first, second)
+    try await state.verify(check)
+    #expect(calls == 1)
+    state.invalidate()
+    do {
+        try await state.verify { throw ClipError.pairing }
+        Issue.record("failed hello should not validate")
+    } catch ClipError.pairing {}
+    try await state.verify(check)
+    #expect(calls == 2)
+    state.invalidate()
+    do {
+        try await state.verify { state.invalidate() }
+        Issue.record("a stale hello must not validate a new network")
+    } catch is CancellationError {}
+    try await state.verify(check)
+    #expect(calls == 3)
+}

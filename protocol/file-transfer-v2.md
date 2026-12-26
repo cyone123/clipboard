@@ -46,6 +46,8 @@ v2 独立使用 `/file-transfer/v2/{action}`，不改动 LAN v1、WebDAV v1、�
 iOS 在签名的 capabilities 请求中声明 `{"resume":true}`，Rust 在响应中声明同名布尔值。双方支持时，大小已知的普通单文件也使用 v2。缺少能力时沿用原规则。所有请求照常验证身份、任务、方向、清单和条目。
 
 - upload/download 签名正文可携带非负整数 offset（字节，首次为 0）。HTTP 仅传输剩余字节，Content-Length 为完整大小减去 offset。省略 offset 的旧请求不能覆盖挂起的上传。
+- 带 offset 的请求可附加 manualResumes，表示本任务在 iOS 上手动继续的累计次数。接收方取同一任务已见的最大值，避免并行文件重复计数。该字段仅供显示，不触发重试或改变传输状态。按 retryOf 关联的新邀请单独计数。
+- entry-fail 的 error 可用 source-changed、integrity、storage-full、file-access、connection 表示失败类别。接收方为未知值显示通用提示，避免直接展示对方传来的任意错误文本。
 - upload 另签入完整文件的 SHA-256 小写十六进制 hash。接收端保留临时文件、累计摘要和已写入长度。连接中断后条目回到 pending，details.bytes 为可续传位置。续传必须匹配偏移和摘要，最终核对全长及全文件摘要才发布。若回执丢失，先查 saved 并核对摘要。
 - download 使用接收端保留的已写入长度，不能超过服务端已发送进度。发送方重新验证源文件并重新计算前缀摘要，允许从 delivered 取回未收到的尾部。接收方校验完整文件并发送 saved。
 - 仅在原 accepted 任务及两端进程内有效。Rust 端空闲 24 小时后释放，取消、撤销、退出及任务终态清理断点。系统暂停后回前台继续，普通网络失败由用户手动继续。重启仍遵循原有 interrupted 规则。

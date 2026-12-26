@@ -47,6 +47,8 @@ pub struct Entry {
     bytes: u64,
     hash: Option<String>,
     receipt: bool,
+    #[serde(default)]
+    issue: Option<String>,
 }
 impl Entry {
     fn new(item: Item) -> Self {
@@ -58,6 +60,7 @@ impl Entry {
             bytes: 0,
             hash: None,
             receipt: false,
+            issue: None,
         }
     }
     fn result(&self) -> Value {
@@ -67,6 +70,10 @@ impl Entry {
 
 #[derive(Serialize, Deserialize)]
 struct Job {
+    #[serde(default)]
+    retries: u32,
+    #[serde(default)]
+    manual_resumes: u32,
     id: String,
     peer: String,
     out: bool,
@@ -107,6 +114,8 @@ impl Job {
         Self {
             id,
             peer,
+            retries: 0,
+            manual_resumes: 0,
             out,
             remote,
             summary,
@@ -229,6 +238,7 @@ impl Job {
                     .count()
                     < 2
         );
+        self.entries[i].issue = None;
         self.entries[i].state = "transferring".into();
         self.activity = now();
         if !self.batch() {
@@ -288,6 +298,9 @@ pub struct Row {
     pub total: u64,
     pub bytes: u64,
     pub speed: u64,
+    pub retries: u32,
+    pub manual_resumes: u32,
+    pub issue: Option<String>,
     pub folder: Option<PathBuf>,
 }
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -354,6 +367,13 @@ impl Files {
                 && self.jobs.values().filter(|x| !terminal(&x.state)).count() < 64,
             "任务数量已达上限"
         );
+        if let Some(previous) = j.summary.as_ref().and_then(|s| s["retryOf"].as_str()) {
+            j.retries = self
+                .jobs
+                .get(previous)
+                .filter(|old| old.peer == j.peer && old.out == j.out)
+                .map_or(1, |old| old.retries.saturating_add(1));
+        }
         if self.jobs.len() >= 256 {
             let oldest = self
                 .jobs
@@ -392,6 +412,26 @@ impl Files {
                 bytes: j.bytes(),
                 total: j.total(),
                 speed: j.rate.2,
+                retries: j.retries,
+                manual_resumes: j.manual_resumes,
+                issue: if matches!(
+                    j.state.as_str(),
+                    "accepted" | "partial" | "transferring" | "failed"
+                ) {
+                    j.entries
+                        .iter()
+                        .find_map(|e| {
+                            e.issue
+                                .as_ref()
+                                .map(|reason| format!("{} · {reason}", e.item.path))
+                        })
+                        .or_else(|| {
+                            (j.state == "failed")
+                                .then(|| "传输未完成，请检查设备连接和文件权限".into())
+                        })
+                } else {
+                    None
+                },
                 folder: j.folder.clone(),
             })
             .collect();
@@ -438,6 +478,9 @@ impl Files {
                             60000
                         }
                     {
+                        if let Some(e) = j.entries.iter_mut().find(|e| e.state != "saved") {
+                            e.issue = Some("等待传输或回执超时".into());
+                        }
                         j.set("failed")
                     }
                     let elapsed = time.saturating_sub(j.rate.0);
@@ -496,6 +539,9 @@ impl Node {
                     entries,
                 );
                 if single {
+                    if let Some(old) = retry.as_ref().and_then(|id| self.files.jobs.get(id)) {
+                        job.retries = old.retries.saturating_add(1);
+                    }
                     job.file = Some(disk::source(&job.entries[0])?)
                 } else {
                     match self.files.caps.get(&peer) {

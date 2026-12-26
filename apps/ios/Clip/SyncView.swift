@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 import ClipCore
 
 struct Computer: Codable, Identifiable {
@@ -86,6 +87,35 @@ final class SyncModel: ObservableObject {
     private var active = false
     private var configuring = false
     private var syncAfterSave = false
+    private var pathMonitor: NWPathMonitor?
+    private var lastPath: NWPath?
+
+    private func observeLANPath() {
+        guard mode == .lan, !computers.isEmpty else {
+            pathMonitor?.cancel()
+            pathMonitor = nil
+            lastPath = nil
+            return
+        }
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            Task { @MainActor in
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
+                let old = self.lastPath
+                self.lastPath = path
+                guard let old, path != old else { return }
+                let reconnect = self.active && path.status == .satisfied
+                self.files.networkChanged(reconnect: reconnect ? self.computers : nil)
+                if reconnect {
+                    self.connections.removeAll()
+                    self.restart(manual: false)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Clip.LAN.path"))
+    }
 
     func beginConfiguration() async {
         configuring = true
@@ -125,6 +155,7 @@ final class SyncModel: ObservableObject {
     func foreground(_ enabled: Bool) {
         guard active != enabled else { return }
         active = enabled
+        observeLANPath()
         connections.removeAll()
         if mode == .lan { files.foreground(enabled, computers: computers) }
         restart(manual: false)
@@ -132,6 +163,7 @@ final class SyncModel: ObservableObject {
 
     func switchTo(_ next: Mode) {
         mode = next
+        observeLANPath()
         connections.removeAll()
         files.configure(active && mode == .lan ? computers : [])
         UserDefaults.standard.set(next.rawValue, forKey: "mode")

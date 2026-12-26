@@ -259,6 +259,17 @@ impl Node {
                 let i = j.entry(&b)?;
                 ensure!(j.entries[i].state != "saved");
                 j.checkpoints.remove(&i);
+                j.entries[i].issue = Some(
+                    match b["error"].as_str() {
+                        Some("source-changed") => "对方源文件已变化或授权失效",
+                        Some("integrity") => "文件长度或 SHA-256 校验失败",
+                        Some("storage-full") => "对方存储空间不足",
+                        Some("file-access") => "对方无法读写文件或目录",
+                        Some("connection") => "对方连接中断",
+                        _ => "对方报告文件传输失败",
+                    }
+                    .into(),
+                );
                 j.entries[i].state = "failed".into();
                 j.aggregate();
             }
@@ -431,18 +442,37 @@ async fn handle(
             } else {
                 Some(field(&b, "hash")?.to_owned())
             };
-            Transfer::resume(state, id, i, heartbeat, pos, digest)?
+            let stream = Transfer::resume(state, id, i, heartbeat, pos, digest)?;
+            if let Some(count) = b["manualResumes"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+            {
+                let mut n = stream.state.borrow_mut();
+                let job = n.files.jobs.get_mut(&stream.id).unwrap();
+                // Both concurrent streams can report the same tap.
+                job.manual_resumes = job.manual_resumes.max(count);
+            }
+            stream
         } else {
             Transfer::begin(state, id, i, heartbeat)?
         };
         if download {
             return stream.download(offset.unwrap_or(0)).await;
         }
-        let (temp, hash, _) = stream.write(body).await?;
-        if let Some(expected) = &stream.expected {
-            ensure!(&hash == expected, "source hash mismatch");
+        let (temp, hash, _) = stream.write(body).await.inspect_err(|error| {
+            stream.report(error, "接收中断，文件尚未写完");
+        })?;
+        if stream
+            .expected
+            .as_ref()
+            .is_some_and(|expected| *expected != hash)
+        {
+            stream.issue("完整文件 SHA-256 校验失败");
+            bail!("source hash mismatch");
         }
-        stream.publish(temp, hash)?;
+        stream
+            .publish(temp, hash)
+            .inspect_err(|error| stream.report(error, "无法保存接收文件"))?;
         return Ok(empty(204));
     }
     if !batch && action == "list" {
@@ -539,6 +569,28 @@ impl Transfer {
             checkpoint: None,
         })
     }
+    fn issue(&self, message: &str) {
+        if let Some(j) = self.state.borrow_mut().files.jobs.get_mut(&self.id) {
+            j.entries[self.i].issue = Some(message.into());
+        }
+    }
+
+    fn report(&self, error: &anyhow::Error, fallback: &str) {
+        let reason = if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::PermissionDenied => "保存目录不可写或文件被占用",
+                std::io::ErrorKind::StorageFull => "接收端磁盘空间不足",
+                std::io::ErrorKind::AlreadyExists => "目标文件已存在",
+                _ => "接收文件写入失败",
+            }
+        } else if error.is::<tokio::time::error::Elapsed>() {
+            "等待对方发送数据超时"
+        } else {
+            fallback
+        };
+        self.issue(reason);
+    }
+
     fn progress(&self, n: u64) -> Result<()> {
         ensure!(n <= self.size.unwrap_or(self.limit));
         let mut node = self.state.borrow_mut();
@@ -554,7 +606,9 @@ impl Transfer {
             let mut n = self.state.borrow_mut();
             let j = n.files.jobs.get_mut(&self.id).unwrap();
             if j.batch() {
-                disk::source(&j.entries[self.i])?
+                disk::source(&j.entries[self.i]).inspect_err(|_| {
+                    j.entries[self.i].issue = Some("源文件已变化、被占用或无法读取".into());
+                })?
             } else {
                 j.file.take().context("source")?
             }
@@ -713,6 +767,9 @@ impl Drop for Transfer {
             && let Some(j) = n.files.jobs.get_mut(&self.id)
             && j.entries[self.i].state == "transferring"
         {
+            if j.entries[self.i].issue.is_none() {
+                j.entries[self.i].issue = Some("文件流中断或对方已断开连接".into());
+            }
             if self.resumable && j.state == "accepted" && (j.out || self.checkpoint.is_some()) {
                 if let Some(c) = self.checkpoint.take() {
                     j.entries[self.i].bytes = c.bytes;

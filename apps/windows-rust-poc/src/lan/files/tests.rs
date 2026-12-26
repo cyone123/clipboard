@@ -130,3 +130,40 @@ fn checkpoint_recovers_only_published_items() -> Result<()> {
     assert_eq!(j.entries[0].state, "saved");
     Ok(())
 }
+
+#[test]
+fn retry_counts_and_failure_context() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let mut files = Files::load(&db)?;
+    let peer = random(16);
+    let mut previous: Option<String> = None;
+    for attempt in 0..3 {
+        let id = random(16);
+        let entries = vec![Entry::new(Item {
+            id: random(16),
+            kind: "file".into(),
+            path: "sample".into(),
+            size: Some(128),
+        })];
+        let summary = disk::validate(&entries, &id, previous.as_deref())?;
+        let mut job = Job::new(
+            id.clone(),
+            peer.clone(),
+            true,
+            false,
+            Some(summary),
+            entries,
+        );
+        job.manual_resumes = 2;
+        job.entries[0].issue = Some("文件校验失败".into());
+        job.set("failed");
+        files.insert(&db, job)?;
+        let view = files.view();
+        let row = view.rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row.retries, attempt);
+        assert_eq!(row.manual_resumes, 2);
+        assert_eq!(row.issue.as_deref(), Some("sample · 文件校验失败"));
+        previous = Some(id);
+    }
+    Ok(())
+}

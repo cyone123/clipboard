@@ -28,6 +28,7 @@ enum PairDiagnostic: Error {
         }
         if let network = error as? URLError {
             let hint = switch network.code {
+            case .networkConnectionLost: "网络连接中断，请检查 Wi-Fi 或电脑端 LAN 服务。"
             case .timedOut: "连接超时，请检查地址和防火墙。"
             case .cannotFindHost, .dnsLookupFailed: "主机名解析失败，请改用局域网 IP。"
             case .cannotConnectToHost: "无法连接电脑，请检查端口和 LAN 监听。"
@@ -49,6 +50,25 @@ enum PairDiagnostic: Error {
     }
 }
 
+// Owned by Transfers for the lifetime of one paired device configuration.
+// Share only the pinned hello. Nonces and signed requests are always per operation.
+@MainActor
+final class LANPeerState {
+    let pool = LANPool()
+    var capabilities: FileCapabilities?
+    let verification = LANVerification()
+
+    func invalidate(networkChanged: Bool = false) {
+        verification.invalidate()
+        if networkChanged { pool.drain() }
+    }
+}
+
+struct FileCapabilities: Sendable {
+    let batch: Bool
+    let resume: Bool
+}
+
 @MainActor
 final class LAN {
     struct Start: Decodable { let sessionId: String; let server: Peer }
@@ -57,6 +77,7 @@ final class LAN {
     struct Status: Decodable { let complete: Bool }
     struct Exchange: Decodable { let cursors: [String: Int] }
 
+    let peerState: LANPeerState?
     var supportsResume = false
     let base: URL
     let key: P256.Signing.PrivateKey
@@ -74,7 +95,8 @@ final class LAN {
         return "配对失败 · \(step)\n" + PairDiagnostic.describe(error) + tls
     }
 
-    init(_ address: String, identity: String? = nil, trusted: Peer? = nil, pool: LANPool? = nil) throws {
+    init(_ address: String, identity: String? = nil, trusted: Peer? = nil, peerState: LANPeerState? = nil) throws {
+        self.peerState = peerState
         self.trusted = trusted
         candidate = LANPin(expected: trusted?.publicKey)
         if let identity {
@@ -94,7 +116,7 @@ final class LAN {
             throw PairDiagnostic.detail("请输入完整的 HTTPS 地址和端口，例如 https://192.168.1.10:47381")
         }
         base = url
-        session = LANTransport(candidate, pool: trusted == nil ? nil : pool)
+        session = LANTransport(candidate, pool: trusted == nil ? nil : peerState?.pool)
     }
 
     func close() { session.close() }
@@ -210,6 +232,11 @@ enum Vault {
 
 extension LAN {
     func verify() async throws {
+        guard let peerState else { return try await checkHello() }
+        try await peerState.verification.verify { try await self.checkHello() }
+    }
+
+    private func checkHello() async throws {
         let hello: Peer = try await call("hello", [String:String]())
         guard hello.protocolVersion == 1, hello.deviceId == trusted?.deviceId,
               hello.publicKey == trusted?.publicKey else { throw ClipError.pairing }

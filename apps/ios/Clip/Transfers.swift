@@ -30,24 +30,45 @@ final class Transfers: ObservableObject {
 
     init(_ history: History) { self.history = history }
 
-    private var pools = [String:LANPool]()
+    private var peers = [String:LANPeerState]()
 
     func link(for computer: Computer) throws -> LAN {
-        let pool = pools[computer.id] ?? LANPool()
-        pools[computer.id] = pool
-        return try LAN(computer.address, identity: history.deviceID, trusted: computer.peer, pool: pool)
+        let state = peers[computer.id] ?? LANPeerState()
+        peers[computer.id] = state
+        return try LAN(computer.address, identity: history.deviceID, trusted: computer.peer, peerState: state)
     }
 
     var sessions = [String:LAN]()
     @Published var paused = Set<String>()
+    @Published var manualResumes = [String:Int]()
+
+    func resumeManually(_ key: String) {
+        guard paused.remove(key) != nil else { return }
+        manualResumes[key, default: 0] += 1
+        note[key] = nil
+    }
+
+    func bytes(_ key: String) -> Int64 {
+        if let count = progress[key] { return Int64(count) }
+        return batchBytes[key]?.values.reduce(Int64(0)) { $0 + Int64($1) } ?? 0
+    }
+
+    func retries(_ row: BatchStatus, peer: String) -> Int {
+        var previous = row.task.retryOf
+        var visited = Set<String>()
+        while let id = previous, visited.insert(id).inserted {
+            previous = batches[peer]?.first { $0.id == id && $0.sender == row.sender }?.task.retryOf
+        }
+        return visited.count
+    }
     var foregroundActive = true
     var suspended = false
     var suspension = 0
     let background = TransferBackground()
 
     func foreground(_ active: Bool, computers: [Computer]) {
-        // Do not reuse a socket across suspension or a background network change.
-        for pool in pools.values { pool.drain() }
+        // A brief app switch can reuse a healthy idle socket, but check hello again.
+        for state in peers.values { state.invalidate() }
         foregroundActive = active
         if active {
             suspended = false
@@ -61,6 +82,11 @@ final class Transfers: ObservableObject {
             }
             if jobs.isEmpty { restartMonitors([]) }
         }
+    }
+
+    func networkChanged(reconnect computers: [Computer]?) {
+        for state in peers.values { state.invalidate(networkChanged: true) }
+        if let computers, jobs.isEmpty { restartMonitors(computers) }
     }
 
     func suspendStreams() {
@@ -83,10 +109,12 @@ final class Transfers: ObservableObject {
     }
 
     func configure(_ computers: [Computer]) {
-        pools.removeAll()
+        for state in peers.values { state.invalidate(networkChanged: true) }
+        peers.removeAll()
         background.finish(success: false)
         sessions.removeAll()
         paused.removeAll()
+        manualResumes.removeAll()
         suspended = false
         for job in batchJobs.values { job.cancel() }
         batchJobs.removeAll()
@@ -110,6 +138,12 @@ final class Transfers: ObservableObject {
         restartMonitors(computers)
     }
 
+    private func apply(_ capabilities: FileCapabilities, to link: LAN, peer: String) {
+        link.supportsResume = capabilities.resume
+        if capabilities.batch { v2.insert(peer) } else { v2.remove(peer) }
+        ready.insert(peer)
+    }
+
     private func monitor(_ computer: Computer) async {
         let peer = computer.id
         var delay = 250
@@ -120,6 +154,7 @@ final class Transfers: ObservableObject {
                 defer {
                     if links[peer] === link {
                         ready.remove(peer)
+                        v2.remove(peer)
                         for key in jobs.keys.filter({ $0.hasPrefix(peer) }) {
                             jobs.removeValue(forKey: key)?.cancel()
                             progress[key] = nil
@@ -129,20 +164,19 @@ final class Transfers: ObservableObject {
                     }
                     link.close()
                 }
-                async let verification: Void = link.verify()
-                let capable = try await link.negotiateFiles()
-                try await verification
+                async let refresh = link.negotiateFiles()
+                try await link.verify()
                 try Task.checkCancellation()
-                delay = 250
-                ready.insert(peer)
-                let polling: Task<Void,Never>? = capable ? Task { await self.pollBatches(peer, link) } : nil
-                defer {
-                    polling?.cancel()
-                    if links[peer] === link {
-                        v2.remove(peer)
-                    }
+                if let cached = link.peerState?.capabilities {
+                    apply(cached, to: link, peer: peer)
                 }
-                if capable { v2.insert(peer) }
+                let capabilities = try await refresh
+                try Task.checkCancellation()
+                link.peerState?.capabilities = capabilities
+                apply(capabilities, to: link, peer: peer)
+                delay = 250
+                let polling: Task<Void,Never>? = capabilities.batch ? Task { await self.pollBatches(peer, link) } : nil
+                defer { polling?.cancel() }
                 var revision: String?
                 while !Task.isCancelled {
                     let result = try await link.list(revision)
@@ -166,6 +200,8 @@ final class Transfers: ObservableObject {
                 }
             } catch {
                 if Task.isCancelled { return }
+                peers[peer]?.invalidate()
+                if case PairDiagnostic.http(403) = error { peers[peer]?.capabilities = nil }
                 try? await Task.sleep(for: .milliseconds(delay))
                 delay = min(delay * 2, 5000)
             }
@@ -265,11 +301,34 @@ final class Transfers: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 if accepted {
-                    note[key] = "传输中断，请重新发送邀请"
+                    note[key] = failureReason(error) + " 请重新发送邀请。"
                     _ = try? await link.decide("fail", row.id)
-                } else { message = "无法准备接收，请检查权限和连接或改选本地目录。" }
+                } else { message = "准备接收失败 · " + failureReason(error) }
             }
         }
+    }
+}
+
+private struct TransferSpeed: View {
+    let files: Transfers
+    let key: String
+    @State private var speed: Int64 = 0
+
+    var body: some View {
+        Text(ByteCountFormatter.string(fromByteCount: speed, countStyle: .file) + "/s")
+            .font(.caption.monospacedDigit())
+            .task(id: key) {
+                var previous = files.bytes(key)
+                var time = ProcessInfo.processInfo.systemUptime
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let bytes = files.bytes(key)
+                    speed = Int64(Double(max(0, bytes - previous)) / max(0.1, now - time))
+                    previous = bytes
+                    time = now
+                }
+            }
     }
 }
 
@@ -407,16 +466,25 @@ struct TransferView: View {
                 .lineLimit(3)
             Text(describe(row.task)).font(.caption)
             Text(files.paused.contains(key) ? "传输已暂停" : states[row.state] ?? row.state).foregroundStyle(.secondary)
+            let retries = files.retries(row, peer: id)
+            let resumes = files.manualResumes[key] ?? 0
+            if retries > 0 || resumes > 0 {
+                Text("重试 \(retries) 次 · 手动继续 \(resumes) 次").font(.caption)
+            }
             if files.paused.contains(key) {
-                Button("继续传输") { files.note[key] = nil; files.paused.remove(key) }.disabled(!files.ready.contains(id))
+                Button("继续传输") { files.resumeManually(key) }.disabled(!files.ready.contains(id))
             }
             if active {
-                let bytes = files.batchBytes[key]?.values.reduce(Int64(0)) { $0 + Int64($1) } ?? 0
+                let bytes = files.bytes(key)
                 if row.task.unknownFiles > 0 || row.task.knownBytes == 0 {
                     ProgressView(value: Double(files.completed[key] ?? 0), total: Double(row.task.count))
                 } else { ProgressView(value: Double(bytes), total: Double(row.task.knownBytes)) }
-                Text("\(files.completed[key] ?? 0) 项已处理 · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-                    .font(.caption.monospacedDigit())
+                HStack {
+                    Text("\(files.completed[key] ?? 0) 项已处理 · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                        .font(.caption.monospacedDigit())
+                    Spacer()
+                    if !files.paused.contains(key) { TransferSpeed(files: files, key: key) }
+                }
             }
             if let note = files.note[key] { Text(note).font(.caption) }
             if files.v2.contains(id) || active {
@@ -446,7 +514,11 @@ struct TransferView: View {
             if let note = files.note[key] { Text(note).font(.caption) }
             if let count = files.progress[key] {
                 if let size = row.file.size, size > 0 { ProgressView(value: Double(count), total: Double(size)) }
-                Text(format(count)).font(.caption.monospacedDigit())
+                HStack {
+                    Text(format(count)).font(.caption.monospacedDigit())
+                    Spacer()
+                    TransferSpeed(files: files, key: key)
+                }
             }
             if !row.terminal && files.ready.contains(id) {
                 if row.state == "pending" && row.sender == id && files.progress[key] == nil {

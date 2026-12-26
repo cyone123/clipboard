@@ -57,6 +57,7 @@ final class LAN {
     struct Status: Decodable { let complete: Bool }
     struct Exchange: Decodable { let cursors: [String: Int] }
 
+    var supportsResume = false
     let base: URL
     let key: P256.Signing.PrivateKey
     let client: Peer
@@ -73,7 +74,7 @@ final class LAN {
         return "配对失败 · \(step)\n" + PairDiagnostic.describe(error) + tls
     }
 
-    init(_ address: String, identity: String? = nil, trusted: Peer? = nil) throws {
+    init(_ address: String, identity: String? = nil, trusted: Peer? = nil, pool: LANPool? = nil) throws {
         self.trusted = trusted
         candidate = LANPin(expected: trusted?.publicKey)
         if let identity {
@@ -93,10 +94,15 @@ final class LAN {
             throw PairDiagnostic.detail("请输入完整的 HTTPS 地址和端口，例如 https://192.168.1.10:47381")
         }
         base = url
-        session = LANTransport(candidate)
+        session = LANTransport(candidate, pool: trusted == nil ? nil : pool)
     }
 
     func close() { session.close() }
+
+    func interrupt() {
+        session.close()
+        session = LANTransport(candidate, pool: session.pool)
+    }
 
     private func call<T: Decodable>(_ action: String, _ body: some Encodable) async throws -> T {
         try JSONDecoder().decode(T.self, from: await post("v1/" + action, JSONEncoder().encode(body)))

@@ -121,6 +121,7 @@ struct Live {
     written: bool,
 }
 struct Node {
+    clients: RefCell<HashMap<String, Client>>,
     files: files::Files,
     db: Connection,
     id: Rc<Identity>,
@@ -155,6 +156,7 @@ impl Node {
         tx.commit()?;
         replica::merge(&db, &id.hello.device_id, &[])?;
         Ok(Self {
+            clients: RefCell::default(),
             files: files::Files::load(&db)?,
             db,
             id,
@@ -174,6 +176,19 @@ impl Node {
             addresses: String::new(),
         })
     }
+    fn client(&self, peer: &Hello, addr: SocketAddr) -> Result<Client> {
+        let mut clients = self.clients.borrow_mut();
+        if let Some(client) = clients.get(&peer.device_id)
+            && client.addr == addr
+            && client.pinned(peer)
+        {
+            return Ok(client.clone());
+        }
+        let client = Client::new(addr, Some(peer.public_key.clone()))?;
+        clients.insert(peer.device_id.clone(), client.clone());
+        Ok(client)
+    }
+
     fn peer(&self, id: &str) -> Result<Hello> {
         let s: String = self
             .db
@@ -589,6 +604,7 @@ impl Node {
                 self.status = "已取消配对".into();
             }
             Action::Revoke(id) => {
+                self.clients.get_mut().remove(&id);
                 self.files.revoke(&self.db, &id)?;
                 self.cancel();
                 self.db.execute("DELETE FROM r_peers WHERE id=?", [&id])?;
@@ -607,6 +623,7 @@ impl Node {
                 self.live = None;
             }
             Action::Retry => {
+                self.clients.get_mut().clear();
                 self.db
                     .execute("UPDATE r_missing SET rejected=0 WHERE json_extract(asset,'$.byteSize')<=26214400", [])?;
                 self.status = "正在重新连接…".into();
@@ -665,9 +682,11 @@ async fn run(path: &Path, port: u16, tx: Sender<Command>, rx: Receiver<Action>) 
                 let (tcp,addr)=conn?;
                 if transport::local(addr.ip()) && let Ok(permit)=slots.clone().try_acquire_owned(){
                     let s=state.clone();
+                    // Keep the last four slots available for short-lived requests and streams.
+                    let keep_alive=slots.available_permits() >= 4;
                     tokio::task::spawn_local(async move{
                         let _permit=permit;
-                        let _=transport::serve(s,tcp,addr.ip()).await;
+                        let _=transport::serve(s,tcp,addr.ip(),keep_alive).await;
                     });
                 }
                 continue
@@ -693,6 +712,7 @@ async fn run(path: &Path, port: u16, tx: Sender<Command>, rx: Receiver<Action>) 
                     n.cancel();
                 }
                 if n.merge(&[]).is_err(){n.status="更新同步记录失败，请检查可用空间".into();}
+                for client in n.clients.get_mut().values() { client.reap(); }
                 n.file_tick(None);
                 for (h,addr) in n.peers()?{
                     if h.listen_port!=0 && addr.is_some(){ n.files.watch(state.clone(),h.device_id.clone()); }

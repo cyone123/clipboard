@@ -5,7 +5,6 @@ use hyper::{
     Request,
     body::{Bytes, Incoming},
 };
-use hyper_util::rt::TokioIo;
 use std::cell::Cell;
 use tokio::time::{sleep, timeout};
 
@@ -22,7 +21,7 @@ impl Remote {
             .find(|(p, _)| p.device_id == peer)
             .context("peer")?;
         Ok(Self {
-            client: Client::new(address.context("address")?, Some(hello.public_key.clone()))?,
+            client: n.client(&hello, address.context("address")?)?,
             id: n.id.clone(),
             hello,
         })
@@ -32,10 +31,7 @@ impl Remote {
         batch: bool,
         action: &str,
         value: Value,
-    ) -> Result<(
-        hyper::Response<Incoming>,
-        hyper::client::conn::http1::SendRequest<Full<Bytes>>,
-    )> {
+    ) -> Result<(hyper::Response<Incoming>, transport::Lease)> {
         let version = if batch { "v2" } else { "v1" };
         let nonce = self
             .client
@@ -49,12 +45,6 @@ impl Remote {
         )?;
         let bytes = serde_json::to_vec(&proof)?;
         let addr = self.client.addr;
-        let tcp = tokio::net::TcpStream::connect(addr).await?;
-        let tls = self.client.tls.connect(addr.ip().into(), tcp).await?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
-        tokio::task::spawn_local(async move {
-            let _ = conn.await;
-        });
         let uri = format!("/file-transfer/{version}/{action}");
         let req = if action == "download" {
             Request::get(uri).header("X-Clip-Proof", b64(&bytes))
@@ -69,11 +59,12 @@ impl Remote {
             } else {
                 Bytes::from(bytes)
             }))?;
-        Ok((sender.send_request(req).await?, sender))
+        let pooled = action != "download" && (batch || action != "list");
+        self.client.send(req, pooled).await
     }
     async fn call(&self, batch: bool, action: &str, value: Value) -> Result<Value> {
         timeout(Duration::from_secs(36), async {
-            let (r, _connection) = self.request(batch, action, value).await?;
+            let (r, connection) = self.request(batch, action, value).await?;
             if r.status() == 404 && action == "capabilities" {
                 return Ok(Value::Null);
             }
@@ -90,7 +81,9 @@ impl Remote {
             .await
             .map_err(|_| anyhow!("response"))?
             .to_bytes();
-            parse_json::<{ i64::MAX as u64 }>(&bytes)
+            let value = parse_json::<{ i64::MAX as u64 }>(&bytes)?;
+            connection.recycle();
+            Ok(value)
         })
         .await?
     }
@@ -234,7 +227,7 @@ impl Remote {
                 },
             )
         };
-        let stream = wire::Transfer::begin(
+        let mut stream = wire::Transfer::begin(
             state.clone(),
             id.into(),
             i,

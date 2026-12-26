@@ -45,3 +45,35 @@ import Testing
         #expect(response.complete && response.status == code)
     }
 }
+
+@Test func lanPersistenceRequiresUnambiguousBoundary() throws {
+    for (text, reusable) in [
+        ("200 OK\r\nContent-Length: 2\r\n\r\nok", true),
+        ("200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", true),
+        ("200 OK\r\nConnection: upgrade, ClOsE\r\nContent-Length: 0\r\n\r\n", false),
+        ("200 OK\r\nConnection: close\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n", false),
+        ("404 Error\r\nContent-Length: 2\r\n\r\nxx", false),
+        ("204 No Content\r\n\r\n", false)
+    ] {
+        var response = LANResponse(limit: 32)
+        let wire = Data(("HTTP/1.1 " + text).utf8)
+        try response.feed(wire.dropLast(), eof: false) { _ in }
+        #expect(!response.reusable)
+        if !response.complete { try response.feed(wire.suffix(1), eof: false) { _ in } }
+        #expect(response.complete)
+        #expect(response.reusable == reusable)
+        try response.feed(Data(), eof: true) { _ in }
+        #expect(!response.reusable)
+    }
+    var closed = LANResponse(limit: 32)
+    try closed.feed(Data("HTTP/1.1 200 OK\r\n\r\nbody".utf8), eof: true) { _ in }
+    #expect(closed.complete && !closed.reusable)
+}
+
+@Test func lanDedicatedStreams() {
+    #expect(LANResponse.poolable(method: "POST", path: "/v1/challenge"))
+    #expect(LANResponse.poolable(method: "POST", path: "/file-transfer/v2/list"))
+    #expect(!LANResponse.poolable(method: "POST", path: "/file-transfer/v1/list"))
+    #expect(!LANResponse.poolable(method: "GET", path: "/file-transfer/v2/download"))
+    #expect(!LANResponse.poolable(method: "PUT", path: "/file-transfer/v2/upload"))
+}

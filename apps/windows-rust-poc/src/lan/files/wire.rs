@@ -70,6 +70,28 @@ pub fn incoming(peer: &str, batch: bool, body: Value, remote: bool) -> Result<Jo
     }
 }
 impl Job {
+    fn check_resume(&self, i: usize, pos: u64, expected: Option<&str>) -> Result<()> {
+        let e = &self.entries[i];
+        ensure!(self.batch() && self.state == "accepted" && pos <= e.item.size.context("size")?);
+        if self.out {
+            ensure!(
+                expected.is_none()
+                    && pos <= e.bytes
+                    && matches!(e.state.as_str(), "pending" | "delivered")
+            );
+        } else {
+            let hash = expected.context("source digest")?;
+            ensure!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            ensure!(e.state == "pending");
+            if let Some(c) = self.checkpoints.get(&i) {
+                ensure!(pos == c.bytes && hash == c.expected);
+            } else {
+                ensure!(pos == 0)
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn put_page(&mut self, v: &Value) -> Result<()> {
         let summary = self.summary.as_ref().context("batch")?;
         ensure!(
@@ -134,8 +156,15 @@ impl Node {
         let local = &self.id.hello.device_id;
         let f = &mut self.files;
         if action == "capabilities" {
+            if batch {
+                if b["resume"] == true {
+                    f.resume_peers.insert(p.clone());
+                } else {
+                    f.resume_peers.remove(p);
+                }
+            }
             return Ok(if batch {
-                json!({"version":2,"send":true,"receive":true,"pageSize":128,"maxEntries":10000})
+                json!({"version":2,"send":true,"receive":true,"pageSize":128,"maxEntries":10000,"resume":true})
             } else {
                 json!({"version":1,"limit":LIMIT_FILE})
             });
@@ -210,6 +239,7 @@ impl Node {
             "accept" | "reject" => {
                 permit(j.out)?;
                 if j.state == "pending" {
+                    j.resumable = batch && f.resume_peers.contains(p);
                     j.set(if action == "accept" {
                         "accepted"
                     } else {
@@ -228,6 +258,7 @@ impl Node {
                 ensure!(j.state == "accepted");
                 let i = j.entry(&b)?;
                 ensure!(j.entries[i].state != "saved");
+                j.checkpoints.remove(&i);
                 j.entries[i].state = "failed".into();
                 j.aggregate();
             }
@@ -386,11 +417,31 @@ async fn handle(
             }
             i
         };
-        let stream = Transfer::begin(state, id, i, heartbeat)?;
+        let offset = if batch && b.get("offset").is_some() {
+            Some(number(&b, "offset")?)
+        } else {
+            None
+        };
+        if offset.is_none() {
+            ensure!(!state.borrow().files.jobs[&id].checkpoints.contains_key(&i));
+        }
+        let mut stream = if let Some(pos) = offset {
+            let digest = if download {
+                None
+            } else {
+                Some(field(&b, "hash")?.to_owned())
+            };
+            Transfer::resume(state, id, i, heartbeat, pos, digest)?
+        } else {
+            Transfer::begin(state, id, i, heartbeat)?
+        };
         if download {
-            return stream.download();
+            return stream.download(offset.unwrap_or(0)).await;
         }
         let (temp, hash, _) = stream.write(body).await?;
+        if let Some(expected) = &stream.expected {
+            ensure!(&hash == expected, "source hash mismatch");
+        }
         stream.publish(temp, hash)?;
         return Ok(empty(204));
     }
@@ -410,7 +461,17 @@ async fn handle(
         .body(full(Full::new(Bytes::from(serde_json::to_vec(&v)?))))?)
 }
 
+pub(super) struct Checkpoint {
+    temp: disk::Temp,
+    digest: Sha256,
+    expected: String,
+    bytes: u64,
+}
+
 pub struct Transfer {
+    resumable: bool,
+    expected: Option<String>,
+    checkpoint: Option<Checkpoint>,
     state: Shared,
     id: String,
     i: usize,
@@ -419,6 +480,34 @@ pub struct Transfer {
     limit: u64,
 }
 impl Transfer {
+    fn resume(
+        state: Shared,
+        id: String,
+        i: usize,
+        heartbeat: Rc<Cell<Instant>>,
+        pos: u64,
+        expected: Option<String>,
+    ) -> Result<Self> {
+        {
+            let mut n = state.borrow_mut();
+            let j = n.files.jobs.get_mut(&id).context("job")?;
+            j.check_resume(i, pos, expected.as_deref())?;
+            if j.entries[i].state == "delivered" {
+                j.entries[i].state = "pending".into();
+            }
+        }
+        let mut s = Self::begin(state, id, i, heartbeat)?;
+        s.resumable = true;
+        s.expected = expected;
+        {
+            let mut n = s.state.borrow_mut();
+            let j = n.files.jobs.get_mut(&s.id).unwrap();
+            j.resumable = true;
+            s.checkpoint = j.checkpoints.remove(&i);
+        }
+        Ok(s)
+    }
+
     pub fn begin(
         state: Shared,
         id: String,
@@ -445,6 +534,9 @@ impl Transfer {
             heartbeat,
             size,
             limit,
+            resumable: false,
+            expected: None,
+            checkpoint: None,
         })
     }
     fn progress(&self, n: u64) -> Result<()> {
@@ -457,7 +549,7 @@ impl Transfer {
         self.heartbeat.set(Instant::now());
         Ok(())
     }
-    fn download(self) -> Result<Response<Payload>> {
+    async fn download(self, offset: u64) -> Result<Response<Payload>> {
         let file = {
             let mut n = self.state.borrow_mut();
             let j = n.files.jobs.get_mut(&self.id).unwrap();
@@ -468,22 +560,35 @@ impl Transfer {
             }
         };
         let size = self.size.context("size")?;
-        let file = tokio::fs::File::from_std(file);
-        if size == 0 {
+        let mut file = tokio::fs::File::from_std(file);
+        let mut digest = Sha256::new();
+        let mut pos = 0;
+        if offset > 0 {
+            let mut buf = vec![0; 65536];
+            while pos < offset {
+                let chunk = &mut buf[..(offset - pos).min(65536) as usize];
+                file.read_exact(chunk).await?;
+                digest.update(&*chunk);
+                pos += chunk.len() as u64;
+                self.heartbeat.set(Instant::now());
+            }
+        }
+        self.progress(offset)?;
+        if size == offset {
             self.state
                 .borrow_mut()
                 .files
                 .jobs
                 .get_mut(&self.id)
                 .unwrap()
-                .finish(self.i, hash([]));
+                .finish(self.i, hex::encode(digest.finalize()));
             return response(200)
                 .header("Content-Length", 0)
                 .body(full(Full::default()))
                 .map_err(Into::into);
         }
         let data = futures::stream::try_unfold(
-            (self, file, Sha256::new(), 0u64),
+            (self, file, digest, offset),
             move |(s, mut f, mut digest, pos)| async move {
                 if pos == size {
                     return Ok::<_, anyhow::Error>(None);
@@ -508,11 +613,17 @@ impl Transfer {
         );
         Ok(response(200)
             .header("Content-Type", "application/octet-stream")
-            .header("Content-Length", size)
+            .header("Content-Length", size - offset)
             .body(Box::pin(StreamBody::new(data)) as Payload)?)
     }
-    pub async fn write(&self, mut body: Incoming) -> Result<(disk::Temp, String, u64)> {
-        let (mut tmp, cancelled) = {
+    pub async fn write<B: Body<Data = Bytes> + Unpin>(
+        &mut self,
+        mut body: B,
+    ) -> Result<(disk::Temp, String, u64)>
+    where
+        B::Error: Into<anyhow::Error>,
+    {
+        if self.checkpoint.is_none() {
             let n = self.state.borrow();
             let tmp = disk::Temp::new(
                 n.files.jobs[&self.id].entries[self.i]
@@ -524,28 +635,58 @@ impl Transfer {
                 "INSERT INTO ft_partial VALUES(?)",
                 [tmp.path.to_string_lossy()],
             )?;
-            (tmp, n.files.jobs[&self.id].cancelled.clone())
-        };
-        let mut h = Sha256::new();
-        let mut pos = 0u64;
+            self.checkpoint = Some(Checkpoint {
+                temp: tmp,
+                digest: Sha256::new(),
+                expected: self.expected.clone().unwrap_or_default(),
+                bytes: 0,
+            });
+        }
+        let cancelled = self.state.borrow().files.jobs[&self.id].cancelled.clone();
+        let mut pos = self.checkpoint.as_ref().unwrap().bytes;
+        // A cancelled async write may have reached disk before the checkpoint advanced.
+        if self.resumable {
+            use tokio::io::AsyncSeekExt;
+            let f = self
+                .checkpoint
+                .as_mut()
+                .unwrap()
+                .temp
+                .file
+                .as_mut()
+                .unwrap();
+            f.set_len(pos).await?;
+            f.seek(std::io::SeekFrom::Start(pos)).await?;
+        }
         loop {
             let frame = tokio::select! {
                 _=cancelled.notified()=>bail!("cancelled"),
                 f=tokio::time::timeout(Duration::from_secs(60),body.frame())=>f?
             };
             let Some(frame) = frame else { break };
-            if let Ok(data) = frame?.into_data() {
+            if let Ok(data) = frame.map_err(Into::into)?.into_data() {
                 for bytes in data.chunks(65536) {
                     pos = pos.checked_add(bytes.len() as u64).context("size")?;
                     self.progress(pos)?;
-                    tmp.file.as_mut().unwrap().write_all(bytes).await?;
-                    h.update(bytes);
+                    let c = self.checkpoint.as_mut().unwrap();
+                    c.temp.file.as_mut().unwrap().write_all(bytes).await?;
+                    c.digest.update(bytes);
+                    c.bytes = pos;
                 }
             }
         }
         ensure!(self.size.is_none_or(|n| n == pos));
-        tmp.file.as_mut().unwrap().flush().await?;
-        Ok((tmp, hex::encode(h.finalize()), pos))
+        self.checkpoint
+            .as_mut()
+            .unwrap()
+            .temp
+            .file
+            .as_mut()
+            .unwrap()
+            .flush()
+            .await?;
+        let c = self.checkpoint.take().unwrap();
+        Ok((c.temp, hex::encode(c.digest.finalize()), pos))
     }
     pub fn publish(&self, temp: disk::Temp, hash: String) -> Result<()> {
         let mut n = self.state.borrow_mut();
@@ -572,6 +713,15 @@ impl Drop for Transfer {
             && let Some(j) = n.files.jobs.get_mut(&self.id)
             && j.entries[self.i].state == "transferring"
         {
+            if self.resumable && j.state == "accepted" && (j.out || self.checkpoint.is_some()) {
+                if let Some(c) = self.checkpoint.take() {
+                    j.entries[self.i].bytes = c.bytes;
+                    j.checkpoints.insert(self.i, c);
+                }
+                j.entries[self.i].state = "pending".into();
+                j.activity = now();
+                return;
+            }
             j.entries[self.i].state = "failed".into();
             j.entries[self.i].receipt = j.remote;
             j.aggregate();
@@ -582,6 +732,108 @@ impl Drop for Transfer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "current_thread")]
+    async fn resume_only_committed_prefix() -> Result<()> {
+        let db = crate::store::Store::open(Path::new(":memory:"))?.db;
+        let mut n = Node::new(db, 47381, async_channel::unbounded().0)?;
+        let id = random(16);
+        let path = std::env::temp_dir().join(format!("clip-test-{id}"));
+        let mut e = Entry::new(Item {
+            id: random(16),
+            kind: "file".into(),
+            path: "a".into(),
+            size: Some(6),
+        });
+        e.local = Some(path.clone());
+        let mut j = Job::new(
+            id.clone(),
+            random(16),
+            false,
+            false,
+            Some(json!({})),
+            vec![e],
+        );
+        j.set("accepted");
+        n.files.jobs.insert(id.clone(), j);
+        let state = Rc::new(RefCell::new(n));
+        let digest = hash(b"abcdef");
+        let resume = |pos, d| {
+            Transfer::resume(
+                state.clone(),
+                id.clone(),
+                0,
+                Rc::new(Cell::new(Instant::now())),
+                pos,
+                Some(d),
+            )
+        };
+        let mut first = resume(0, digest.clone())?;
+        assert!(
+            first
+                .write(Full::new(Bytes::from_static(b"abc")))
+                .await
+                .is_err()
+        );
+        drop(first);
+        assert!(!path.exists());
+        assert!(resume(2, digest.clone()).is_err());
+        assert!(resume(3, hash(b"xxxxxx")).is_err());
+        let mut second = resume(3, digest.clone())?;
+        let (tmp, h, len) = second.write(Full::new(Bytes::from_static(b"def"))).await?;
+        assert_eq!((h.clone(), len), (digest, 6));
+        second.publish(tmp, h)?;
+        assert_eq!(fs::read(&path)?, b"abcdef");
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn download_resumes_at_receiver_offset_and_hashes_entire_source() -> Result<()> {
+        let db = crate::store::Store::open(Path::new(":memory:"))?.db;
+        let mut n = Node::new(db, 47381, async_channel::unbounded().0)?;
+        let id = random(16);
+        let path = std::env::temp_dir().join(format!("clip-test-{id}"));
+        fs::write(&path, b"abcdef")?;
+        let entries = disk::scan(vec![path.clone()])?;
+        let mut j = Job::new(
+            id.clone(),
+            random(16),
+            true,
+            false,
+            Some(json!({})),
+            entries,
+        );
+        j.set("accepted");
+        n.files.jobs.insert(id.clone(), j);
+        let state = Rc::new(RefCell::new(n));
+        let resume = |pos| {
+            Transfer::resume(
+                state.clone(),
+                id.clone(),
+                0,
+                Rc::new(Cell::new(Instant::now())),
+                pos,
+                None,
+            )
+        };
+        assert!(resume(1).is_err());
+        let first = resume(0)?;
+        first.progress(4)?;
+        drop(first);
+        assert!(resume(5).is_err());
+        for pos in [3, 6] {
+            let response = resume(pos)?.download(pos).await?;
+            let suffix = response.into_body().collect().await?.to_bytes();
+            assert_eq!(suffix.as_ref(), &b"abcdef"[pos as usize..]);
+            let n = state.borrow();
+            let e = &n.files.jobs[&id].entries[0];
+            assert_eq!(e.state, "delivered");
+            assert_eq!(e.hash, Some(hash(b"abcdef")));
+        }
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
     #[test]
     fn reject_cross_peer_and_replayed_decisions() -> Result<()> {
         let db = crate::store::Store::open(Path::new(":memory:"))?.db;

@@ -6,6 +6,7 @@ struct ClipApp: App {
     private let history: History?
 
     init() {
+        TransferBackground.register()
         let folder = URL.applicationSupportDirectory.appending(path: "Clip", directoryHint: .isDirectory)
         history = try? History(directory: folder)
     }

@@ -19,9 +19,11 @@ public struct BatchKey: Codable, Sendable {
     public let id, digest: String
     public let entry: String?
     public let index, bytes: Int
+    public let offset: Int?
     public let hash, error: String?
     public init(_ task: BatchSummary, entry: String? = nil, index: Int = 0,
-                bytes: Int = 0, hash: String? = nil, error: String? = nil) {
+                bytes: Int = 0, hash: String? = nil, error: String? = nil, offset: Int? = nil) {
+        self.offset = offset
         id = task.id
         digest = task.digest
         self.entry = entry

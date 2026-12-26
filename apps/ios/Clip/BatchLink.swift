@@ -15,12 +15,14 @@ extension LAN {
         struct Capabilities: Decodable {
             let version, pageSize, maxEntries: Int
             let receive, send: Bool
+            let resume: Bool?
         }
         do {
-            let bytes = try await batchData("capabilities", [String:String]())
+            let bytes = try await batchData("capabilities", ["resume":true])
             let info = try JSONDecoder().decode(Capabilities.self, from: bytes)
             guard info.version == 2, info.receive, info.send, info.pageSize == 128, info.maxEntries == 10000
             else { throw BatchError.manifest }
+            supportsResume = info.resume == true
             return true
         } catch PairDiagnostic.http(404) {
             try await capabilities()
@@ -79,10 +81,10 @@ extension LAN {
         throw BatchError.interrupted
     }
 
-    func batchRequest(_ row: BatchStatus, _ item: BatchItem) async throws -> URLRequest {
+    func batchRequest(_ row: BatchStatus, _ item: BatchItem, offset: Int? = nil, hash: String? = nil) async throws -> URLRequest {
         let upload = row.sender == client.deviceId
         let action = upload ? "upload" : "download"
-        let body = try JSONEncoder().encode(BatchKey(row.task, entry: item.id))
+        let body = try JSONEncoder().encode(BatchKey(row.task, entry: item.id, hash: hash, offset: offset))
         let signed = try await proof("file-v2-" + action, body)
         var request = URLRequest(url: base.appending(path: "file-transfer/v2/" + action))
         request.httpMethod = upload ? "PUT" : "GET"
@@ -93,21 +95,10 @@ extension LAN {
     }
 }
 
-// LANTransport reads the file directly. Re-read in bounded chunks to compare with the receiver's receipt.
-func uploadBatchFile(_ item: BatchItem, root: URL, source: BatchSource, request: URLRequest,
-                     session: LANTransport, progress: @escaping @Sendable (Int) -> Void) async throws -> (Int,String) {
+// Bind the signed upload to the complete source, including the retained prefix.
+func batchDigest(_ item: BatchItem, root: URL, source: BatchSource) async throws -> (Int,String) {
     let scoped = try root.beginSending()
     defer { if scoped { root.stopAccessingSecurityScopedResource() } }
-    let url = try source.openLocation(root, item: item)
-    let size: Int
-    if let known = item.size { size = known }
-    else {
-        let input = try FileHandle(forReadingFrom: url)
-        defer { try? input.close() }
-        guard let measured = Int(exactly: try input.seekToEnd()) else { throw BatchError.changed }
-        size = measured
-    }
-    try await session.upload(request, file: url, length: size, progress: progress)
     let file = try FileHandle(forReadingFrom: source.openLocation(root, item: item))
     defer { try? file.close() }
     var hash = SHA256(), count = 0
@@ -116,5 +107,6 @@ func uploadBatchFile(_ item: BatchItem, root: URL, source: BatchSource, request:
         count += data.count
         hash.update(data: data)
     }
+    guard item.size == nil || item.size == count else { throw BatchError.changed }
     return (count, hash.finalize().map { String(format: "%02x", $0) }.joined())
 }

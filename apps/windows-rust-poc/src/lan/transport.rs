@@ -203,10 +203,34 @@ async fn collect(b: Incoming) -> Result<Bytes> {
         .to_bytes())
 }
 
+type HttpSender = hyper::client::conn::http1::SendRequest<Full<Bytes>>;
+const IDLE: Duration = Duration::from_secs(15);
+const MAX_IDLE: usize = 3;
+
+// A sender is exclusively checked out until the entire response has been consumed.
+// Dropping an unfinished lease (timeout, cancellation, HTTP or parse error) closes it.
+pub(super) struct Lease {
+    sender: HttpSender,
+    pool: Option<IdlePool>,
+}
+type IdlePool = Rc<RefCell<Vec<(Instant, HttpSender)>>>;
+impl Lease {
+    pub(super) fn recycle(self) {
+        if let Some(pool) = self.pool {
+            let mut idle = pool.borrow_mut();
+            if idle.len() < MAX_IDLE && !self.sender.is_closed() {
+                idle.push((Instant::now(), self.sender));
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Client {
+    idle: IdlePool,
     pub addr: SocketAddr,
     pin: Arc<Pin>,
-    pub(super) tls: TlsConnector,
+    tls: TlsConnector,
 }
 impl Client {
     pub fn new(addr: SocketAddr, key: Option<String>) -> Result<Self> {
@@ -222,6 +246,7 @@ impl Client {
             .with_no_client_auth();
         Ok(Self {
             addr,
+            idle: Default::default(),
             pin,
             tls: TlsConnector::from(Arc::new(cfg)),
         })
@@ -229,27 +254,72 @@ impl Client {
     pub fn pinned(&self, h: &Hello) -> bool {
         self.pin.0.get() == Some(&h.public_key)
     }
+    pub(super) fn reap(&self) {
+        self.idle
+            .borrow_mut()
+            .retain(|(at, tx)| at.elapsed() < IDLE && !tx.is_closed());
+    }
+
+    async fn checkout(&self, pooled: bool) -> Result<HttpSender> {
+        if pooled {
+            self.reap();
+            loop {
+                let next = self.idle.borrow_mut().pop();
+                let Some((_, mut sender)) = next else { break };
+                // Only replace a closed connection before sending a request.
+                if sender.ready().await.is_ok() {
+                    return Ok(sender);
+                }
+            }
+        }
+        let stream = TcpStream::connect(self.addr).await?;
+        stream.set_nodelay(true)?;
+        let tls = self.tls.connect(self.addr.ip().into(), stream).await?;
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
+        tokio::task::spawn_local(async move {
+            let _ = conn.await;
+        });
+        Ok(sender)
+    }
+
+    pub(super) async fn send(
+        &self,
+        mut req: Request<Full<Bytes>>,
+        pooled: bool,
+    ) -> Result<(Response<Incoming>, Lease)> {
+        let mut sender = self.checkout(pooled).await?;
+        if !pooled {
+            req.headers_mut().insert(
+                hyper::header::CONNECTION,
+                hyper::header::HeaderValue::from_static("close"),
+            );
+        }
+        let response = sender.send_request(req).await?;
+        // Hyper tracks connection-close and HTTP/1.0 persistence on the sender.
+        Ok((
+            response,
+            Lease {
+                sender,
+                pool: pooled.then(|| self.idle.clone()),
+            },
+        ))
+    }
+
     pub async fn post(&self, action: &str, v: Value) -> Result<Value> {
         timeout(
             Duration::from_secs(if action == "realtime" { 3 } else { 10 }),
             async {
-                let stream = TcpStream::connect(self.addr).await?;
-                let tls = self.tls.connect(self.addr.ip().into(), stream).await?;
-                let (mut sender, conn) =
-                    hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
-                tokio::task::spawn_local(async move {
-                    let _ = conn.await;
-                });
                 let body = serde_json::to_vec(&v)?;
                 ensure!(body.len() <= MAX);
                 let req = Request::post(format!("/v1/{action}"))
                     .header("Host", self.addr.to_string())
                     .header("Content-Type", "application/json")
-                    .header("Connection", "close")
                     .body(Full::new(Bytes::from(body)))?;
-                let response = sender.send_request(req).await?;
+                let (response, lease) = self.send(req, true).await?;
                 ensure!(response.status() == 200);
-                parse(&collect(response.into_body()).await?)
+                let result = parse(&collect(response.into_body()).await?)?;
+                lease.recycle();
+                Ok(result)
             },
         )
         .await?
@@ -318,27 +388,30 @@ async fn respond(
         .header("Content-Type", "application/json")
         .body(Full::new(Bytes::from(body)))?)
 }
-pub async fn serve(state: Shared, tcp: TcpStream, ip: IpAddr) -> Result<()> {
+pub async fn serve(state: Shared, tcp: TcpStream, ip: IpAddr, keep_alive: bool) -> Result<()> {
+    tcp.set_nodelay(true)?;
     let tls = state.borrow().id.tls.clone();
     let io = TokioIo::new(timeout(Duration::from_secs(15), tls.accept(tcp)).await??);
     let heartbeat = Rc::new(std::cell::Cell::new(Instant::now()));
     let beat = heartbeat.clone();
     let conn = hyper::server::conn::http1::Builder::new()
-        .keep_alive(false)
+        .keep_alive(keep_alive)
         .serve_connection(
             io,
             service_fn(move |req: Request<Incoming>| {
                 let s = state.clone();
                 let beat = beat.clone();
                 async move {
+                    beat.set(Instant::now());
                     let response = if req.uri().path().starts_with("/file-transfer/") {
-                        files::serve(s, req, beat).await
+                        files::serve(s, req, beat.clone()).await
                     } else {
                         respond(s, ip, req)
                             .await
                             .map(|r| r.map(files::full))
                             .unwrap_or_else(|_| files::empty(400))
                     };
+                    beat.set(Instant::now());
                     Ok::<_, std::convert::Infallible>(response)
                 }
             }),

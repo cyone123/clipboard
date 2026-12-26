@@ -126,7 +126,7 @@ final class SyncModel: ObservableObject {
         guard active != enabled else { return }
         active = enabled
         connections.removeAll()
-        files.configure(active && mode == .lan ? computers : [])
+        if mode == .lan { files.foreground(enabled, computers: computers) }
         restart(manual: false)
     }
 
@@ -151,10 +151,16 @@ final class SyncModel: ObservableObject {
         if mode == .lan && connections.isEmpty { status = "正在连接已配对的电脑…" }
         loop = Task {
             await old?.value
+            var reconnectDelay = 250
             while active && mode != .off && !Task.isCancelled {
                 if mode == .lan {
                     await synchronizeLAN()
-                    try? await Task.sleep(for: .seconds(5))
+                    let offline = !computers.isEmpty && computers.allSatisfy { computer in
+                        if case .offline = connections[computer.id] { return true }
+                        return false
+                    }
+                    try? await Task.sleep(for: .milliseconds(offline ? reconnectDelay : 5000))
+                    reconnectDelay = offline ? min(5000, reconnectDelay * 2) : 250
                     continue
                 }
                 guard let account = try? DavAccount.load(), !account.repository.isEmpty else {
@@ -227,7 +233,7 @@ final class SyncModel: ObservableObject {
         let id = computer.id
         var authenticated = false
         do {
-            let link = try LAN(computer.address, identity: history.deviceID, trusted: computer.peer)
+            let link = try files.link(for: computer)
             defer { link.close() }
             return try await link.sync(history, verifying: {
                 guard connections[id] != .online else { return }

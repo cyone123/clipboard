@@ -171,7 +171,7 @@ pub async fn worker(s: Shared, peer: Hello, mut addr: SocketAddr) {
     let mut progress = Progress::default();
     let mut failures = 0usize;
     loop {
-        let Ok(client) = Client::new(addr, Some(peer.public_key.clone())) else {
+        let Ok(client) = s.borrow().client(&peer, addr) else {
             return;
         };
         match exchange(&s, &client, &peer, &mut progress).await {

@@ -64,37 +64,97 @@ extension Transfers {
         }
     }
 
+    // Keep the folder scope, sink and source identity alive while this task is paused.
+    private func withResume<T>(_ row: BatchStatus, link: LAN, key: String, item: BatchItem, index: Int,
+                               operation: (BatchResult?, Bool) async throws -> T) async throws -> T {
+        guard link.supportsResume, item.size != nil else { return try await operation(nil, false) }
+        var interrupted = false
+        while true {
+            while suspended || paused.contains(key) || (interrupted && !foregroundActive) {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            try Task.checkCancellation()
+            let generation = suspension
+            do {
+                var remote: BatchResult?
+                if interrupted {
+                    try await link.verify()
+                    do {
+                        remote = try await link.detail(row, index: index, item: item)
+                    } catch BatchError.interrupted {
+                        // The old TCP request may still own the entry until its idle timeout.
+                        paused.insert(key)
+                        note[key] = "电脑仍在结束上次连接，请稍后点继续传输"
+                        continue
+                    }
+                    guard let remote, ["pending","delivered","saved"].contains(remote.state)
+                    else { throw BatchError.interrupted }
+                }
+                return try await operation(remote, true)
+            } catch {
+                try Task.checkCancellation()
+                let expired = suspension != generation || suspended
+                let network = (error as? URLError).map { $0.code != .secureConnectionFailed } == true
+                guard network || (expired && error is CancellationError) else { throw error }
+                interrupted = true
+                if !expired {
+                    paused.insert(key)
+                    note[key] = "连接中断，点继续传输可从断点恢复"
+                }
+            }
+        }
+    }
+
     private func streamEntry(_ row: BatchStatus, peer: String, link: LAN, index: Int, item: BatchItem,
                              plan: BatchPlan?, target: URL?) async throws {
         let key = peer + row.id
         let progress: @Sendable (Int) -> Void = { [weak self] bytes in
             Task { @MainActor in
-                if self?.batchJobs[key] != nil { self?.batchBytes[key]?[item.id] = bytes }
+                guard let self, self.sessions[key] === link else { return }
+                self.batchBytes[key]?[item.id] = bytes
+                self.background.report(self)
             }
         }
         let result: BatchKey?
         do {
             try Task.checkCancellation()
-            let request = try await link.batchRequest(row, item)
             if let plan {
                 guard let source = plan.saved.selection.sources[item.id], plan.roots.indices.contains(source.root)
                 else { throw BatchError.changed }
-                let (count, hash) = try await uploadBatchFile(item, root: plan.roots[source.root], source: source,
-                    request: request, session: link.session, progress: progress)
-                let remote = try await link.detail(row, index: index, item: item)
-                guard remote.state == "saved", remote.bytes == count, remote.hash == hash else { throw BatchError.integrity }
+                let root = plan.roots[source.root]
+                if note[key] == nil { note[key] = "正在校验源文件" }
+                let (count, hash) = try await batchDigest(item, root: root, source: source)
+                if note[key] == "正在校验源文件" { note[key] = nil }
+                try await withResume(row, link: link, key: key, item: item, index: index) { remote, resume in
+                    if remote?.state != "saved" {
+                        let offset = remote?.bytes ?? 0
+                        guard (0...count).contains(offset) else { throw BatchError.integrity }
+                        let request = try await link.batchRequest(row, item, offset: resume ? offset : nil,
+                                                                  hash: resume ? hash : nil)
+                        let scoped = try root.beginSending()
+                        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+                        let url = try source.openLocation(root, item: item)
+                        try await link.session.upload(request, file: url, length: count, offset: offset, progress: progress)
+                    }
+                    let receipt = try await link.detail(row, index: index, item: item)
+                    guard receipt.state == "saved", receipt.bytes == count, receipt.hash == hash
+                    else { throw BatchError.integrity }
+                }
                 batchBytes[key]?[item.id] = count
                 result = nil
             } else {
                 guard let target else { throw BatchError.path }
                 let sink = try BatchSink(target: target, size: item.size)
                 defer { sink.discard() }
-                try await FileStream(batch: sink, progress: progress).receive(link.session, request)
-                let remote = try await link.detail(row, index: index, item: item)
-                guard remote.state == "delivered", let digest = remote.hash else { throw BatchError.integrity }
-                try sink.publish(bytes: remote.bytes, digest: digest)
-                batchBytes[key]?[item.id] = remote.bytes
-                result = BatchKey(row.task, entry: item.id, bytes: remote.bytes, hash: digest)
+                let receipt = try await withResume(row, link: link, key: key, item: item, index: index) { _, resume in
+                    let request = try await link.batchRequest(row, item, offset: resume ? sink.count : nil)
+                    try await FileStream(batch: sink, progress: progress).receive(link.session, request)
+                    return try await link.detail(row, index: index, item: item)
+                }
+                guard receipt.state == "delivered", let digest = receipt.hash else { throw BatchError.integrity }
+                try sink.publish(bytes: receipt.bytes, digest: digest)
+                batchBytes[key]?[item.id] = receipt.bytes
+                result = BatchKey(row.task, entry: item.id, bytes: receipt.bytes, hash: digest)
             }
         } catch {
             try Task.checkCancellation()

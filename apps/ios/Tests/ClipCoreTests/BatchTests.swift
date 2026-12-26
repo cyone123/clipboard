@@ -21,6 +21,23 @@ import Testing
     }
 }
 
+@Test func signedResumeKeys() throws {
+    let file = BatchItem(path: "a", directory: false, size: 5_000_000_000)
+    let summary = try Manifest([file]).summary
+    let legacy = BatchKey(summary, entry: file.id)
+    let encoded = try JSONEncoder().encode(legacy)
+    let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String:Any])
+    #expect(fields["offset"] == nil)
+    #expect(try JSONDecoder().decode(BatchKey.self, from: encoded).offset == nil)
+    for offset in [0, 4_300_000_000] {
+        let resume = BatchKey(summary, entry: file.id, hash: String(repeating: "a", count: 64), offset: offset)
+        let decoded = try JSONDecoder().decode(BatchKey.self, from: JSONEncoder().encode(resume))
+        #expect(decoded.offset == offset)
+        #expect(decoded.hash == resume.hash)
+        #expect(decoded.entry == file.id)
+    }
+}
+
 @Test func batchVectors() throws {
     var root = URL(fileURLWithPath: #filePath)
     for _ in 0..<5 { root.deleteLastPathComponent() }

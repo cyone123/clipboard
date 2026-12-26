@@ -297,6 +297,7 @@ impl Temp {
         checked(dir)?;
         let path = dir.join(format!(".clip-{}.part", random(16)));
         let f = OpenOptions::new()
+            .share_mode(0)
             .create_new(true)
             .write(true)
             .open(&path)?;

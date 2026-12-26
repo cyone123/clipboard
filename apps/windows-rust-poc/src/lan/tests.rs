@@ -172,7 +172,7 @@ async fn connect_test(external: Option<SocketAddr>) -> Result<()> {
             while let Ok((tcp, addr)) = listener.accept().await {
                 let n = s.clone();
                 tokio::task::spawn_local(async move {
-                    transport::serve(n, tcp, addr.ip()).await.unwrap()
+                    transport::serve(n, tcp, addr.ip(), true).await.unwrap()
                 });
             }
         });
@@ -235,6 +235,60 @@ async fn connect_test(external: Option<SocketAddr>) -> Result<()> {
     Ok(())
 }
 #[test]
+fn https_keep_alive() -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    tokio::task::LocalSet::new().block_on(&rt, async {
+        let server = node(47381)?;
+        let peer = server.borrow().id.hello.clone();
+        let local = node(47382)?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let accepted = Rc::new(std::cell::Cell::new(0));
+        let count = accepted.clone();
+        tokio::task::spawn_local(async move {
+            while let Ok((tcp, addr)) = listener.accept().await {
+                count.set(count.get() + 1);
+                tokio::task::spawn_local(transport::serve(server.clone(), tcp, addr.ip(), true));
+            }
+        });
+        let c = local.borrow().client(&peer, addr)?;
+        c.post("hello", json!({})).await?;
+        let other = local.borrow().client(&peer, addr)?;
+        other.post("hello", json!({})).await?;
+        assert_eq!(accepted.get(), 1, "shared across workers");
+        tokio::try_join!(c.post("hello", json!({})), other.post("hello", json!({})))?;
+        assert_eq!(accepted.get(), 2, "simultaneous leases");
+        let req = hyper::Request::post("/v1/hello")
+            .header("Host", addr.to_string())
+            .body(http_body_util::Full::new(hyper::body::Bytes::from_static(
+                b"{}",
+            )))?;
+        let (reply, lease) = c.send(req, false).await?;
+        assert_eq!(reply.status(), 200);
+        assert_eq!(reply.headers()["connection"], "close");
+        drop((reply, lease));
+        c.post("hello", json!({})).await?;
+        assert_eq!(
+            accepted.get(),
+            3,
+            "dedicated socket never takes an idle lease"
+        );
+        let mut wrong = peer.clone();
+        wrong.public_key = local.borrow().id.hello.public_key.clone();
+        let changed = local.borrow().client(&wrong, addr)?;
+        assert!(changed.post("hello", json!({})).await.is_err());
+        assert_eq!(
+            accepted.get(),
+            4,
+            "changed pin requires a fresh TLS handshake"
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn https_interop() -> Result<()> {
     let addr = std::env::var("CLIP_RUST_LOOPBACK")
         .ok()
@@ -279,7 +333,7 @@ fn android_fixture() -> Result<()> {
                 conn=listener.accept()=>{
                     let (tcp,addr)=conn?;
                     let state=s.clone();
-                    tokio::task::spawn_local(async move{let _=transport::serve(state,tcp,addr.ip()).await;});
+                    tokio::task::spawn_local(async move{let _=transport::serve(state,tcp,addr.ip(),true).await;});
                 }
                 _=tick.tick()=>{
                     let mut n=s.borrow_mut();

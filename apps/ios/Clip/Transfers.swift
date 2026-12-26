@@ -1,4 +1,6 @@
 import SwiftUI
+import BackgroundTasks
+import UIKit
 import UniformTypeIdentifiers
 import ClipCore
 
@@ -28,7 +30,64 @@ final class Transfers: ObservableObject {
 
     init(_ history: History) { self.history = history }
 
+    private var pools = [String:LANPool]()
+
+    func link(for computer: Computer) throws -> LAN {
+        let pool = pools[computer.id] ?? LANPool()
+        pools[computer.id] = pool
+        return try LAN(computer.address, identity: history.deviceID, trusted: computer.peer, pool: pool)
+    }
+
+    var sessions = [String:LAN]()
+    @Published var paused = Set<String>()
+    var foregroundActive = true
+    var suspended = false
+    var suspension = 0
+    let background = TransferBackground()
+
+    func foreground(_ active: Bool, computers: [Computer]) {
+        // Do not reuse a socket across suspension or a background network change.
+        for pool in pools.values { pool.drain() }
+        foregroundActive = active
+        if active {
+            suspended = false
+            background.endGrace()
+            if !sessions.isEmpty { background.start(self) }
+            // A legacy v1 stream still owns its monitor connection.
+            if jobs.isEmpty { restartMonitors(computers) }
+        } else {
+            if !sessions.isEmpty || !jobs.isEmpty {
+                background.grace { [weak self] in self?.suspendStreams() }
+            }
+            if jobs.isEmpty { restartMonitors([]) }
+        }
+    }
+
+    func suspendStreams() {
+        guard !foregroundActive else { return }
+        suspended = true
+        suspension += 1
+        for link in sessions.values { link.interrupt() }
+    }
+
+    private func restartMonitors(_ computers: [Computer]) {
+        for monitor in monitors { monitor.cancel() }
+        monitors.removeAll()
+        for link in links.values { link.close() }
+        links.removeAll()
+        ready.removeAll()
+        v2.removeAll()
+        for computer in computers {
+            monitors.append(Task { await monitor(computer) })
+        }
+    }
+
     func configure(_ computers: [Computer]) {
+        pools.removeAll()
+        background.finish(success: false)
+        sessions.removeAll()
+        paused.removeAll()
+        suspended = false
         for job in batchJobs.values { job.cancel() }
         batchJobs.removeAll()
         batchBytes.removeAll()
@@ -39,12 +98,8 @@ final class Transfers: ObservableObject {
         proposal = nil
         scanning = false
         inviting = false
-        for monitor in monitors { monitor.cancel() }
         for job in jobs.values { job.cancel() }
         for control in controls { control.cancel() }
-        for link in links.values { link.close() }
-        monitors.removeAll()
-        links.removeAll()
         jobs.removeAll()
         controls.removeAll()
         sources.removeAll()
@@ -52,16 +107,15 @@ final class Transfers: ObservableObject {
         rows.removeAll()
         ready.removeAll()
         message = ""
-        for computer in computers {
-            monitors.append(Task { await monitor(computer) })
-        }
+        restartMonitors(computers)
     }
 
     private func monitor(_ computer: Computer) async {
         let peer = computer.id
+        var delay = 250
         while !Task.isCancelled {
             do {
-                let link = try LAN(computer.address, identity: history.deviceID, trusted: computer.peer)
+                let link = try self.link(for: computer)
                 links[peer] = link
                 defer {
                     if links[peer] === link {
@@ -75,18 +129,17 @@ final class Transfers: ObservableObject {
                     }
                     link.close()
                 }
-                try await link.verify()
+                async let verification: Void = link.verify()
                 let capable = try await link.negotiateFiles()
+                try await verification
                 try Task.checkCancellation()
+                delay = 250
                 ready.insert(peer)
                 let polling: Task<Void,Never>? = capable ? Task { await self.pollBatches(peer, link) } : nil
                 defer {
                     polling?.cancel()
                     if links[peer] === link {
                         v2.remove(peer)
-                        for key in batchJobs.keys.filter({ $0.hasPrefix(peer) }) {
-                            batchJobs.removeValue(forKey: key)?.cancel()
-                        }
                     }
                 }
                 if capable { v2.insert(peer) }
@@ -113,7 +166,8 @@ final class Transfers: ObservableObject {
                 }
             } catch {
                 if Task.isCancelled { return }
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .milliseconds(delay))
+                delay = min(delay * 2, 5000)
             }
         }
     }
@@ -140,7 +194,7 @@ final class Transfers: ObservableObject {
                 let scoped = try url.beginSending()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let values = try url.resourceValues(forKeys: [.fileSizeKey,.isRegularFileKey,.isDirectoryKey,.isSymbolicLinkKey])
-                if values.isDirectory == true || (values.fileSize ?? 0) > Invite.limit {
+                if link.supportsResume || values.isDirectory == true || (values.fileSize ?? 0) > Invite.limit {
                     prepareBatch([url], peer: peer)
                     return
                 }
@@ -237,13 +291,18 @@ struct TransferView: View {
                 if model.mode != .lan && files.shared.urls.isEmpty {
                     Text("请先在设置中启用 LAN 并配对 Windows 电脑。")
                 } else if model.mode == .lan {
-                    Text("支持多文件、文件夹和大文件。传输期间请保持 Clip 在前台。").font(.footnote)
+                    Text("后台传输时间由系统决定。与支持续传的电脑传输时，请勿强退 Clip 或重启电脑。").font(.footnote)
                     if files.scanning { ProgressView("正在检查文件…") }
                     if files.inviting { ProgressView("正在发送邀请…") }
                     if !files.message.isEmpty { Text(files.message).foregroundStyle(.orange) }
                     ForEach(model.computers) { computer in
                         Section(computer.peer.name) {
                             if files.ready.contains(computer.id) {
+                                if files.links[computer.id]?.supportsResume == true {
+                                    Text("支持断点续传 · 断点最多保留 24 小时").font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text("电脑未启用续传，请保持 Clip 在前台。").font(.caption)
+                                }
                                 Button("选择文件", systemImage: "doc.on.doc") {
                                     choose(computer.id, folders: false)
                                 }.disabled(files.scanning || files.inviting)
@@ -347,7 +406,10 @@ struct TransferView: View {
             Label(row.task.roots.joined(separator: "、"), systemImage: row.sender == id ? "arrow.down.circle" : "arrow.up.circle")
                 .lineLimit(3)
             Text(describe(row.task)).font(.caption)
-            Text(states[row.state] ?? row.state).foregroundStyle(.secondary)
+            Text(files.paused.contains(key) ? "传输已暂停" : states[row.state] ?? row.state).foregroundStyle(.secondary)
+            if files.paused.contains(key) {
+                Button("继续传输") { files.note[key] = nil; files.paused.remove(key) }.disabled(!files.ready.contains(id))
+            }
             if active {
                 let bytes = files.batchBytes[key]?.values.reduce(Int64(0)) { $0 + Int64($1) } ?? 0
                 if row.task.unknownFiles > 0 || row.task.knownBytes == 0 {
@@ -357,7 +419,7 @@ struct TransferView: View {
                     .font(.caption.monospacedDigit())
             }
             if let note = files.note[key] { Text(note).font(.caption) }
-            if files.v2.contains(id) {
+            if files.v2.contains(id) || active {
                 if row.state == "pending" && row.sender == id && !active {
                     HStack {
                         Button("拒绝", role: .destructive) { files.decideBatch("reject", row: row, peer: id) }
@@ -402,5 +464,105 @@ struct TransferView: View {
 
     private func format(_ bytes: Int) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+}
+
+// One system activity covers the current group of user-initiated transfers.
+@MainActor
+final class TransferBackground {
+    private static let identifier = (Bundle.main.bundleIdentifier ?? "com.clipboard.clip.ios") + ".transfer.active"
+    private static weak var current: TransferBackground?
+    private static var registered = false
+    private weak var owner: Transfers?
+    private var graceID: UIBackgroundTaskIdentifier = .invalid
+    private var task: BGTask?
+    private var requested = false
+
+    static func register() {
+        if #available(iOS 26.0, *) {
+            registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+                MainActor.assumeIsolated {
+                    guard let manager = current, let owner = manager.owner,
+                          manager.requested, let continued = task as? BGContinuedProcessingTask else {
+                        task.setTaskCompleted(success: false)
+                        return
+                    }
+                    manager.task = continued
+                    manager.endGrace()
+                    manager.report(owner)
+                    continued.expirationHandler = { [weak manager] in
+                        Task { @MainActor in
+                            manager?.owner?.suspendStreams()
+                            manager?.finish(success: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func start(_ owner: Transfers) {
+        self.owner = owner
+        if #available(iOS 26.0, *), Self.registered, !requested {
+            Self.current = self
+            let request = BGContinuedProcessingTaskRequest(identifier: Self.identifier,
+                title: "Clip 文件传输", subtitle: "正在与电脑传输文件")
+            request.strategy = .fail
+            do {
+                try BGTaskScheduler.shared.submit(request)
+                requested = true
+            } catch {
+                // Fall back to a finite UIKit background assertion.
+                requested = false
+            }
+        }
+    }
+
+    func report(_ owner: Transfers) {
+        guard #available(iOS 26.0, *), let continued = task as? BGContinuedProcessingTask else { return }
+        var bytes: Int64 = 0
+        var total: Int64 = 0
+        for key in owner.sessions.keys {
+            bytes += owner.batchBytes[key]?.values.reduce(Int64(0)) { $0 + Int64($1) } ?? 0
+        }
+        for (peer, rows) in owner.batches {
+            for row in rows where owner.sessions[peer + row.id] != nil {
+                total += Int64(row.task.knownBytes)
+            }
+        }
+        continued.progress.totalUnitCount = max(total, bytes + 1)
+        continued.progress.completedUnitCount = bytes
+    }
+
+    func grace(_ expire: @escaping @MainActor () -> Void) {
+        guard task == nil, graceID == .invalid else { return }
+        graceID = UIApplication.shared.beginBackgroundTask(withName: "Clip LAN") { [weak self] in
+            Task { @MainActor in
+                expire()
+                self?.endGrace()
+            }
+        }
+        if graceID == .invalid { expire() }
+    }
+
+    func endGrace() {
+        if graceID != .invalid {
+            UIApplication.shared.endBackgroundTask(graceID)
+            graceID = .invalid
+        }
+    }
+
+    func finish(success: Bool) {
+        endGrace()
+        if requested && task == nil {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.identifier)
+        }
+        if #available(iOS 26.0, *), success, let continued = task as? BGContinuedProcessingTask {
+            continued.progress.completedUnitCount = continued.progress.totalUnitCount
+        }
+        task?.setTaskCompleted(success: success)
+        task = nil
+        requested = false
+        owner = nil
     }
 }

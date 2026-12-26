@@ -134,7 +134,7 @@ extension Transfers {
         do {
             let saved = try await history.savedBatches(peer)
             try Task.checkCancellation()
-            batches[peer] = saved
+            if batches[peer] == nil { batches[peer] = saved }
             while !Task.isCancelled {
                 let rows = try await link.batchList()
                 try Task.checkCancellation()
@@ -147,7 +147,7 @@ extension Transfers {
                     guard old == nil || old?.task == row.task else { throw BatchError.manifest }
                     if row.terminal {
                         outgoing[key] = nil
-                        if ["cancelled","rejected","expired"].contains(row.state) { batchJobs[key]?.cancel() }
+                        if ["cancelled","rejected","expired","failed","interrupted"].contains(row.state) { batchJobs[key]?.cancel() }
                     } else if row.sender == history.deviceID && row.state == "accepted",
                               let plan = outgoing.removeValue(forKey: key), batchJobs[key] == nil {
                         startBatch(row, peer: peer, plan: plan, folder: nil)
@@ -188,8 +188,8 @@ extension Transfers {
     }
 
     func decideBatch(_ action: String, row: BatchStatus, peer: String) {
-        guard let link = links[peer] else { return }
         let key = peer + row.id
+        guard let link = links[peer] ?? sessions[key] else { return }
         batchJobs[key]?.cancel()
         outgoing[key] = nil
         controls.append(Task {
@@ -200,12 +200,29 @@ extension Transfers {
 
     func startBatch(_ row: BatchStatus, peer: String, plan: BatchPlan?, folder: URL?) {
         let key = peer + row.id
-        guard batchJobs[key] == nil, let link = links[peer] else { return }
+        guard batchJobs[key] == nil, let monitor = links[peer] else { return }
+        // Polling can restart independently without tearing down a data stream.
+        let link: LAN
+        do {
+            link = try LAN(monitor.base.absoluteString, identity: history.deviceID, trusted: monitor.trusted,
+                           pool: monitor.session.pool)
+            link.supportsResume = monitor.supportsResume
+        } catch { explain(error); return }
+        sessions[key] = link
+        if foregroundActive { background.start(self) }
         completed[key] = plan == nil ? 0 : row.task.directories
         batchBytes[key] = [:]
         note[key] = nil
         batchJobs[key] = Task {
-            defer { if links[peer] === link { batchJobs[key] = nil } }
+            var success = false
+            defer {
+                if sessions[key] === link {
+                    sessions[key] = nil
+                    paused.remove(key)
+                    batchJobs[key] = nil
+                    if sessions.isEmpty { background.finish(success: success) }
+                }
+            }
             do {
                 if let folder {
                     try await receiveBatch(row, peer: peer, link: link, folder: folder)
@@ -218,6 +235,7 @@ extension Transfers {
                     note[key] = "等待补发回执"
                 } else {
                     try await link.batchStatus("finish", BatchKey(row.task), task: row.task)
+                    success = true
                 }
             } catch { explain(error) }
         }

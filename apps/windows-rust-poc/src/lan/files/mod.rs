@@ -90,6 +90,10 @@ struct Job {
     cancelled: Rc<tokio::sync::Notify>,
     #[serde(skip)]
     rate: (u64, u64, u64),
+    #[serde(skip)]
+    resumable: bool,
+    #[serde(skip)]
+    checkpoints: HashMap<usize, wire::Checkpoint>,
 }
 impl Job {
     fn new(
@@ -117,6 +121,8 @@ impl Job {
             abort: None,
             cancelled: Default::default(),
             rate: (now(), 0, 0),
+            resumable: false,
+            checkpoints: HashMap::new(),
         }
     }
     fn batch(&self) -> bool {
@@ -180,6 +186,7 @@ impl Job {
             self.cancelled.notify_waiters();
             self.file = None;
             self.pages.clear();
+            self.checkpoints.clear();
             for e in &mut self.entries {
                 if matches!(e.state.as_str(), "pending" | "transferring") {
                     e.state = "failed".into()
@@ -291,6 +298,7 @@ pub struct View {
     pub caps: HashMap<String, bool>,
 }
 pub(super) struct Files {
+    resume_peers: HashSet<String>,
     jobs: HashMap<String, Job>,
     caps: HashMap<String, bool>,
     revision: String,
@@ -332,6 +340,7 @@ impl Files {
         }
         Ok(Self {
             jobs,
+            resume_peers: HashSet::new(),
             caps: HashMap::new(),
             revision: random(16),
             inspect: Default::default(),
@@ -422,7 +431,13 @@ impl Files {
                 } else {
                     let delivered = j.entries.iter().any(|e| e.state == "delivered")
                         && !j.entries.iter().any(|e| e.state == "transferring");
-                    if time.saturating_sub(j.activity) > if delivered { 86400000 } else { 60000 } {
+                    if time.saturating_sub(j.activity)
+                        > if delivered || j.resumable {
+                            86400000
+                        } else {
+                            60000
+                        }
+                    {
                         j.set("failed")
                     }
                     let elapsed = time.saturating_sub(j.rate.0);
@@ -463,7 +478,8 @@ impl Node {
                 let id = random(16);
                 let summary = disk::validate(&entries, &id, retry.as_deref())
                     .context("请检查所选文件是否重名或超过清单限制")?;
-                let single = entries.len() == 1
+                let single = !self.files.resume_peers.contains(&peer)
+                    && entries.len() == 1
                     && (retry.is_none()
                         || retry
                             .as_ref()
@@ -528,6 +544,7 @@ impl Node {
                     .unwrap_or_default();
                 let j = self.files.jobs.get_mut(&id).unwrap();
                 disk::prepare(j, &dir, &reuse).context("请检查保存目录、写入权限和剩余空间")?;
+                j.resumable = j.batch() && self.files.resume_peers.contains(&j.peer);
                 j.set("accepted");
                 if j.remote {
                     j.abort = Some(peer::receive(state, id.clone()));

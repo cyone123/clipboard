@@ -30,6 +30,7 @@ struct HistoryView: View {
     @State private var query = ""
     @State private var favorites = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var deleting: [Item]?
     @State private var pending = [Item.ID: Item]()
     @State private var committing = Set<Item.ID>()
@@ -41,15 +42,29 @@ struct HistoryView: View {
     @State private var failure: String?
     @State private var revision = 0
 
+    private var layoutAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.24)
+    }
+
+    private var barTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 ForEach(items) { item in
-                    if selecting {
-                        selectionRow(item)
-                    } else {
-                        historyRow(item)
+                    let removing = pending[item.id] != nil
+                    Group {
+                        if selecting {
+                            selectionRow(item)
+                        } else {
+                            historyRow(item)
+                        }
                     }
+                    .opacity(removing ? 0 : 1)
+                    .scaleEffect(removing && !reduceMotion ? 0.96 : 1)
+                    .allowsHitTesting(!removing)
                 }
             }
             .disabled(applying)
@@ -77,16 +92,18 @@ struct HistoryView: View {
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button(selecting ? "取消" : "多选") {
-                        selected.removeAll()
-                        selecting.toggle()
+                        withAnimation(layoutAnimation) {
+                            selected.removeAll()
+                            selecting.toggle()
+                        }
                     }.disabled(applying)
                 }
             }
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 4) {
                     if !pending.isEmpty { undoBar }
                     if selecting {
-                        batchBar
+                        batchBar.transition(barTransition)
                     } else {
                         PasteControl { provider in
                             perform {
@@ -95,6 +112,7 @@ struct HistoryView: View {
                                 favorites = false
                             }
                         }.frame(width: 156, height: 56)
+                            .transition(.opacity)
                     }
                 }
             }
@@ -117,6 +135,7 @@ struct HistoryView: View {
                 }
             }
         }
+        .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
         .alert("操作未完成", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好") {}
         } message: { Text(failure ?? "") }
@@ -140,12 +159,17 @@ struct HistoryView: View {
 
     private func stageDeletion(_ targets: [Item]) {
         deadline?.cancel()
-        for item in targets { pending[item.id] = item }
-        withAnimation {
-            items.removeAll { pending[$0.id] != nil }
+        let ids = Set(targets.map(\.id))
+        withAnimation(.easeOut(duration: 0.14)) {
+            for item in targets { pending[item.id] = item }
             selected.removeAll()
-            selecting = false
+        } completion: {
+            // Only collapse this group, and only if it hasn't already been undone.
+            withAnimation(layoutAnimation) {
+                items.removeAll { ids.contains($0.id) && pending[$0.id] != nil }
+            }
         }
+        withAnimation(layoutAnimation) { selecting = false }
         deadline = Task { @MainActor in
             do {
                 try await Task.sleep(for: .seconds(5))
@@ -237,10 +261,13 @@ struct HistoryView: View {
     private var batchBar: some View {
         let targets = items.filter { selected.contains($0.id) }
         let unfavorited = targets.filter { !$0.favorite }
+        let removeFavorites = !targets.isEmpty && unfavorited.isEmpty
         return HStack {
-            Button("收藏", systemImage: "star") {
-                apply { try await history.setFavorite(true, for: unfavorited) }
-            }.disabled(unfavorited.isEmpty)
+            Button(removeFavorites ? "取消收藏" : "收藏", systemImage: removeFavorites ? "star.slash" : "star") {
+                apply {
+                    try await history.setFavorite(!removeFavorites, for: removeFavorites ? targets : unfavorited)
+                }
+            }.disabled(targets.isEmpty)
             Spacer()
             Text("已选 \(targets.count) 条").font(.subheadline).foregroundStyle(.secondary)
             Spacer()
@@ -259,8 +286,10 @@ struct HistoryView: View {
         perform {
             defer { applying = false }
             try await operation()
-            selected.removeAll()
-            selecting = false
+            withAnimation(layoutAnimation) {
+                selected.removeAll()
+                selecting = false
+            }
         }
     }
 

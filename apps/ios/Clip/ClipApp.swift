@@ -46,10 +46,6 @@ struct HistoryView: View {
         reduceMotion ? nil : .smooth(duration: 0.24)
     }
 
-    private var barTransition: AnyTransition {
-        reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
-    }
-
     var body: some View {
         NavigationStack {
             List {
@@ -102,9 +98,7 @@ struct HistoryView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 4) {
                     if !pending.isEmpty { undoBar }
-                    if selecting {
-                        batchBar.transition(barTransition)
-                    } else {
+                    if !selecting {
                         PasteControl { provider in
                             perform {
                                 try await Clipboard.paste(provider, into: history)
@@ -135,7 +129,10 @@ struct HistoryView: View {
                 }
             }
         }
-        .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
+        .background {
+            HistoryTabBar(actions: selecting ? AnyView(batchBar) : nil, reduceMotion: reduceMotion)
+                .frame(width: 0, height: 0)
+        }
         .alert("操作未完成", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好") {}
         } message: { Text(failure ?? "") }
@@ -277,7 +274,7 @@ struct HistoryView: View {
         }
         .disabled(applying)
         .padding(.horizontal, 24)
-        .frame(minHeight: 56)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.bar)
     }
 
@@ -320,6 +317,80 @@ struct HistoryView: View {
         Button(item.favorite ? "取消收藏" : "收藏", systemImage: item.favorite ? "star.slash" : "star") {
             perform { try await history.setFavorite(!item.favorite, for: item) }
         }.tint(.orange)
+    }
+}
+
+// Keep the tab bar in the layout so changing modes never moves the bottom safe area.
+private struct HistoryTabBar: UIViewControllerRepresentable {
+    let actions: AnyView?
+    let reduceMotion: Bool
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.actions = actions
+        controller.updateBar(animated: !reduceMotion)
+    }
+
+    final class Controller: UIViewController {
+        var actions: AnyView?
+        private var overlay: (UIView & UIContentView)?
+        private var showingActions = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            updateBar(animated: false)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            restoreBar()
+        }
+
+        func updateBar(animated: Bool) {
+            guard viewIfLoaded?.window != nil, let tabs = tabBarController else { return }
+            let bar = tabs.tabBar
+            if let actions {
+                let configuration = UIHostingConfiguration { actions }.margins(.all, 0)
+                if let overlay {
+                    overlay.configuration = configuration
+                } else {
+                    let panel = configuration.makeContentView()
+                    panel.alpha = 0
+                    panel.translatesAutoresizingMaskIntoConstraints = false
+                    tabs.view.addSubview(panel)
+                    NSLayoutConstraint.activate([
+                        panel.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+                        panel.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+                        panel.topAnchor.constraint(equalTo: bar.topAnchor),
+                        panel.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor)
+                    ])
+                    overlay = panel
+                }
+            }
+
+            let active = actions != nil
+            guard showingActions != active, let panel = overlay else { return }
+            showingActions = active
+            bar.isUserInteractionEnabled = !active
+            panel.isUserInteractionEnabled = active
+            UIView.animate(withDuration: animated ? 0.18 : 0, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+                bar.alpha = active ? 0 : 1
+                panel.alpha = active ? 1 : 0
+            } completion: { [weak self] finished in
+                if finished && !active && self?.showingActions == false { self?.restoreBar() }
+            }
+        }
+
+        private func restoreBar() {
+            guard let overlay else { return }
+            tabBarController?.tabBar.alpha = 1
+            tabBarController?.tabBar.isUserInteractionEnabled = true
+            overlay.removeFromSuperview()
+            self.overlay = nil
+            showingActions = false
+        }
     }
 }
 

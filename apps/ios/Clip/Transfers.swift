@@ -348,7 +348,11 @@ struct TransferView: View {
             List {
                 if !files.shared.urls.isEmpty { sharedSection }
                 if model.mode != .lan && files.shared.urls.isEmpty {
-                    Text("请先在设置中启用 LAN 并配对 Windows 电脑。")
+                    Section {
+                        Button("前往设置", systemImage: "gearshape", action: openSettings)
+                    } footer: {
+                        Text("文件传输需要局域网同步。请在设置中选择“局域网”，配对电脑或启用已有配对。")
+                    }
                 } else if model.mode == .lan {
                     Text("后台传输时间由系统决定。与支持续传的电脑传输时，请勿强退 Clip 或重启电脑。").font(.footnote)
                     if files.scanning { ProgressView("正在检查文件…") }
@@ -419,7 +423,7 @@ struct TransferView: View {
                     }
             }
             if model.mode != .lan || model.computers.isEmpty {
-                Button("前往设置，启用 LAN 并配对电脑", action: openSettings)
+                Button("前往设置，配置局域网", action: openSettings)
             } else {
                 ForEach(model.computers) { computer in
                     let online = files.ready.contains(computer.id)

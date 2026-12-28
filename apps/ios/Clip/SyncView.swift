@@ -149,7 +149,7 @@ final class SyncModel: ObservableObject {
     func remove(_ computer: Computer) {
         computers.removeAll { $0.id == computer.id }
         UserDefaults.standard.set(try? JSONEncoder().encode(computers), forKey: "computers")
-        switchTo(mode == .lan && computers.isEmpty ? .off : mode)
+        if mode == .lan { switchTo(computers.isEmpty ? .off : .lan) }
     }
 
     func foreground(_ enabled: Bool) {
@@ -354,58 +354,175 @@ final class Discovery: NSObject, ObservableObject, @preconcurrency NetServiceBro
 
 struct SyncView: View {
     @ObservedObject var model: SyncModel
-    @State private var confirmLAN = false
+    @State private var confirmStop = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("同步 · " + model.mode.rawValue) {
-                    Text(model.status)
-                    if model.mode == .dav { DavProgressRow(activity: model.davActivity) }
-                    if let last = model.last { Text("上次同步 \(last.formatted())").font(.caption) }
-                    if model.mode != .off {
-                        Button("立即同步") { model.restart() }
-                        Button("关闭同步") { model.switchTo(.off) }
+                if model.mode != .off { syncStatus }
+
+                Section {
+                    NavigationLink {
+                        if model.computers.isEmpty {
+                            PairView(model: model)
+                        } else {
+                            ComputerSettings(model: model)
+                        }
+                    } label: {
+                        method("局域网", icon: "desktopcomputer", color: .blue, mode: .lan,
+                               detail: computerSummary)
                     }
+                    NavigationLink {
+                        DavView(model: model)
+                    } label: {
+                        method("WebDAV", icon: "cloud.fill", color: .teal, mode: .dav,
+                               detail: "通过服务器同步剪贴板历史")
+                    }
+                } header: {
+                    Text(model.mode == .off ? "同步已关闭" : "同步方式")
+                } footer: {
+                    Text(model.mode == .off
+                         ? "历史保存在本机。选择一种方式完成设置后，才会开始同步。"
+                         : "一次只能启用一种同步方式。查看设置不会切换方式。")
                 }
-                Section { NavigationLink("WebDAV 仓库") { DavView(model: model) } }
-                Section("LAN · 已配对的电脑") {
-                    ForEach(model.computers) { computer in
-                        VStack(alignment: .leading, spacing: 5) {
-                            let connection = model.connections[computer.id] ?? .checking
-                            HStack {
-                                Text(computer.peer.name)
-                                Spacer()
-                                if model.mode == .lan {
-                                    Label(connection.label, systemImage: "circle.fill")
-                                        .font(.caption).foregroundStyle(connection.color)
-                                } else {
-                                    Text("LAN 已关闭").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Text(computer.address).font(.caption).foregroundStyle(.secondary)
-                            if case .offline(let reason) = connection {
-                                Text(reason).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .swipeActions {
-                            Button("撤销", role: .destructive) {
-                                model.remove(computer)
-                            }
-                        }
+
+                if model.mode != .off {
+                    Section {
+                        Button("关闭同步") { confirmStop = true }
+                    } footer: {
+                        Text("关闭后保留本机历史、电脑配对和 WebDAV 配置。")
                     }
-                    if model.mode != .lan && !model.computers.isEmpty {
-                        Button("启用 LAN") { confirmLAN = true }
-                    }
-                    NavigationLink("发现或手动配对") { PairView(model: model) }
                 }
             }
             .navigationTitle("设置")
-            .alert("启用 LAN 并双向同步现有历史？", isPresented: $confirmLAN) {
+            .alert("关闭同步？", isPresented: $confirmStop) {
                 Button("取消", role: .cancel) {}
-                Button("启用") { model.switchTo(.lan) }
+                Button("关闭同步", role: .destructive) { model.switchTo(.off) }
+            } message: {
+                Text(model.mode == .lan
+                     ? "同时停止文件传输。未完成的文件需要重新发送。"
+                     : "本机和服务器上的历史都会保留。")
             }
         }
+    }
+
+    private var computerSummary: String {
+        if model.computers.isEmpty { return "配对 Windows 电脑，同步历史并传输文件" }
+        if model.mode == .lan {
+            let connected = model.connections.values.filter { $0 == .online || $0 == .syncFailed }.count
+            return "已连接 \(connected)/\(model.computers.count) 台电脑 · 管理配对"
+        }
+        return "已配对 \(model.computers.count) 台电脑 · 启用后可传输文件"
+    }
+
+    private var syncStatus: some View {
+        Section("当前同步") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(model.mode == .lan ? "局域网" : "WebDAV").font(.headline)
+                Text(model.status).font(.subheadline).textSelection(.enabled)
+                if let last = model.last {
+                    Text("上次同步 \(last.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical, 4)
+            if model.mode == .dav { DavProgressRow(activity: model.davActivity) }
+            Button("立即同步", systemImage: "arrow.triangle.2.circlepath") { model.restart() }
+        }
+    }
+
+    private func method(_ title: String, icon: String, color: Color, mode: Mode, detail: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(color, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if model.mode == mode {
+                Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel("使用中")
+            }
+        }.padding(.vertical, 4)
+    }
+}
+
+private struct ComputerSettings: View {
+    @ObservedObject var model: SyncModel
+    @State private var confirmLAN = false
+    @State private var removing: Computer?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            if model.mode != .lan && !model.computers.isEmpty {
+                Section {
+                    Button("启用局域网同步") { confirmLAN = true }
+                } footer: {
+                    Text("使用已配对的电脑同步历史并传输文件，无需重新配对。")
+                }
+            }
+            Section {
+                ForEach(model.computers) { computer in
+                    computerRow(computer)
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("解除配对", systemImage: "trash") { removing = computer }.tint(.red)
+                        }
+                }
+                NavigationLink {
+                    PairView(model: model)
+                } label: {
+                    Label("配对新电脑", systemImage: "plus.circle").foregroundStyle(.tint)
+                }
+            } header: {
+                Text("已配对的电脑")
+            } footer: {
+                Text("电脑地址变更时可重新配对。左滑电脑可解除配对。")
+            }
+        }
+        .navigationTitle("局域网")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("启用局域网同步？", isPresented: $confirmLAN) {
+            Button("取消", role: .cancel) {}
+            Button("启用并同步") {
+                model.switchTo(.lan)
+                dismiss()
+            }
+        } message: {
+            Text(model.mode == .dav
+                 ? "将停止 WebDAV 同步，保留仓库配置，并与所有已配对电脑双向同步现有历史。"
+                 : "将与所有已配对电脑双向同步现有历史，包括收藏和删除记录。")
+        }
+        .alert("解除与“\(removing?.peer.name ?? "")”的配对？",
+               isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+               presenting: removing) { computer in
+            Button("取消", role: .cancel) {}
+            Button("解除配对", role: .destructive) {
+                model.remove(computer)
+                if model.computers.isEmpty { dismiss() }
+            }
+        } message: { _ in
+            Text(model.mode == .lan && model.computers.count == 1
+                 ? "这是最后一台电脑。解除后会关闭局域网同步，保留本机历史。"
+                 : "本机会停止信任这台电脑，再次连接需要重新配对。")
+        }
+    }
+
+    private func computerRow(_ computer: Computer) -> some View {
+        let connection = model.connections[computer.id] ?? .checking
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(computer.peer.name).font(.headline)
+            Text(computer.address).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            if model.mode == .lan {
+                Label(connection.label, systemImage: "circle.fill")
+                    .font(.caption).foregroundStyle(connection.color)
+                if case .offline(let reason) = connection {
+                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }.padding(.vertical, 3)
     }
 }
 
@@ -413,6 +530,7 @@ struct PairView: View {
     @ObservedObject var model: SyncModel
     @StateObject private var discovery = Discovery()
     @State private var address = "https://"
+    @FocusState private var editingAddress: Bool
     @State private var job: Task<Void,Never>?
     @State private var session: LAN?
     @State private var message = ""
@@ -420,30 +538,61 @@ struct PairView: View {
 
     var body: some View {
         Form {
-            Section("请先在 Windows 开启配对") {
-                ForEach(discovery.addresses.keys.sorted(), id: \.self) { name in
-                    Button(name) { address = discovery.addresses[name] ?? "" }
+            if let session {
+                Section {
+                    VStack(spacing: 10) {
+                        Text(session.code).font(.largeTitle.monospacedDigit()).bold()
+                        Text(address).font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 6)
+                    Button("两端一致，确认并同步") { run(session) }.disabled(job != nil)
+                } header: {
+                    Text("请核对电脑上的六位码")
+                } footer: {
+                    Text(model.mode == .dav
+                         ? "确认后会停止 WebDAV 同步，切换到局域网，与已配对电脑双向同步现有历史。"
+                         : "确认后会与已配对电脑双向同步现有历史。核对码不一致时请取消。")
                 }
-                TextField("https://地址:47381", text: $address).keyboardType(.URL)
-                    .autocorrectionDisabled().textInputAutocapitalization(.never)
-                Text("找不到电脑时，请检查 Wi-Fi 和系统设置 → 隐私与安全性 → 本地网络 → Clip。").font(.footnote)
-            }.disabled(job != nil || session != nil)
-            Section {
-                if let session {
-                    Text(session.code).font(.largeTitle.monospacedDigit())
-                    Text("请核对电脑上的六位码。确认后将切换到 LAN，与已配对电脑双向同步现有历史。")
-                    Button("一致，确认并同步") { run(session) }.disabled(job != nil)
-                } else {
-                    Button("获取核对码") { run(nil) }.disabled(job != nil || model.computers.count >= 16)
-                }
-                if job != nil || session != nil { Button("取消", role: .cancel) { stop() } }
-                if !message.isEmpty {
-                    Text(message).font(.callout).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+            } else if model.computers.count >= 16 {
+                Text("已达到 16 台电脑的配对上限，请先解除一台电脑的配对。")
+            } else {
+                Section {
+                    if discovery.addresses.isEmpty {
+                        Label("正在查找附近的电脑…", systemImage: "wifi").foregroundStyle(.secondary)
+                    }
+                    ForEach(discovery.addresses.keys.sorted(), id: \.self) { name in
+                        Button(name, systemImage: "desktopcomputer") {
+                            guard let endpoint = discovery.addresses[name] else { return }
+                            address = endpoint
+                            run(nil)
+                        }
+                    }
+                } header: {
+                    Text("附近的电脑")
+                } footer: {
+                    Text("在 Windows 端开启配对，点选电脑获取核对码。若未发现电脑，请检查 Wi-Fi 和 Clip 的本地网络权限。")
+                }.disabled(job != nil)
+                Section("手动连接") {
+                    TextField("https://地址:47381", text: $address).keyboardType(.URL)
+                        .focused($editingAddress)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    Button("获取核对码") { run(nil) }.disabled(address.isEmpty || address == "https://")
+                }.disabled(job != nil)
+            }
+            if !message.isEmpty || session != nil {
+                Section {
+                    if !message.isEmpty {
+                        HStack {
+                            if job != nil { ProgressView().controlSize(.small) }
+                            Text(message).font(.callout).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if job != nil || session != nil { Button("取消配对", role: .cancel) { stop() } }
                 }
             }
         }
         .navigationTitle("配对电脑")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear { discovery.start() }
         .onDisappear { discovery.stop(); stop() }
     }
@@ -457,6 +606,7 @@ struct PairView: View {
     }
 
     private func run(_ candidate: LAN?) {
+        editingAddress = false
         message = candidate == nil ? "连接中…" : "等待电脑确认…"
         job = Task {
             var diagnosticLink = candidate

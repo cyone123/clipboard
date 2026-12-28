@@ -35,6 +35,7 @@ struct HistoryView: View {
     @State private var pending = [Item.ID: Item]()
     @State private var committing = Set<Item.ID>()
     @State private var deadline: Task<Void, Never>?
+    @State private var preview: Item?
     @State private var selecting = false
     @State private var selected = Set<Item.ID>()
     @State private var applying = false
@@ -51,16 +52,10 @@ struct HistoryView: View {
             List {
                 ForEach(items) { item in
                     let removing = pending[item.id] != nil
-                    Group {
-                        if selecting {
-                            selectionRow(item)
-                        } else {
-                            historyRow(item)
-                        }
-                    }
-                    .opacity(removing ? 0 : 1)
-                    .scaleEffect(removing && !reduceMotion ? 0.96 : 1)
-                    .allowsHitTesting(!removing)
+                    historyRow(item)
+                        .opacity(removing ? 0 : 1)
+                        .scaleEffect(removing && !reduceMotion ? 0.96 : 1)
+                        .allowsHitTesting(!removing)
                 }
             }
             .disabled(applying)
@@ -79,6 +74,14 @@ struct HistoryView: View {
                 }
             }
             .navigationTitle(favorites ? "收藏" : "历史")
+            .navigationDestination(isPresented: Binding(
+                get: { preview != nil }, set: { if !$0 { preview = nil } }
+            )) {
+                if let preview {
+                    Preview(history: history, item: preview)
+                        .toolbar { copyButton(preview) }
+                }
+            }
             .searchable(text: $query, prompt: "搜索历史")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -209,50 +212,59 @@ struct HistoryView: View {
     }
 
     private func historyRow(_ item: Item) -> some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                Preview(history: history, item: item)
-                    .toolbar { copyButton(item) }
+        let checked = selected.contains(item.id)
+        return HStack(spacing: 12) {
+            Button {
+                if !selecting { preview = item }
+                else if checked { selected.remove(item.id) }
+                else { selected.insert(item.id) }
             } label: {
-                summary(item)
-            }.disabled(!item.available)
-            if item.available { copyButton(item) }
-            else {
-                Button("重试") { sync.restart() }.buttonStyle(.borderless).disabled(sync.mode == .off)
+                HStack(spacing: 12) {
+                    if selecting {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                            .font(.title2)
+                            .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
+                    summary(item)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!selecting && !item.available)
+            .accessibilityAddTraits(checked ? .isSelected : [])
+
+            if !selecting {
+                if item.available {
+                    copyButton(item)
+                } else {
+                    Button("重试") { sync.restart() }.buttonStyle(.borderless).disabled(sync.mode == .off)
+                }
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: selecting)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            favoriteButton(item)
+            if !selecting { favoriteButton(item) }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            // A destructive swipe animates removal itself. Let stageDeletion own the row animation.
-            Button("删除", systemImage: "trash") { stageDeletion([item]) }
-                .tint(.red)
+            if !selecting {
+                // A destructive swipe animates removal itself. Let stageDeletion own the row animation.
+                Button("删除", systemImage: "trash") { stageDeletion([item]) }
+                    .tint(.red)
+            }
         }
         .contextMenu {
-            copyButton(item)
-            favoriteButton(item)
-            Button("删除", systemImage: "trash", role: .destructive) { stageDeletion([item]) }
-        }
-    }
-
-    private func selectionRow(_ item: Item) -> some View {
-        let checked = selected.contains(item.id)
-        return Button {
-            if checked { selected.remove(item.id) }
-            else { selected.insert(item.id) }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .font(.title2)
-                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
-                summary(item)
+            if !selecting {
+                copyButton(item)
+                favoriteButton(item)
+                Button("删除", systemImage: "trash", role: .destructive) { stageDeletion([item]) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(checked ? .isSelected : [])
     }
 
     private var batchBar: some View {
@@ -275,7 +287,6 @@ struct HistoryView: View {
         .disabled(applying)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.bar)
     }
 
     private func apply(_ operation: @escaping @MainActor () async throws -> Void) {
@@ -334,7 +345,7 @@ private struct HistoryTabBar: UIViewControllerRepresentable {
 
     final class Controller: UIViewController {
         var actions: AnyView?
-        private var overlay: (UIView & UIContentView)?
+        private var overlay: (panel: UIView, controls: UIView & UIContentView)?
         private var showingActions = false
 
         override func viewDidAppear(_ animated: Bool) {
@@ -353,24 +364,33 @@ private struct HistoryTabBar: UIViewControllerRepresentable {
             if let actions {
                 let configuration = UIHostingConfiguration { actions }.margins(.all, 0)
                 if let overlay {
-                    overlay.configuration = configuration
+                    overlay.controls.configuration = configuration
                 } else {
-                    let panel = configuration.makeContentView()
+                    // Cover the home indicator area, but keep the controls above it.
+                    let panel = UIView()
+                    panel.backgroundColor = .systemBackground
+                    let controls = configuration.makeContentView()
+                    controls.translatesAutoresizingMaskIntoConstraints = false
+                    panel.addSubview(controls)
                     panel.alpha = 0
                     panel.translatesAutoresizingMaskIntoConstraints = false
                     tabs.view.addSubview(panel)
                     NSLayoutConstraint.activate([
-                        panel.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
-                        panel.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+                        panel.leadingAnchor.constraint(equalTo: tabs.view.leadingAnchor),
+                        panel.trailingAnchor.constraint(equalTo: tabs.view.trailingAnchor),
                         panel.topAnchor.constraint(equalTo: bar.topAnchor),
-                        panel.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor)
+                        panel.bottomAnchor.constraint(equalTo: tabs.view.bottomAnchor),
+                        controls.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+                        controls.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+                        controls.topAnchor.constraint(equalTo: panel.topAnchor),
+                        controls.bottomAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.bottomAnchor)
                     ])
-                    overlay = panel
+                    overlay = (panel, controls)
                 }
             }
 
             let active = actions != nil
-            guard showingActions != active, let panel = overlay else { return }
+            guard showingActions != active, let panel = overlay?.panel else { return }
             showingActions = active
             bar.isUserInteractionEnabled = !active
             panel.isUserInteractionEnabled = active
@@ -387,7 +407,7 @@ private struct HistoryTabBar: UIViewControllerRepresentable {
             guard let overlay else { return }
             tabBarController?.tabBar.alpha = 1
             tabBarController?.tabBar.isUserInteractionEnabled = true
-            overlay.removeFromSuperview()
+            overlay.panel.removeFromSuperview()
             self.overlay = nil
             showingActions = false
         }
